@@ -749,9 +749,10 @@ if (!SKIP.includes('stretch')) {
       const rec = offs.map((o) => o * speed);
       const worstRec = Math.max(...rec.map(Math.abs));
       log(`  ${speed.toFixed(2)}  | ${(k === 0 ? `${cost}ms` : '').padStart(8)}   |    ${String(Math.round(f * 100)).padStart(2)}%    | ${String(offs.length).padStart(2)}/${take.length} |   ${ms(med(offs)).padStart(7)}   ${ms(q(offs, 0.1))}..${ms(q(offs, 0.9))}`.padEnd(88)
-        + `${ms(Math.max(...offs.map(Math.abs))).padStart(6)}  |   ${ms(med(rec)).padStart(7)}   ${ms(worstRec).padStart(6)}   | ${worstRec < 0.01 ? 'under 10 ms' : worstRec < 0.03 ? 'under 30 ms' : 'OVER 30 ms'}`);
+        + `${ms(Math.max(...offs.map(Math.abs))).padStart(6)}  |   ${ms(med(rec)).padStart(7)}   ${ms(worstRec).padStart(6)}   | ${Math.max(...offs.map(Math.abs)) < 0.01 ? 'output: under 10 ms' : `output: NOT under 10 ms (${ms(Math.max(...offs.map(Math.abs)))} worst)`}`);
     }
   }
+  log('  notes < 20/20: the stretch FILLED THE GAP before those notes (sound where silence was), so no onset can be found; they are unmeasured, and they are the smeared ones, so the survivors understate the offset.');
   log('  (WSOLA re-tiles 2048-sample Hann frames, 46 ms at 44.1k, and places a frame\'s contents at the OUTPUT frame\'s own offset without stretching them: an onset inside a frame is pulled earlier by up to (1/speed - 1) x the frame offset.)\n');
 }
 
