@@ -463,14 +463,14 @@ function renderPng(r, file) {
     if (n.err === null) { parts.push(`<rect x="${cx - 3}" y="${mid - 3}" width="6" height="6" fill="none" stroke="#000"/>`); continue; }
     const clamped = Math.abs(n.err) >= 1;
     const cy = y(Math.max(-1, Math.min(1, n.err)));
-    const shape = n.direct
+    const shape = !n.estimated
       ? `<circle cx="${cx}" cy="${cy}" r="${clamped ? 4 : 2.8}" fill="${COLOR[n.cat]}" fill-opacity="0.8"/>`
       : `<path d="M${cx} ${cy - 4}L${cx + 4} ${cy + 3}L${cx - 4} ${cy + 3}Z" fill="${COLOR[n.cat]}" fill-opacity="0.85"/>`;
     parts.push(shape);
   }
   const s = r.summary;
   const legend = CATS.map(([c], k) => `<g transform="translate(${L + k * 165} 46)"><circle r="5" cx="0" cy="0" fill="${COLOR[c]}"/><text x="9" y="4" font-size="12" fill="#222">${c}</text></g>`).join('');
-  const title = `${r.id} ${r.mode}${r.quick ? ' quick' : ''}${r.stretch !== 1 ? ` x${r.stretch}` : ''}: ${r.scoreNotes} notes   CLICK@50 ${f1(s.click50)}%  @100 ${f1(s.click100)}%  @250 ${f1(s.click250)}%   median ${s.medianErrMs} ms  p90 ${s.p90ErrMs} ms   no sound of own ${f1(s.noSoundShare)}%   (circle = heard, triangle = interpolated, clamped at +-1 s)`;
+  const title = `${r.id} ${r.mode}${r.quick ? ' quick' : ''}${r.stretch !== 1 ? ` x${r.stretch}` : ''}: ${r.scoreNotes} notes   CLICK@50 ${f1(s.click50)}%  @100 ${f1(s.click100)}%  @250 ${f1(s.click250)}%   median ${s.medianErrMs} ms  p90 ${s.p90ErrMs} ms   no sound of own ${f1(s.noSoundShare)}%   (circle = heard time kept, triangle = ESTIMATED from neighbours, clamped at +-1 s)`;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" font-family="Helvetica,Arial,sans-serif"><rect width="${W}" height="${H}" fill="#fff"/>`
     + `<text x="${L}" y="24" font-size="15" font-weight="bold" fill="#111">${title}</text>${legend}${parts.join('')}`
     + `<text x="${W / 2}" y="${H - 14}" text-anchor="middle" font-size="12" fill="#444">true start of the note in the recording (label), click error = click time - true start (up = late)</text></svg>`;
@@ -568,6 +568,7 @@ function inherited() {
 }
 
 async function main() {
+  if (has('rerender')) { const f = flag('rerender'); renderPng(JSON.parse(readFileSync(f, 'utf8')), f.replace(/\.json$/, '.png')); return; }
   if (has('worker')) { runOne(Number(flag('worker')), flag('out')); return; }
   if (has('leakcheck')) { leakCheck(); return; }
   const only = has('only') ? [Number(flag('only'))] : null;

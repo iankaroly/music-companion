@@ -368,6 +368,9 @@ export const ESTIMATE_DEFAULTS = Object.freeze({
   reject: 2.5,    // allowance in robust standard deviations of the local residuals
   flank: 6,       // kept anchors either side of a run of demotions that must agree with each other
   bend: 0.5,      // fraction of the window's slope change (x span / 4) added to the allowance (0 = off)
+  wide: 64,       // heard times in the first, wide look (longer than the longest wrong run seen, 26)
+  wideReject: 3,
+  wideFloor: 0.2, // seconds: the wide look only removes what is a fifth of a second off
   floor: 0.04,    // seconds: below the analysis window's own onset jitter nothing is an outlier
 });
 
@@ -381,11 +384,11 @@ export function estimateTimes({ positions, times, options = {} } = {}) {
   const dropped = new Set();
 
   // The line through the `neighbours` live anchors nearest x, never counting `skip`.
-  const fitAt = (x, skip, pool) => {
+  const fitAt = (x, skip, pool, K = o.neighbours) => {
     const near = [];
     for (const j of pool) if (j !== skip) near.push(j);
     near.sort((a, b) => Math.abs(positions[a] - x) - Math.abs(positions[b] - x));
-    const used = near.slice(0, o.neighbours);
+    const used = near.slice(0, K);
     if (used.length < 3) return null;
     const pts = used.map((j) => ({ x: positions[j], t: times[j] }));
     const line = theilSen(pts);
@@ -406,6 +409,25 @@ export function estimateTimes({ positions, times, options = {} } = {}) {
     }
     return { line, scale, used, bend };
   };
+
+  // FIRST A WIDE LOOK, for the long wrong runs. A run of 20 or 30 notes that
+  // slipped together outvotes a 16-anchor window and passes the local check
+  // (measured: the runs left standing on 2217 are the 30-note ones), so before
+  // the local rounds a window wider than the longest run (64 anchors) throws
+  // out what is more than a fifth of a second off its line, which is beyond
+  // anything a rubato bends a line by over 64 notes without the MAD growing too.
+  for (let round = 0; o.wide && round < 3; round++) {
+    const pool = live.filter((i) => !dropped.has(i));
+    const next = [];
+    for (const i of pool) {
+      const f = fitAt(positions[i], i, pool, o.wide);
+      if (!f) continue;
+      const miss = Math.abs(times[i] - (f.line.icpt + f.line.slope * positions[i]));
+      if (miss > Math.max(o.wideFloor, o.wideReject * f.scale)) next.push(i);
+    }
+    if (!next.length) break;
+    for (const i of next) dropped.add(i);
+  }
 
   for (let round = 0; round < o.rounds; round++) {
     const pool = live.filter((i) => !dropped.has(i));
