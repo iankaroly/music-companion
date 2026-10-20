@@ -103,11 +103,20 @@ export class Analyzer {
     const BLOCK = Math.max(16, Math.round(this.sampleRate / 700));   // ~1.4ms
     let best = null;
     let before = this.wasLoud;
+    // The loudness of every block this hop covered, kept for the segmenter's
+    // re-attack rule (see `reattackAt` in notes.js): `at` is the block's START
+    // in seconds, the same clock `attack.at` uses.
+    const blocks = [];
+    this.blocks = blocks;
     for (let at = from; at < window.length; at += BLOCK) {
       const end = Math.min(window.length, at + BLOCK);
       let sum = 0;
       for (let i = at; i < end; i++) sum += window[i] * window[i];
       const loud = Math.sqrt(sum / Math.max(1, end - at));
+      // Only WHOLE blocks: a hop is not a multiple of the block, so each hop
+      // ends in a stub of a few samples whose loudness ripples with the
+      // waveform. It is a dip every hop to anything that reads this.
+      if (end - at === BLOCK) blocks.push({ at: (this.totalSamples - (window.length - at)) / this.sampleRate, rms: loud });
       // AGAINST THE BLOCK BEFORE IT, and the FIRST one that jumps.
       //
       // Both halves were got wrong first and each cost the same thing — the
@@ -142,6 +151,7 @@ export class Analyzer {
   analyze() {
     const window = this.ring.latest(this.windowSize);
     const attack = this.attackIn(window);
+    const energy = this.blocks;
     let sumSq = 0;
     for (let i = 0; i < window.length; i++) sumSq += window[i] * window[i];
     const rms = Math.sqrt(sumSq / window.length);
@@ -215,6 +225,7 @@ export class Analyzer {
           rms,
           time,
           attack,
+          energy,
           secondary: pair.secondary,
         };
       }
@@ -232,10 +243,10 @@ export class Analyzer {
       // use the whole window and are stamped at its middle, which is right.
       const fastTime = (this.totalSamples - this.fastWindow / 2) / this.sampleRate;
       return {
-        frequency: fast.frequency, confidence: fast.confidence, rms, time: fastTime, attack, secondary: null,
+        frequency: fast.frequency, confidence: fast.confidence, rms, time: fastTime, attack, energy, secondary: null,
       };
     }
     const { frequency, confidence } = yin(window, this.sampleRate, this.yinOptions);
-    return { frequency, confidence, rms, time, attack, secondary: null };
+    return { frequency, confidence, rms, time, attack, energy, secondary: null };
   }
 }

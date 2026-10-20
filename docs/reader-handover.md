@@ -1048,6 +1048,56 @@ The slurred case is the loose one and is honestly loose: a slurred boundary is
 not as sharp as an attack, and `tests/onset.test.js` holds the articulated case
 to 20ms and the slurred one to 40.
 
+## A NOTE PLAYED AGAIN AT THE SAME PITCH IS A NEW NOTE — the segmenter's re-attack
+
+A repeated note has no change of pitch to split on, and the segmenter only closed
+a note on two silent hops (46 ms), so a gap of 4-30 ms between two notes of one
+pitch came back as ONE note. `npm run audio:repeat` (tools/repeat-check.mjs, new)
+measures it; BEFORE, 24 notes of one pitch were heard as 1 at 125 ms and 250 ms
+with every gap from 3% to 25%, and as 24 only at 500 ms with a 25% gap. On the
+188-note recognised page 24 notes repeat the pitch before them, and they were
+the bulk of the notes that came back unmarked (18 / 20 / 21 / 30 at 60 / 84 /
+100 / 120 bpm; 16 / 17 / 18 / 21 of them repeats). `fast-check`'s own scale
+turned out to contain one repeat (note 16 to 17), which is the 23rd of 24.
+
+`reading.attack` CANNOT BE USED FOR THIS and the first attempt did: it does not
+fire once per onset. `repeat-check --attacks` counts 130 distinct times for 24
+notes at 125 ms. Two causes, both in `Analyzer.attackIn`: 1.4 ms blocks of a low
+note are a fraction of a period, so block loudness ripples with the waveform,
+and a hop is not a multiple of the block, so each hop ends in a stub whose
+loudness ripples too. `attackFor` only consults it when a note is opening and
+the lag numbers in this file are unchanged, but anything that wants "once per
+onset" must not read it. The analyzer now also reports `energy` (whole blocks
+only), and `NoteSegmenter.watchEnergy` peak-holds it over 1.5 periods of the
+pitch being heard (one period was not enough on a weak fundamental: a held
+note split) and looks for dip below 0.5 of the recent peak, then a quick
+(12 ms) rise back to 0.6 of it and 2x the floor. A rise is only believed once
+the pitch 40 ms later is still within `splitSemitones` of the note before.
+`{ reattack: false }` is the old behaviour.
+
+What it does and does not do, MEASURED (design set + four more sets nothing was
+tuned on, two configs each; `--set design|heldout|fresh|blind|final`):
+
+- 12% and 25% gaps and a partial dip (35%): 24 of 24 at 125, 250 and 500 ms on
+  every set EXCEPT low notes: a G2 (98 Hz) gets 17-19 of 24 at 125 ms / 12%, a
+  B2 21-24, because the smoothing needed to keep a low note's own waveform from
+  looking like a dip is as long as the 15 ms gap.
+- 3% and 5% gaps: partial and pitch-dependent (5% at 125 ms: 15-23 of 24 on
+  pitches from F4 to G5, 1-8 below G3; 3% at 125 ms: 1-15). Not reachable by
+  this route.
+- A SLUR (no dip) stays one note on every set. That is the residual and it is
+  the right answer: there is no evidence to split on.
+- Held notes, 2 s and 6 s, vibrato of 0 / 50 / 80 cents with the loudness
+  swelling with it by 20% and 35%, two seeds, ten sets of runs: IDENTICAL to
+  the old behaviour on every set. THE OLD BEHAVIOUR ITSELF SPLITS an 80-cent
+  vibrato note (1-12 extra notes in a run) — that is the pitch rule, not this
+  one, and it is open. The first version of this rule split ±50-cent notes
+  whose loudness swelled by 35%; the "quick rise" test is what stopped it.
+- Recognised page, played from its own notes, unmarked after: 3 / 4 / 5 / 5-14
+  (of 24 repeats, 1-3 still unmarked) with wrong-head unchanged. A noisy 32 kHz
+  config gains one extra note, where the aligner's note is a real onset whose
+  pitch YIN misread (a D7 read two octaves down).
+
 ## THE FALSE CIRCLES ON A PRINTED ACCIDENTAL — four ways, all measured, none works
 
 `scan-values.js` says the next thing worth doing is to stop circling things that

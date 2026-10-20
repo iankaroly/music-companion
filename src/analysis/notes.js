@@ -5,6 +5,30 @@ import { midiToName } from './note-utils.js';
 // against a synthesised slur — see slurredAt.
 const SLUR_LATE = 0.2;
 
+// THE RE-ATTACK RULE'S THRESHOLDS (see `watchEnergy`), chosen on the DESIGN set
+// of `tools/repeat-check.mjs` and then read, untouched, on its HELD-OUT set.
+//   REATTACK_DIP      the sound must fall below this share of its recent peak
+//   REATTACK_RISE     …and climb back by at least this factor over the floor
+//   REATTACK_RECOVER  …to at least this share of the peak it fell from
+//   REATTACK_MIN      a note must be this old before it can be split (seconds)
+//   REATTACK_COMMIT   how long after the rise to wait for the pitch to say
+//                     "same pitch" (seconds): the pitch window is 93ms and
+//                     YIN only changes its mind once the new sound fills it
+//   REATTACK_TOP      the peak must be at least this loud to count at all
+const REATTACK_DIP = 0.5;
+const REATTACK_RISE = 2;
+const REATTACK_RECOVER = 0.6;
+const REATTACK_MIN = 0.06;
+const REATTACK_COMMIT = 0.04;
+//   REATTACK_QUICK    …and the climb must be QUICK: from the first quarter of
+//                     the way up to the confirmation, this many seconds at
+//                     most. A re-attack is an edge (3-10ms). The loudness of a
+//                     vibrato is a swell (30ms and more), and it was splitting
+//                     held notes before this was added.
+const REATTACK_TOP = 0.003;
+const REATTACK_QUICK = 0.012;
+const REATTACK_LONGEST_DIP = 0.35;
+
 function median(values) {
   const s = [...values].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
@@ -37,12 +61,13 @@ export class NoteSegmenter {
       rmsFloor = 0.005,
       silenceFrames = 2,
       holdFrames = 2,           // how long that deviation must last to count
+      reattack = true,          // open a new note on a same-pitch dip and rise
       swingTolerance = 0.4,     // how much of a note's own wobble widens its threshold
       a4 = 440,               // reference pitch for note naming and cents
     } = options;
     Object.assign(this, {
       minDuration, splitSemitones, confidenceFloor, rmsFloor, silenceFrames,
-      holdFrames, swingTolerance, a4,
+      holdFrames, swingTolerance, a4, reattack,
     });
     this.current = null;   // { frames: [{time, midiFloat}], attack }
     // The energy rises the analyzer has reported lately, and how far back one
@@ -54,6 +79,109 @@ export class NoteSegmenter {
     this.lastEnd = null;
     this.pending = null;   // frames of a possible pitch change, not yet committed
     this.silentRun = 0;
+    // The loudness tracker behind the re-attack rule, and the rises it has
+    // found that are still waiting for the pitch to confirm them.
+    this.energy = { hist: [], top: 0, state: 'armed', floor: 0, dip: [], dipAt: 0 };
+    this.reRises = [];
+    this.period = 0.004;
+  }
+
+  // WHERE THE SOUND DIPPED AND CAME BACK, which is a new note at the SAME pitch.
+  //
+  // Nothing else can find it. A repeated note has no change of pitch to split
+  // on, and the segmenter only closes a note on silence for `silenceFrames`
+  // hops (46ms) — so a dip of 4 to 30ms between two notes of one pitch is
+  // shorter than the ear's own window and the whole repeated run came back as
+  // ONE note. MEASURED, `node tools/repeat-check.mjs --baseline`: 24 repeated
+  // notes heard as 1 at 125ms and 250ms with every gap from 3% to 25%, and
+  // as 24 only at 500ms with a 25% gap, where the silence outlasts the hop.
+  // On the 188-note recognised page 24 notes are the same pitch as the one
+  // before, and those 24 are the notes that came back unmarked.
+  //
+  // IT DOES NOT USE `reading.attack`. That was the first thing tried and it
+  // does not fire once per onset: for 24 notes it reports 130 distinct times
+  // at 125ms (`repeat-check --attacks`), because 1.4ms blocks of a low note are
+  // a fraction of a period and their loudness ripples with the waveform, not
+  // with the playing. What this uses is the same block energy, but PEAK-HELD
+  // over one period of the pitch being heard, so the ripple cannot look like a
+  // dip, and read as a dip-then-rise against the note's own recent peak.
+  //
+  // It does not invent an attack: a true slur has no dip, so there is nothing
+  // here to find and it stays one note. And a dip is only believed once the
+  // pitch afterwards is still within `splitSemitones` of the note before it —
+  // a different pitch is the pitch rule's to split, and it already does.
+  watchEnergy(blocks) {
+    const e = this.energy;
+    const dt = blocks.length > 1 ? blocks[1].at - blocks[0].at : 0.0014;
+    const hold = Math.max(1, Math.min(14, Math.ceil((1.5 * this.period) / dt) + 1));
+    const decay = Math.exp(-dt / 0.4);
+    for (const b of blocks) {
+      e.hist.push(b.rms);
+      if (e.hist.length > 16) e.hist.shift();
+      let s = 0;
+      for (let k = Math.max(0, e.hist.length - hold); k < e.hist.length; k++) s = Math.max(s, e.hist[k]);
+      if (e.state === 'armed') {
+        e.top = Math.max(s, e.top * decay);
+        if (e.top >= REATTACK_TOP && s < REATTACK_DIP * e.top) {
+          e.state = 'dip';
+          e.floor = s;
+          e.dip = [{ at: b.at, s }];
+          e.dipAt = b.at;
+        }
+        continue;
+      }
+      e.dip.push({ at: b.at, s });
+      if (s < e.floor) e.floor = s;
+      if (s >= REATTACK_RECOVER * e.top && s >= REATTACK_RISE * e.floor) {
+        // The onset is where the FINAL climb out of the floor began: walk back
+        // from here to the last block still at or under a quarter of the way
+        // up. Looking forward from the lowest block instead put the onset on
+        // the dip's own noise whenever the plateau was ragged (a partial dip),
+        // which made a quick rise look slow and threw it away.
+        const bar = e.floor + 0.25 * (s - e.floor);
+        let k = e.dip.length - 1;
+        while (k > 0 && e.dip[k].s > bar) k--;
+        const at = e.dip[Math.min(k + 1, e.dip.length - 1)].at;
+        if (b.at - at <= REATTACK_QUICK) this.reRises.push({ at, found: b.at });
+        e.state = 'armed';
+        e.top = Math.max(s, e.top);
+      } else if (s >= 0.85 * e.top) {
+        e.state = 'armed';
+      } else if (b.at - e.dipAt > REATTACK_LONGEST_DIP) {
+        e.state = 'armed';
+        e.top = s;
+      }
+    }
+  }
+
+  // A rise the energy found becomes a split here, once the pitch has said it
+  // is the same pitch. Returns true when it opened the new note with this very
+  // frame, so the caller does not add the frame a second time.
+  settleReattack(frame, out) {
+    const r = this.reRises[0];
+    if (frame.time < r.at + REATTACK_COMMIT) return false;
+    this.reRises.shift();
+    const cur = this.current;
+    const start = cur.attack ?? cur.frames[0].time;
+    if (r.at - start < REATTACK_MIN) return false;
+    const old = cur.frames.filter((f) => f.time < r.at);
+    if (!old.length || old.at(-1).time - start < this.minDuration) return false;
+    const fresh = cur.frames.filter((f) => f.time >= r.at);
+    const centre = median(old.map((f) => f.midiFloat));
+    if ([...fresh, frame].some((f) => Math.abs(f.midiFloat - centre) > this.splitSemitones)) return false;
+
+    const rest = this.reRises;
+    cur.frames = old;
+    const note = this.closeCurrent();
+    if (note) out.push(note);
+    this.reRises = rest;
+    const attack = this.lastEnd !== null ? Math.max(r.at, this.lastEnd) : r.at;
+    if (fresh.length) {
+      this.current = { frames: fresh, attack };
+      return false;
+    }
+    this.current = { frames: [frame], attack };
+    return true;
   }
 
   // THE ATTACK A NOTE OPENED ON, chosen from the rises the analyzer has
@@ -146,6 +274,7 @@ export class NoteSegmenter {
       const keep = reading.time - (this.windowSeconds + 0.2);
       while (this.rises.length && this.rises[0].at < keep) this.rises.shift();
     }
+    if (this.reattack && reading.energy?.length) this.watchEnergy(reading.energy);
     const voiced =
       reading.frequency !== null &&
       reading.confidence >= this.confidenceFloor &&
@@ -164,6 +293,13 @@ export class NoteSegmenter {
     this.silentRun = 0;
     const midiFloat = 69 + 12 * Math.log2(reading.frequency / this.a4);
     const frame = { time: reading.time, midiFloat };
+    this.period = 1 / reading.frequency;
+
+    // A dip-and-rise at the same pitch, once the pitch has confirmed it.
+    this.reRises = this.reRises.filter((r) => r.found > reading.time - 0.4);
+    if (this.current && !this.pending && this.reRises.length) {
+      if (this.settleReattack(frame, out)) return out;
+    }
 
     if (!this.current) {
       this.current = { frames: [frame], attack: this.attackFor(frame.time) };
@@ -267,6 +403,7 @@ export class NoteSegmenter {
     if (!this.current) return null;
     const { frames, attack } = this.current;
     this.current = null;
+    this.reRises = [];
 
     // Where the sound started, where there was an attack to find; where it was
     // first believed, where there was not. See attackFor.
