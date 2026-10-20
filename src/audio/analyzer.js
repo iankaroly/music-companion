@@ -163,8 +163,20 @@ export class Analyzer {
         };
       }
       const fast = yin(window.subarray(this.windowSize - this.fastWindow), this.sampleRate, this.yinOptions);
+      // …AND A READING OF THE NEWEST fastWindow IS OF THE MIDDLE OF THAT, not
+      // of the middle of the full window it was cut from. `time` above is the
+      // centre of all windowSize samples; the fast pitch is an average over only
+      // the newest fastWindow of them, so it describes an instant
+      // (windowSize - fastWindow) / 2 samples LATER — 23ms at 4096/2048 and
+      // 44.1kHz. Stamped at the full window's centre every fast reading was
+      // that much early, and `attackFor` (which refuses a rise "in the future")
+      // then rejected the note's real attack, since the rise is newer than the
+      // early stamp, and fell back to the previous note's leftovers clamped to
+      // its end. Dual mode only: the non-dual path and the pair reading above
+      // use the whole window and are stamped at its middle, which is right.
+      const fastTime = (this.totalSamples - this.fastWindow / 2) / this.sampleRate;
       return {
-        frequency: fast.frequency, confidence: fast.confidence, rms, time, attack, secondary: null,
+        frequency: fast.frequency, confidence: fast.confidence, rms, time: fastTime, attack, secondary: null,
       };
     }
     const { frequency, confidence } = yin(window, this.sampleRate, this.yinOptions);
