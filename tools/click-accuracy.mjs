@@ -196,16 +196,26 @@ function hear(samples, sr) {
   const segmenter = new NoteSegmenter({ a4: A4, ownRise: OWNRISE_ON, ...segmentation() });
   const heard = [];
   let readings = null;
+  let live = false;
   if (cacheFile && existsSync(cacheFile)) readings = JSON.parse(readFileSync(cacheFile, 'utf8'));
   else {
     const analyzer = new Analyzer(sr, { dual: true, hopSize: 512 });
     readings = [];
     for (let at = 0; at < samples.length; at += 512) {
-      for (const reading of analyzer.push(samples.subarray(at, Math.min(samples.length, at + 512)))) readings.push(reading);
+      for (const reading of analyzer.push(samples.subarray(at, Math.min(samples.length, at + 512)))) {
+        readings.push(reading);
+        // LIVE, as beginCapture does: a reading's lazy `ownRise` looks into the analyzer's
+        // sample history as it is AT THAT MOMENT, so the segmenter must see the reading
+        // before the analyzer moves on. Feeding the segmenter after the whole run found
+        // the history already overwritten and the own-pitch lookback silently did nothing.
+        for (const n of segmenter.push(reading)) heard.push(n);
+      }
     }
+    live = true;
     if (cacheFile) { mkdirSync(dir, { recursive: true }); writeFileSync(cacheFile, JSON.stringify(readings)); }
   }
-  for (const reading of readings) for (const n of segmenter.push(reading)) heard.push(n);
+  // A cache REPLAY has no sample history: the own-pitch lookback is off in it (numbers differ from a live run).
+  if (!live) for (const reading of readings) for (const n of segmenter.push(reading)) heard.push(n);
   for (const n of segmenter.flush()) heard.push(n);
   return heard.filter((n) => Number.isFinite(n?.midi));
 }
