@@ -244,7 +244,21 @@ export function alignScore(playedNotes, scoreNotes, { nearMiss = false } = {}) {
       let best = up;
       let step = UP;
       if (diagonal < best) { best = diagonal; step = DIAGONAL; }
-      if (left < best) { best = left; step = LEFT; }
+      // A TIE BETWEEN A MATCH AND A SKIPPED PLAYED NOTE GOES TO THE SKIP, which
+      // pairs the written note with the EARLIEST of its equally good candidates.
+      //
+      // The traceback walks from the end, so a diagonal that ties an insert
+      // (LEFT) was taking the LAST of several played notes that fit equally
+      // well, and the earlier ones became extras. On real playing that is the
+      // wrong end of a sound: a slow bowed note comes back from the pitch
+      // reader as two or three fragments of one pitch (bow noise, a weak
+      // fundamental), the first of them is where the sound began, and pairing
+      // the last put the click 0.3 to 0.9 s late. MEASURED, `npm run
+      // sync:click` on real cello (MusicNet Bach Suite 3, the design set),
+      // CLICK@100 with this tie and without: 2220 15.7 -> 20.0, 2218 47.2 ->
+      // 48.7, 2217 50.0 -> 51.6. Only exact ties move; nothing that had a
+      // cheaper path changes, and UP still wins its ties (a repeat not taken).
+      if (left < best || (left === best && step === DIAGONAL)) { best = left; step = LEFT; }
       row[j] = best;
       from[base + j] = step;
     }
