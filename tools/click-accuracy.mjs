@@ -54,6 +54,7 @@ import { segmentation } from '../src/analysis/instruments.js';
 import { alignScore } from '../src/analysis/align-score.js';
 import { syncTake } from '../src/analysis/scan-sync.js';
 import { timeStretch } from '../src/audio/stretch.js';
+import { tuning as ownRiseTuning } from '../src/audio/own-rise.js';
 
 const argv = process.argv.slice(2);
 const has = (n) => argv.includes(`--${n}`);
@@ -67,6 +68,16 @@ const NEARMISS = flag('nearmiss', '1') !== '0';
 const A4 = Number(flag('a4', 440));
 const NULLMODE = flag('null', null); // 'shift' | 'wrong' | null
 const LABEL_SR = 44100;
+// --ownrise off | '{"depth":0.3,...}': switch the own-pitch lookback off, or move its
+// thresholds, for A/B runs and the sensitivity sweep. Default: as shipped.
+const OWNRISE = flag('ownrise', null);
+// --degrade 14,8,14: the score the app is handed is WRONG the way a read page is:
+// 14% of its notes missing, 8% named a semitone or a tone off, and 14% as many
+// extra heads that were never played, all seeded so before and after see the
+// same score. Only the notes that exist in the recording are scored.
+const DEGRADE = flag('degrade', null);
+const OWNRISE_ON = OWNRISE !== 'off';
+if (OWNRISE && OWNRISE !== 'off') Object.assign(ownRiseTuning, JSON.parse(OWNRISE));
 const log = (...a) => console.log(...a);
 
 // ---------------------------------------------------------------------------
@@ -148,6 +159,22 @@ function excerptCount(rows, seconds) {
   return n;
 }
 
+function degradeScore(score) {
+  const [missed, misnamed, extra] = DEGRADE.split(',').map((x) => Number(x) / 100);
+  let seed = 20260101;
+  const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296; };
+  const out = [];
+  for (const n of score) {
+    if (rnd() < missed) continue;
+    let midi = n.midi;
+    if (rnd() < misnamed) midi += (rnd() < 0.5 ? -1 : 1) * (rnd() < 0.5 ? 1 : 2);
+    out.push({ row: n.row, midi, onsetBeats: n.onsetBeats, durBeats: n.durBeats });
+    if (rnd() < extra) out.push({ row: -1, midi: n.midi + (rnd() < 0.5 ? -1 : 1) * (2 + Math.floor(rnd() * 6)), onsetBeats: n.onsetBeats + n.durBeats / 2, durBeats: n.durBeats / 2 });
+  }
+  out.sort((a, b) => a.onsetBeats - b.onsetBeats || a.midi - b.midi || a.row - b.row);
+  return out.map((n, i) => ({ id: i, ...n }));
+}
+
 // ---------------------------------------------------------------------------
 // predict: samples + time-free score -> click time for every score note.
 // This function and everything it calls must never see a label time.
@@ -161,7 +188,7 @@ let CACHE_ID = null;
 function hear(samples, sr) {
   const dir = flag('readings-cache', null);
   const cacheFile = dir && CACHE_ID ? join(dir, `${CACHE_ID}-${samples.length}-${sr}.json`) : null;
-  const segmenter = new NoteSegmenter({ a4: A4, ...segmentation() });
+  const segmenter = new NoteSegmenter({ a4: A4, ownRise: OWNRISE_ON, ...segmentation() });
   const heard = [];
   let readings = null;
   if (cacheFile && existsSync(cacheFile)) readings = JSON.parse(readFileSync(cacheFile, 'utf8'));
@@ -249,7 +276,7 @@ function predict(samples, sr, score) {
 
 // ORACLE: the true times in place of the analysis. Same pairing + bridge + interpolation.
 function oracle(score, truth) {
-  const heard = score.map((n) => ({ midi: n.midi, start: truth[n.row].start, end: truth[n.row].end, cents: 0 }));
+  const heard = score.filter((n) => n.row >= 0).map((n) => ({ midi: truth[n.row].midi, start: truth[n.row].start, end: truth[n.row].end, cents: 0 }));
   heard.sort((a, b) => a.start - b.start || a.midi - b.midi);
   const { direct, pairedNote } = appClicks(heard, score);
   return { heard, direct, click: interpolate(score, direct), pairedMidi: pairedNote.map((n) => (n ? n.midi : null)) };
@@ -273,7 +300,9 @@ const CATS = [
 function compare(score, truth, pred) {
   const sameStart = new Map();
   for (const t of truth) sameStart.set(t.start.toFixed(3), (sameStart.get(t.start.toFixed(3)) ?? 0) + 1);
-  return score.map((n, i) => {
+  return score.map((n, i) => (n.row < 0 ? null : n.row)).map((row, i) => {
+    if (row === null) return null;
+    const n = score[i];
     const t = truth[n.row];
     const click = pred.click[i];
     const err = click === null ? null : click - t.start;
@@ -288,7 +317,7 @@ function compare(score, truth, pred) {
     else if (pred.heard.some((h) => h.start >= t.start - 0.06 && h.start <= t.start + 0.12)) cat = 'claimed';
     else cat = 'never';
     return { i, row: n.row, midi: n.midi, beat: n.onsetBeats, trueStart: t.start, click, direct, directErr: direct ? pred.direct[i] - t.start : null, err, cat, heardMidi: pred.pairedMidi[i] };
-  });
+  }).filter(Boolean);
 }
 
 const pct = (a, b) => (b ? (100 * a) / b : NaN);
@@ -335,7 +364,8 @@ function runOne(id, out) {
   const { rows, samples, sr } = loadRecording(id);
   const count = QUICK ? excerptCount(rows, QUICK_SECONDS) : rows.length;
   const limit = QUICK ? Math.floor(QUICK_SECONDS * sr) : samples.length;
-  const score = readScore(rows, count);
+  let score = readScore(rows, count);
+  if (DEGRADE) score = degradeScore(score);
   const truth = readTruth(rows);
   let audio = samples.subarray(0, limit);
   let mode = 'real';
@@ -515,7 +545,7 @@ async function pool(jobs, size) {
 function inherited() {
   const keep = [];
   for (const k of ['quick', 'no-png']) if (has(k)) keep.push(`--${k}`);
-  for (const k of ['stretch', 'nearmiss', 'a4', 'data', 'null', 'readings-cache']) if (has(k)) keep.push(`--${k}`, flag(k));
+  for (const k of ['stretch', 'nearmiss', 'a4', 'data', 'null', 'readings-cache', 'ownrise', 'degrade']) if (has(k)) keep.push(`--${k}`, flag(k));
   return keep;
 }
 

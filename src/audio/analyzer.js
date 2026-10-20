@@ -1,6 +1,7 @@
 import { RingBuffer } from './ring-buffer.js';
 import { yin } from './yin.js';
 import { detectTwoPitches } from './dual-pitch.js';
+import { SampleHistory, ownPitchRise } from './own-rise.js';
 
 // Consumes arbitrary-size audio chunks, emits a pitch reading every hopSize
 // samples once windowSize samples have accumulated. Pure logic — the same
@@ -47,6 +48,9 @@ export class Analyzer {
     this.heldPair = null;
     this.pairHold = pairHold;
     this.ring = new RingBuffer(windowSize);
+    // Raw audio kept for a second, so a note that has just been believed can be
+    // traced back to where its own pitch began to rise. See own-rise.js.
+    this.history = new SampleHistory(Math.ceil(sampleRate * 1.0));
     this.totalSamples = 0;
     this.sinceLastHop = 0;
     // The tail of the energy trace, kept across hops so a rise that straddles
@@ -64,6 +68,7 @@ export class Analyzer {
     while (offset < chunk.length) {
       const take = Math.min(this.hopSize - this.sinceLastHop, chunk.length - offset);
       this.ring.write(chunk.subarray(offset, offset + take));
+      this.history.write(chunk.subarray(offset, offset + take));
       this.totalSamples += take;
       this.sinceLastHop += take;
       offset += take;
@@ -148,7 +153,26 @@ export class Analyzer {
     return cents(a.frequency, b.frequency) > CHANGE_CENTS;
   }
 
+  // Every reading carries `ownRise(frequency, notBefore)`: where, in seconds, the
+  // energy at that pitch began to rise, looking back from the moment this
+  // reading was made. Lazy and not enumerable: it costs nothing unless a note
+  // is being opened, and a reading still serialises as plain data.
   analyze() {
+    const reading = this.measure();
+    const now = this.totalSamples;
+    const sr = this.sampleRate;
+    const history = this.history;
+    Object.defineProperty(reading, 'ownRise', {
+      value: (frequency, notBefore = null) => {
+        const at = ownPitchRise(history, sr, frequency, now, notBefore === null ? null : Math.round(notBefore * sr));
+        return at === null ? null : at / sr;
+      },
+      enumerable: false,
+    });
+    return reading;
+  }
+
+  measure() {
     const window = this.ring.latest(this.windowSize);
     const attack = this.attackIn(window);
     const energy = this.blocks;

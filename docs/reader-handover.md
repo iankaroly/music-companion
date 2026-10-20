@@ -1098,6 +1098,110 @@ tuned on, two configs each; `--set design|heldout|fresh|blind|final`):
   config gains one extra note, where the aligner's note is a real onset whose
   pitch YIN misread (a D7 read two octaves down).
 
+## A BOWED NOTE IS STAMPED 70-230 ms LATE ON A REAL CELLO — the own-pitch lookback, and what it does not reach
+
+Everything above was measured on synthesised tones, where the stamp is 0-22 ms
+late. `tools/click-accuracy.mjs` (MusicNet solo cello, Bach suites 3 and 4)
+was the first thing to measure a real bow, and on real notes that the analysis
+HEARD, at the RIGHT pitch, the stamp is a median 86 ms late on the design set
+(suite 3) and 82 ms on the held-out set (suite 4), and more than 100 ms late on
+42% of them.
+
+**WHICH STAGE, decided by looking before touching code.** Twelve disputed
+design notes (2217 / 2219 / 2220, slow and fast), spectrogram + waveform crops
+rendered with chrome-headless-shell and read by eye, with the label, the first
+confident analyzer frame, the segmenter's stamp and the own-pitch energy
+(f0 + 2f0 + 3f0) marked on each. "True onset" is the START OF THE AUDIBLE
+RISE (the harmonic stack appearing / the waveform growing), not the steepest
+slope. Verdict per note: the STAMP is late on 9, the LABEL is early on 1
+(2219 #465: the sound starts 80 ms after the label), unclear on 2. In the slow
+movement (2220) the label, the visible rise and the broadband bow noise agree
+to ~30 ms, and the first confident analyzer frame is 117 / 128 / 163 / 233 ms
+behind them — the jump is in the ANALYZER (YIN stays locked on the note still
+ringing and the segmenter then wants two agreeing frames), not in the
+segmenter (which adds 0-80 ms) and not in the label. So the change belongs
+there, and it was made.
+
+**WHAT IT DOES** (`src/audio/own-rise.js`, `Analyzer` readings carry a lazy,
+non-enumerable `ownRise(frequency, notBefore)` over a second of kept audio;
+`NoteSegmenter.ownRiseFor`). When a note is opened, the energy at its own
+fundamental and next two partials is walked backwards from the believed frame
+to the most recent moment it was under DEPTH (0.5) of the loudest it has been
+since, down to the bottom of that foot, and the stamp is the first point a
+tenth (FRAC) of the way up from there. Relative thresholds only, the earlier of
+this and the loudness step / slur estimate wins (on real audio `attackIn`
+fires on block ripple at nearly every note, so "only when there is no step"
+would never act — measured, that is why the earlier of the two is taken), and
+it never goes behind the previous note's end — except that on a split the old
+note is allowed to give up the time the new note's own pitch was already rising
+in (the old note's last frame is as late as the new one's first), never below
+`minDuration`. No foot under DEPTH (the pitch was already sounding at about the
+same level: a slur, a note out of a ringing chord) is `null` and the note keeps
+its time: it does not invent an attack. `{ ownRise: false }` is the old
+behaviour.
+
+**MEASURED, `npm run sync:click -- --set design|heldout --controls`, full
+length, CLICK within 50 / 100 / 250 ms of the label (+/-50 ms is the floor of
+what the labels can say):**
+
+```
+                    before                    after
+  DESIGN  (suite 3) 17.6 / 42.7 / 79.3        21.4 / 46.9 / 81.3
+  HELD-OUT (suite 4) 19.3 / 44.5 / 78.8       22.8 / 47.5 / 79.6
+  exact notes, signed median   design 86 -> 79 ms    held-out 82 -> 77 ms
+  exact notes >100 ms EARLY    design 3.9% -> 4.1%   held-out 2.4% -> 3.3%
+
+  CLICK@100 per recording       2217  2218  2219  2220  2221  2222
+    design   before            50.0  47.2  36.0  15.7  44.1  47.8
+             after             55.1  52.1  39.5  19.6  48.8  51.1
+                                2293  2294  2295  2296  2297  2298
+    held-out before            28.9  54.4  41.4  17.7  42.9  63.0
+             after             28.9  60.2  43.8  19.4  45.2  68.0
+```
+
+Eleven of twelve recordings improve, one (2293) is unchanged at @100; the two
+slow ones (2220, 2296) move +3.9 and +1.7. Controls: oracle 100%, audio shifted
+1 s 0.2% / 0.1%, the next recording against this score 0.5% / 1.1%.
+`--leakcheck --only 2298` IDENTICAL. Sensitivity (first 90 s of the design
+set, CLICK@100, 44.3 with the lookback off): DEPTH 0.35 / 0.5 / 0.7 = 49.0 /
+50.7 / 49.6, FRAC 0.05 / 0.1 / 0.2 = 51.1 / 50.7 / 50.2 — a plateau, not an
+edge. Degraded score (`--degrade 14,8,14`: seeded 14% of notes missing, 8%
+misnamed, 14% false heads; first 90 s): design 39.4 -> 45.0, held-out 42.5 ->
+45.8 with the lookback on, and the drop from the clean score is 4.9 -> 5.7
+(design, 0.8 points WORSE than the baseline's own) and 5.1 -> 4.8 (held-out).
+
+**WHAT IT DID NOT DO, and the number to beat.** Looked at again after the
+change, the same twelve notes: 4 moved ONTO the visible rise (2217 #11
+117 -> 49 ms, 2219 #557 140 -> 69, 2220 #104 231 -> 70, #174 163 -> 121), 1
+moved off it (2219 #465, 82 -> -12 ms: the label was early there and the stamp
+was right, now it is 90 ms early), 7 did not move. The slow movement is still
+late: exact-note median +108 ms (2220) and +105 ms (2296), 52-54% of their exact
+notes more than 100 ms late. Cause, measured (a per-opening diagnostic on
+2220's first 120 s, depth 0.35: 407 of 536 note openings had no foot): the new pitch's own energy is already about half of its
+peak BEFORE the note starts (open strings, the bass note, the room), so there
+is no foot under DEPTH and the answer is null. No DEPTH from 0.25 to 0.9
+reaches it (openings within 100 ms of the label go from 33 to at most 40 of
+175, and the median stamp stays 140-187 ms late). CLICK@100 is 46.9 design, short of the 50 the
+brief hoped for.
+
+CLICK@50 is not the gate: it is inside the label noise. The share of exact
+notes more than 100 ms EARLY was already 3.9% (design) before the change, over
+the 3% the brief wanted, and it did not fall.
+
+**HOW IT WAS FOUND TO BE RIGHT AT ALL, AND WHAT TO NOT REDO.** The first
+version took the loudest point of the whole span as the peak and walked back
+from it: on arpeggios the loudest own-pitch energy is the previous note of the
+same pitch, and stamps landed on ITS attack (design exact notes >100 ms early
+5.4% in the first 90 s against 4.0% now). Using the most recent foot instead
+fixed that. DROPPING THE PARTIALS THE NEW NOTE SHARES WITH THE OLD ONE (so a
+rise out of a ringing octave or fifth has a lower floor) was tried, measured
+49.8 against 50.7 without it, and fails exactly when the tracker has the old
+note's octave wrong; it is not in the code. The unit test
+(`tests/own-rise.test.js`) uses a synthetic whose old note rings at a third of
+the new note's level; at no ring or at 0.6-0.7 it does not exercise the
+lookback (the pitch tracker flips octave), so it pins the behaviour, it is not
+evidence of robustness.
+
 ## THE FALSE CIRCLES ON A PRINTED ACCIDENTAL — four ways, all measured, none works
 
 `scan-values.js` says the next thing worth doing is to stop circling things that
@@ -4811,6 +4915,16 @@ is left is below.
   rests on an earlier probe and nothing in the repo measures it.
 
 ## What is measured and does NOT work
+
+- **THE OWN-PITCH LOOKBACK FOR THE SLOW MOVEMENTS, BY ANY DEPTH, and by dropping
+  the partials shared with the old note.** The slow movements start out of
+  resonance, so there is no foot in the new pitch's own energy to find; depth
+  0.35-0.9 buys nothing (33-40 of 175 openings within 100 ms) and costs early
+  stamps, and excluding shared partials measured 49.8 against 50.7. Written up
+  in "A BOWED NOTE IS STAMPED 70-230 ms LATE ON A REAL CELLO". The next thing
+  to try there is a different cue (the broadband spectral change across the
+  whole stack, a vertical edge in the spectrogram), not another threshold on
+  this one.
 
 - **CHORDS, by any change to the cluster rule — AND ON REAL PAPER THEY ARE
   WORTH TWO NOTES, which is the fact to read before the table.** Instrumented

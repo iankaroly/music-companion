@@ -29,6 +29,16 @@ const REATTACK_TOP = 0.003;
 const REATTACK_QUICK = 0.012;
 const REATTACK_LONGEST_DIP = 0.35;
 
+// The earlier of two stamps, either of which may be absent. A note opens at the
+// EARLIER of its loudness step and the rise of its own pitch rather than only
+// where there is no step: on real audio `attackIn` fires on block ripple, so a
+// note "with no step" almost never exists and the own-pitch rise would never
+// get to act (measured on MusicNet, see the handover). Each stamp is already
+// bounded by the previous note's end and by the believed frame.
+function earliest(a, b) {
+  return a === null ? b : b === null ? a : Math.min(a, b);
+}
+
 function median(values) {
   const s = [...values].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
@@ -62,13 +72,15 @@ export class NoteSegmenter {
       silenceFrames = 2,
       holdFrames = 2,           // how long that deviation must last to count
       reattack = true,          // open a new note on a same-pitch dip and rise
+      ownRise = true,           // back-date a note to the rise of its own pitch (see ownRiseFor)
       swingTolerance = 0.4,     // how much of a note's own wobble widens its threshold
       a4 = 440,               // reference pitch for note naming and cents
     } = options;
     Object.assign(this, {
       minDuration, splitSemitones, confidenceFloor, rmsFloor, silenceFrames,
-      holdFrames, swingTolerance, a4, reattack,
+      holdFrames, swingTolerance, a4, reattack, ownRise,
     });
+    this.reading = null;   // the reading being pushed: it carries the lookback into the audio
     this.current = null;   // { frames: [{time, midiFloat}], attack }
     // The energy rises the analyzer has reported lately, and how far back one
     // may be and still belong to a note opening now. See attackFor.
@@ -215,6 +227,24 @@ export class NoteSegmenter {
     return this.lastEnd !== null ? Math.max(best.at, this.lastEnd) : best.at;
   }
 
+  // WHERE THE NOTE'S OWN PITCH BEGAN TO RISE, for a note with no step in
+  // loudness to be found. The first believed frame is a long way behind a bowed
+  // note (the last note is still ringing and the pitch tracker stays on it), and
+  // the reading carries a way back into the audio: the energy at this note's
+  // own fundamental and harmonics, walked backwards to the foot of its rise.
+  // See src/audio/own-rise.js for what counts as the foot and for when there is
+  // none (null: the note grew out of energy that was already there, so no
+  // attack is invented). Never before the previous note's end, never later than
+  // the frame the note was believed at.
+  ownRiseFor(midiFloat, time, notBefore = this.lastEnd) {
+    const probe = this.reading?.ownRise;
+    if (!this.ownRise || typeof probe !== 'function') return null;
+    const f0 = this.a4 * 2 ** ((midiFloat - 69) / 12);
+    const at = probe(f0, notBefore);
+    if (at === null || at === undefined || !(at < time)) return null;
+    return notBefore !== null ? Math.max(at, notBefore) : at;
+  }
+
   // WHERE A SLURRED NOTE BEGAN, when there was no attack to find one by.
   //
   // A note played out of the one before it — a slur, a bow change under one,
@@ -267,6 +297,7 @@ export class NoteSegmenter {
 
   push(reading) {
     const out = [];
+    this.reading = reading;
     // Every rise the analyzer has seen lately, oldest first, trimmed to what
     // could still belong to a note being opened now.
     if (reading.attack) {
@@ -302,7 +333,7 @@ export class NoteSegmenter {
     }
 
     if (!this.current) {
-      this.current = { frames: [frame], attack: this.attackFor(frame.time) };
+      this.current = { frames: [frame], attack: earliest(this.attackFor(frame.time), this.ownRiseFor(midiFloat, frame.time)) };
       return out;
     }
 
@@ -318,7 +349,17 @@ export class NoteSegmenter {
       if (this.pending && Math.abs(midiFloat - this.pending[0].midiFloat) <= this.splitSemitones) {
         this.pending.push(frame);
         if (this.pending.length >= this.holdFrames) {
-          const note = this.closeCurrent();
+          const first = this.pending[0];
+          // THE OWN-PITCH RISE FIRST, because it can end the old note sooner. The
+          // old note's last frame is as late as the new note's first: the tracker
+          // stays on the pitch that is ringing until the new one fills its window,
+          // so "the previous note's end" is itself 100ms behind the sound. The
+          // note before is therefore allowed to give up the time the new note's
+          // own pitch was already rising in, but never so much that it is left
+          // shorter than `minDuration` (it would vanish).
+          const oldStart = this.current.attack ?? this.current.frames[0].time;
+          const own = this.ownRiseFor(median(this.pending.map((f) => f.midiFloat)), first.time, oldStart + this.minDuration);
+          const note = this.closeCurrent(own);
           if (note) out.push(note);
           // A SPLIT gets its attack the same way, from the first frame of the
           // new note rather than from the moment the split was confirmed — a
@@ -326,11 +367,9 @@ export class NoteSegmenter {
           // before the code knew about it. Where a run is slurred there is no
           // rise to find and the frame's own time stands, which is right: those
           // notes have no attack.
-          this.current = {
-            frames: this.pending,
-            attack: this.attackFor(this.pending[0].time)
-              ?? this.slurredAt(this.splitFrom, this.pending[0], center),
-          };
+          const stepped = this.attackFor(first.time);
+          const heard = stepped ?? this.slurredAt(this.splitFrom, first, center);
+          this.current = { frames: this.pending, attack: earliest(heard, own) };
           this.pending = null;
         }
       } else {
@@ -399,7 +438,7 @@ export class NoteSegmenter {
     return note ? [note] : [];
   }
 
-  closeCurrent() {
+  closeCurrent(limit = null) {
     if (!this.current) return null;
     const { frames, attack } = this.current;
     this.current = null;
@@ -408,7 +447,9 @@ export class NoteSegmenter {
     // Where the sound started, where there was an attack to find; where it was
     // first believed, where there was not. See attackFor.
     const start = attack ?? frames[0].time;
-    const end = frames.at(-1).time;
+    // `limit`: the note after it began sooner than this note's last frame, see
+    // the split in `push`. Only ever shortens, and never below the start.
+    const end = limit !== null && limit < frames.at(-1).time ? Math.max(limit, start) : frames.at(-1).time;
     this.lastEnd = end;
     if (end - start < this.minDuration) return null;
 
