@@ -174,7 +174,13 @@ export class NoteSegmenter {
     if (frame.time < r.at + REATTACK_COMMIT) return false;
     this.reRises.shift();
     const cur = this.current;
-    const start = cur.attack ?? cur.frames[0].time;
+    // The age of the note is measured from where the loudness step put it, NOT
+    // from a start back-dated into the audio by its own pitch (`base`, not
+    // `attack`): the back-dated start is up to a window earlier, and with it the
+    // wobble in a bowed note's own attack was old enough to be split in two
+    // (sync-truth, old config: the first note of a scale came back as a 46 ms
+    // note and a long one, a wrong head, at every tempo).
+    const start = cur.base ?? cur.frames[0].time;
     if (r.at - start < REATTACK_MIN) return false;
     const old = cur.frames.filter((f) => f.time < r.at);
     if (!old.length || old.at(-1).time - start < this.minDuration) return false;
@@ -189,10 +195,10 @@ export class NoteSegmenter {
     this.reRises = rest;
     const attack = this.lastEnd !== null ? Math.max(r.at, this.lastEnd) : r.at;
     if (fresh.length) {
-      this.current = { frames: fresh, attack };
+      this.current = { frames: fresh, attack, base: attack };
       return false;
     }
-    this.current = { frames: [frame], attack };
+    this.current = { frames: [frame], attack, base: attack };
     return true;
   }
 
@@ -333,7 +339,8 @@ export class NoteSegmenter {
     }
 
     if (!this.current) {
-      this.current = { frames: [frame], attack: earliest(this.attackFor(frame.time), this.ownRiseFor(midiFloat, frame.time)) };
+      const stepped = this.attackFor(frame.time);
+      this.current = { frames: [frame], attack: earliest(stepped, this.ownRiseFor(midiFloat, frame.time)), base: stepped };
       return out;
     }
 
@@ -369,7 +376,7 @@ export class NoteSegmenter {
           // notes have no attack.
           const stepped = this.attackFor(first.time);
           const heard = stepped ?? this.slurredAt(this.splitFrom, first, center);
-          this.current = { frames: this.pending, attack: earliest(heard, own) };
+          this.current = { frames: this.pending, attack: earliest(heard, own), base: heard };
           this.pending = null;
         }
       } else {

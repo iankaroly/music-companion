@@ -1146,29 +1146,50 @@ what the labels can say):**
 
 ```
                     before                    after
-  DESIGN  (suite 3) 17.6 / 42.7 / 79.3        21.4 / 46.9 / 81.3
-  HELD-OUT (suite 4) 19.3 / 44.5 / 78.8       22.8 / 47.5 / 79.6
+  DESIGN  (suite 3) 17.6 / 42.7 / 79.3        21.4 / 47.0 / 81.3
+  HELD-OUT (suite 4) 19.3 / 44.5 / 78.8       22.9 / 47.7 / 79.8
   exact notes, signed median   design 86 -> 79 ms    held-out 82 -> 77 ms
-  exact notes >100 ms EARLY    design 3.9% -> 4.1%   held-out 2.4% -> 3.3%
+  exact notes >100 ms EARLY    design 3.9% -> 4.2%   held-out 2.4% -> 3.4%
 
   CLICK@100 per recording       2217  2218  2219  2220  2221  2222
     design   before            50.0  47.2  36.0  15.7  44.1  47.8
-             after             55.1  52.1  39.5  19.6  48.8  51.1
+             after             55.3  52.1  39.7  19.6  48.5  51.2
                                 2293  2294  2295  2296  2297  2298
     held-out before            28.9  54.4  41.4  17.7  42.9  63.0
-             after             28.9  60.2  43.8  19.4  45.2  68.0
+             after             29.2  60.3  43.9  19.7  45.3  68.4
 ```
 
-Eleven of twelve recordings improve, one (2293) is unchanged at @100; the two
-slow ones (2220, 2296) move +3.9 and +1.7. Controls: oracle 100%, audio shifted
-1 s 0.2% / 0.1%, the next recording against this score 0.5% / 1.1%.
+All twelve recordings improve at @100 (2293 only by 0.3); the two slow ones
+(2220, 2296) move +3.9 and +2.0. Controls: oracle 100%, audio shifted 1 s
+0.2% / 0.1%, the next recording against this score 0.6% / 1.2%. Slowed to 0.5x
+(2298, first 90 s) 58.3 -> 59.9.
 `--leakcheck --only 2298` IDENTICAL. Sensitivity (first 90 s of the design
 set, CLICK@100, 44.3 with the lookback off): DEPTH 0.35 / 0.5 / 0.7 = 49.0 /
-50.7 / 49.6, FRAC 0.05 / 0.1 / 0.2 = 51.1 / 50.7 / 50.2 — a plateau, not an
+50.7 / 49.6, FRAC 0.05 / 0.1 / 0.2 = 51.2 / 50.7 / 50.3 — a plateau, not an
 edge. Degraded score (`--degrade 14,8,14`: seeded 14% of notes missing, 8%
-misnamed, 14% false heads; first 90 s): design 39.4 -> 45.0, held-out 42.5 ->
-45.8 with the lookback on, and the drop from the clean score is 4.9 -> 5.7
-(design, 0.8 points WORSE than the baseline's own) and 5.1 -> 4.8 (held-out).
+misnamed, 14% false heads; first 90 s): design 39.4 -> 45.1, held-out 42.5 ->
+45.6 with the lookback on, and the drop from the clean score is 4.9 -> 5.6
+(design, 0.7 points WORSE than the baseline's own) and 5.1 -> 5.1 (held-out).
+
+**THE SYNTHETIC GATES, run on the final code** (`npm run sync:truth`, 684 runs,
+before against after): the lag of a synthesised bowed note collapses from a
+median 3-35 ms and a 90th percentile of 18-68 ms to a median 0 ms (-1 to 0)
+and 3 ms, notes within 30 ms go from 11607 to 12768 of 14,000, >60 ms from
+170 to 46. A median of -1 ms appears on the old-config rows at 40 bpm: the
+Hann window of the energy trace is centred, so a tenth-of-the-way crossing
+lands up to a millisecond before the true start; it is not corrected, because
+a constant here would be fitted to the renderer. Wrong head 383 -> 358 over
+the grid, but NOT everywhere: three weak-fundamental production rows rise
+(84 bpm 0 -> 6, step84>120 3 -> 16, ramp 9 -> 11) as 'wrong pitch' falls
+(1014 -> 439), because notes that used to be heard an octave off are now heard
+and paired. `audio:fast` articulated worst case +-47 -> +-5 ms; legato
+(`--gap 0`) median 17 / 9 / 7 / 16 -> 9 / 5 / 6 / 11 ms at 2 / 4 / 6 / 8 per
+second, never negative. `score:sync`, `dual-weak-check` (its one FAIL is the
+baseline's own), `repeat-check` and `click-accuracy --leakcheck` are
+IDENTICAL. The bug this found on the way: back-dating a first note up to a
+window earlier let `settleReattack` (which ages a note from its start) split
+the first note of a scale in two; it now ages from the loudness step, as
+before (`base` in the segmenter's current note).
 
 **WHAT IT DID NOT DO, and the number to beat.** Looked at again after the
 change, the same twelve notes: 4 moved ONTO the visible rise (2217 #11
@@ -1181,7 +1202,7 @@ notes more than 100 ms late. Cause, measured (a per-opening diagnostic on
 peak BEFORE the note starts (open strings, the bass note, the room), so there
 is no foot under DEPTH and the answer is null. No DEPTH from 0.25 to 0.9
 reaches it (openings within 100 ms of the label go from 33 to at most 40 of
-175, and the median stamp stays 140-187 ms late). CLICK@100 is 46.9 design, short of the 50 the
+175, and the median stamp stays 140-187 ms late). CLICK@100 is 47.0 design, short of the 50 the
 brief hoped for.
 
 CLICK@50 is not the gate: it is inside the label noise. The share of exact
