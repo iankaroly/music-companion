@@ -22,13 +22,17 @@ import { detectTwoPitches } from './dual-pitch.js';
 // So the floor is the quietest thing heard lately, times a margin — with an
 // absolute minimum underneath so that silence itself cannot make every hiss an
 // attack.
+const PAIR_SAME_CENTS = 80;       // two probes name "the same pair" within this
+const PAIR_GRACE = 1;             // probes a confirmed pair may miss before it is dropped
+const CHANGE_CENTS = 60;          // the two halves of a window this far apart: a note change
+const cents =(a, b) => Math.abs(1200 * Math.log2(a / b));
 const ATTACK_QUIETEST = 0.0015;   // the floor's own floor
 const ATTACK_OVER = 3;            // …and how far over the room a sound must be
 const ATTACK_JUMP = 2.2;
 
 export class Analyzer {
   constructor(sampleRate, options = {}) {
-    const { windowSize = 4096, hopSize = 1024, dual = false, fastWindow = 2048, yinOptions = {} } = options;
+    const { windowSize = 4096, hopSize = 1024, dual = false, fastWindow = 2048, yinOptions = {}, pairHold = 2 } = options;
     this.sampleRate = sampleRate;
     this.windowSize = windowSize;
     this.hopSize = hopSize;
@@ -37,6 +41,11 @@ export class Analyzer {
     this.yinOptions = yinOptions;
     this.hopIndex = 0;
     this.cachedPair = null;
+    this.lastPair = null;
+    this.pairRun = 0;
+    this.pairMisses = 0;
+    this.heldPair = null;
+    this.pairHold = pairHold;
     this.ring = new RingBuffer(windowSize);
     this.totalSamples = 0;
     this.sinceLastHop = 0;
@@ -119,6 +128,17 @@ export class Analyzer {
     return best;
   }
 
+  // Does the pitch of the first half of the window differ from the second's?
+  // Null in either half (silence, noise, a note not yet started) is not
+  // evidence of a change — `pairHold` is what deals with those.
+  changesWithin(window) {
+    const half = Math.min(this.fastWindow, window.length >> 1);
+    const a = yin(window.subarray(0, half), this.sampleRate, this.yinOptions);
+    const b = yin(window.subarray(window.length - half), this.sampleRate, this.yinOptions);
+    if (a.frequency === null || b.frequency === null) return false;
+    return cents(a.frequency, b.frequency) > CHANGE_CENTS;
+  }
+
   analyze() {
     const window = this.ring.latest(this.windowSize);
     const attack = this.attackIn(window);
@@ -150,8 +170,44 @@ export class Analyzer {
       // track the primary from the freshest short sub-window instead.
       if (this.hopIndex++ % 2 === 0) {
         this.cachedPair = detectTwoPitches(window, this.sampleRate, this.yinOptions);
+        // A SECOND VOICE HAS TO HOLD before it replaces the single reading.
+        // The window is half note and half silence for the hop or two at each
+        // end of a note, and a half-gone note is a different spectrum — one
+        // probe in a row that finds a "pair" there (60 then 72/79 for two
+        // hops) turned the end of a note into a second note and, worse, moved
+        // the PRIMARY an octave up. A real double stop is still there on the
+        // next probe, in the same two places.
+        //
+        // AND THE WINDOW HAS TO BE ONE NOTE. Between two notes the window
+        // holds both, a spectrum that happens to sit on a 2:3 pair often
+        // enough (a weak-fundamental A4 into B-flat4 read 81/88 for four
+        // hops running, which persistence alone cannot rule out because the
+        // window takes eight hops to clear). A double stop is the same in
+        // both halves of the window; a note change is not.
+        if (this.cachedPair?.secondary && this.changesWithin(window)) {
+          this.cachedPair = { primary: this.cachedPair.primary, secondary: null };
+        }
+        const p = this.cachedPair;
+        const last = this.lastPair;
+        const same = p?.secondary && last?.secondary &&
+          cents(p.primary.frequency, last.primary.frequency) < PAIR_SAME_CENTS &&
+          cents(p.secondary.frequency, last.secondary.frequency) < PAIR_SAME_CENTS;
+        if (p?.secondary) {
+          this.pairRun = same ? this.pairRun + 1 : 1;
+          this.lastPair = p;
+          this.pairMisses = 0;
+          this.heldPair = this.pairRun >= this.pairHold ? p : null;
+        } else if (this.heldPair && this.pairMisses < PAIR_GRACE) {
+          // a confirmed pair survives ONE probe that lost it (the probe finds
+          // a double stop on some windows and not the next at a note's edge)
+          this.pairMisses++;
+        } else {
+          this.pairRun = 0;
+          this.lastPair = p;
+          this.heldPair = null;
+        }
       }
-      const pair = this.cachedPair;
+      const pair = this.heldPair;
       if (pair?.secondary) {
         return {
           frequency: pair.primary.frequency,
