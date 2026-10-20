@@ -9,6 +9,7 @@
 //            --null shift|wrong (run ONLY that null as the main measurement)
 //            --workers N   --nearmiss 0|1 (default 1, the scanned-page route)   --a4 <hz>
 //            --data <dir>  --leakcheck   --no-png   --allow-partial
+//            --readings-cache <dir>  replay cached Analyzer readings (a segmenter/aligner change in seconds)
 //
 // THE QUESTION: a user uploads a score, plays a recording, taps a note, and the
 // audio jumps. For EVERY score note: how far is the time the app jumps to from
@@ -151,15 +152,28 @@ function excerptCount(rows, seconds) {
 // predict: samples + time-free score -> click time for every score note.
 // This function and everything it calls must never see a label time.
 // ---------------------------------------------------------------------------
+// --readings-cache <dir>: the Analyzer's readings are the slow half and do not depend on the
+// segmenter or the aligner, so a change to either can be measured in seconds by replaying them.
+// Keyed by recording id, length and sample rate; only used for the real, unstretched, unshifted audio.
+// IT DOES NOT KNOW IF THE ANALYZER CHANGED: delete the directory after touching src/audio/*.
+// Replaying a cache reproduced the uncached run exactly (2220, notes + summary identical).
+let CACHE_ID = null;
 function hear(samples, sr) {
-  const analyzer = new Analyzer(sr, { dual: true, hopSize: 512 });
+  const dir = flag('readings-cache', null);
+  const cacheFile = dir && CACHE_ID ? join(dir, `${CACHE_ID}-${samples.length}-${sr}.json`) : null;
   const segmenter = new NoteSegmenter({ a4: A4, ...segmentation() });
   const heard = [];
-  for (let at = 0; at < samples.length; at += 512) {
-    for (const reading of analyzer.push(samples.subarray(at, Math.min(samples.length, at + 512)))) {
-      for (const n of segmenter.push(reading)) heard.push(n);
+  let readings = null;
+  if (cacheFile && existsSync(cacheFile)) readings = JSON.parse(readFileSync(cacheFile, 'utf8'));
+  else {
+    const analyzer = new Analyzer(sr, { dual: true, hopSize: 512 });
+    readings = [];
+    for (let at = 0; at < samples.length; at += 512) {
+      for (const reading of analyzer.push(samples.subarray(at, Math.min(samples.length, at + 512)))) readings.push(reading);
     }
+    if (cacheFile) { mkdirSync(dir, { recursive: true }); writeFileSync(cacheFile, JSON.stringify(readings)); }
   }
+  for (const reading of readings) for (const n of segmenter.push(reading)) heard.push(n);
   for (const n of segmenter.flush()) heard.push(n);
   return heard.filter((n) => Number.isFinite(n?.midi));
 }
@@ -337,6 +351,7 @@ function runOne(id, out) {
     audio = w.samples.subarray(0, Math.min(limit, w.samples.length));
     mode = `null-wrong-recording(${other})`;
   }
+  CACHE_ID = !NULLMODE && Math.abs(STRETCH - 1) < 1e-3 ? id : null;
   const pred = predict(audio, sr, score);
   const notes = compare(score, truth, pred);
   const orc = oracle(score, truth);
@@ -500,7 +515,7 @@ async function pool(jobs, size) {
 function inherited() {
   const keep = [];
   for (const k of ['quick', 'no-png']) if (has(k)) keep.push(`--${k}`);
-  for (const k of ['stretch', 'nearmiss', 'a4', 'data', 'null']) if (has(k)) keep.push(`--${k}`, flag(k));
+  for (const k of ['stretch', 'nearmiss', 'a4', 'data', 'null', 'readings-cache']) if (has(k)) keep.push(`--${k}`, flag(k));
   return keep;
 }
 
