@@ -1708,7 +1708,7 @@ async function renderScoreTabOnce() {
     // Just the one path. onPick is already selectPlayedNote, and calling it
     // twice ran the whole selection — teardown, zoom inset, playback, drones —
     // over the top of itself, which looks identical once it settles and is not.
-    onPickNote: (attempt) => onPick?.(attempt.played),
+    onPickNote: (attempt, pick) => onPick?.(attempt.played, pick?.atTime ?? null, !!pick?.estimated),
   });
   legend(stage);
   follow(view.noteheadFor);

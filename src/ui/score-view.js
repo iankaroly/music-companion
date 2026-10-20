@@ -16,6 +16,7 @@ import { palette } from './theme.js';
 import { intonationHue, intonationTone } from './chart-utils.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { reconcile } from '../analysis/score-map.js';
+import { clicksFromAlignment } from '../analysis/scan-sync.js';
 import { repairForEngraving } from '../analysis/musicxml-repair.js';
 
 let osmdModulePromise = null;
@@ -356,6 +357,19 @@ export function paint(view, {
 
   indexNoteheads(view, aligned);
 
+  const clicks = onPickNote ? clicksFromAlignment(aligned?.attempts) : new Map();
+  // The played note nearest an estimated moment: the report keys its close-up
+  // on a played note, and the moment itself rides alongside as `atTime`.
+  const playedNotes = (aligned?.attempts ?? []).map((a) => a.played).filter(Boolean);
+  const nearestPlayed = (t) => {
+    let best = null; let bestDistance = Infinity;
+    for (const note of playedNotes) {
+      const d = t < note.start ? note.start - t : t > note.end ? t - note.end : 0;
+      if (d < bestDistance) { bestDistance = d; best = note; }
+    }
+    return best;
+  };
+
   for (const [scoreNoteId, engravedNote] of map) {
     const attempts = aligned.byNote.get(scoreNoteId) ?? [];
     // A repeated notehead is drawn once and played more than once. It wears
@@ -396,13 +410,29 @@ export function paint(view, {
       element.setAttribute('aria-label', label);
     }
 
-    if (onPickNote && attempt?.played) {
+    // A note with no sound of its own, or whose pairing disagrees with its
+    // neighbours' beat line, still lands somewhere: on the time the notes either
+    // side put it at, in proportion to the score's own beats (scan-sync.js:
+    // clicksFromAlignment). It is an ESTIMATE and is marked as one, because a
+    // click that looks exact and is not would be the plausible lie again. Only
+    // here, on a part imported as MusicXML, where each notehead is known by
+    // construction; a photographed page has no note-level press (owner's call).
+    const click = onPickNote ? clicks.get(scoreNoteId) : null;
+    const estimated = !!click?.estimated;
+    if (onPickNote && (estimated || attempt?.played)) {
       element.style.cursor = 'pointer';
+      if (estimated) {
+        element.setAttribute('data-estimated', 'true');
+        element.style.opacity = '0.75';
+        const base = element.getAttribute('aria-label');
+        element.setAttribute('aria-label', `${base ? `${base}, ` : ''}position in the recording estimated`);
+      }
       // Stopped here on purpose: a tap on the page itself opens the full-screen
       // reader (score-tab.js), and picking a note is not asking for that.
       element.addEventListener('click', (e) => {
         e.stopPropagation();
-        onPickNote(attempt);
+        if (estimated) onPickNote({ ...(attempt ?? {}), played: nearestPlayed(click.start) }, { atTime: click.start, estimated: true });
+        else onPickNote(attempt);
       });
     }
 

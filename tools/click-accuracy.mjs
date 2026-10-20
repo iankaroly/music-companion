@@ -38,8 +38,11 @@
 //      sound gets `interpolate`: linear in score beats between the nearest heard
 //      notes either side (outside them, the local seconds-per-beat). That
 //      function lives HERE, in the harness; it is not shipped in the app.
-//      Both numbers are reported: CLICK (with interpolation) and AS-SHIPPED
-//      (a note with no sound of its own counts as a miss).
+//      That is now the shipped src/analysis/scan-sync.js:clickTimesOf (robust
+//      beat-line fit; a heard time that disagrees with its neighbours' line is
+//      demoted to an estimate too), wired into the MusicXML notation view only.
+//      `--estimate off` restores the old linear interpolation for a before/after;
+//      `--axis index` fits against reading order instead of beats.
 //
 // LIMITS: MusicNet labels were made by aligning a score to the audio and
 // checked by musicians (estimated 4% error). Never read a result tighter than
@@ -52,7 +55,7 @@ import { Analyzer } from '../src/audio/analyzer.js';
 import { NoteSegmenter } from '../src/analysis/notes.js';
 import { segmentation } from '../src/analysis/instruments.js';
 import { alignScore } from '../src/analysis/align-score.js';
-import { syncTake } from '../src/analysis/scan-sync.js';
+import { syncTake, clickTimesOf } from '../src/analysis/scan-sync.js';
 import { timeStretch } from '../src/audio/stretch.js';
 import { tuning as ownRiseTuning } from '../src/audio/own-rise.js';
 
@@ -66,6 +69,8 @@ const QUICK_SECONDS = 90;
 const STRETCH = Number(flag('stretch', 1));
 const NEARMISS = flag('nearmiss', '1') !== '0';
 const A4 = Number(flag('a4', 440));
+const AXIS = flag('axis', 'beat'); // 'beat' | 'index': what the estimate is fitted against
+const ESTIMATE = flag('estimate', 'on') !== 'off'; // off = the old harness-side linear interpolation, for before/after
 const NULLMODE = flag('null', null); // 'shift' | 'wrong' | null
 const LABEL_SR = 44100;
 // --ownrise off | '{"depth":0.3,...}': switch the own-pitch lookback off, or move its
@@ -209,7 +214,7 @@ function hear(samples, sr) {
 function appClicks(played, score) {
   const heads = score.map((n, i) => ({ page: 0, x: i, y: 0, midi: n.midi }));
   const window = heads.map((head, id) => ({ ...head, id }));
-  if (window.length < 2 || played.length < 2) return { direct: score.map(() => null), pairedNote: score.map(() => null) };
+  if (window.length < 2 || played.length < 2) return { direct: score.map(() => null), pairedNote: score.map(() => null), bridge: null, heads };
   const { attempts } = alignScore(played, window, { nearMiss: NEARMISS });
   const seen = new Set();
   const marks = [];
@@ -225,21 +230,27 @@ function appClicks(played, score) {
   return {
     direct: heads.map((h) => bridge.timeOf(h)?.start ?? null),
     pairedNote: heads.map((h) => bridge.timesOf(h)[0]?.played ?? null),
+    bridge, heads,
   };
 }
 
-// A note with no sound of its own still has to land somewhere: between the notes
-// that were heard, in proportion to the score's own beats. Pure function of the
-// score beats and the heard anchors; no label time enters.
-function interpolate(score, direct) {
+// What the app clicks to: src/analysis/scan-sync.js:clickTimesOf, the SHIPPED
+// function (the notation view uses it). `--estimate off` is the old harness-side
+// linear interpolation, kept only so before/after can be run from one tree.
+function clicksFor(score, direct, bridge, heads) {
+  const positions = score.map((n, i) => (AXIS === 'index' ? i : n.onsetBeats));
+  if (ESTIMATE && bridge) return clickTimesOf({ bridge, heads, positions });
+  return legacyInterpolate(score, direct).map((t, i) => ({ start: t, estimated: direct[i] === null }));
+}
+
+// The pre-change harness interpolation (linear in score beats between the nearest heard notes).
+function legacyInterpolate(score, direct) {
   const anchors = [];
-  for (let i = 0; i < score.length; i++) if (direct[i] !== null) anchors.push({ b: score[i].onsetBeats, t: direct[i], i });
+  for (let i = 0; i < score.length; i++) if (direct[i] !== null) anchors.push({ b: score[i].onsetBeats, t: direct[i] });
   if (!anchors.length) return score.map(() => null);
-  // local seconds per beat: median over the 8 nearest anchor gaps
   const rates = [];
   for (let k = 1; k < anchors.length; k++) {
-    const db = anchors[k].b - anchors[k - 1].b;
-    const dt = anchors[k].t - anchors[k - 1].t;
+    const db = anchors[k].b - anchors[k - 1].b; const dt = anchors[k].t - anchors[k - 1].t;
     if (db > 0 && dt > 0) rates.push({ b: anchors[k].b, r: dt / db });
   }
   const globalRate = rates.length ? rates.map((x) => x.r).sort((a, b) => a - b)[rates.length >> 1] : 0.25;
@@ -263,13 +274,14 @@ function predict(samples, sr, score) {
   let audio = samples;
   if (Math.abs(STRETCH - 1) > 1e-3) audio = timeStretch(samples, sr, STRETCH);
   const heard = hear(audio, sr);
-  const { direct, pairedNote } = appClicks(heard, score);
-  const click = interpolate(score, direct);
+  const { direct, pairedNote, bridge, heads } = appClicks(heard, score);
+  const clicks = clicksFor(score, direct, bridge, heads);
   const back = (t) => (t === null ? null : t * STRETCH); // stretched clock -> recording clock
   return {
     heard: heard.map((n) => ({ midi: n.midi, start: back(n.start), end: back(n.end) })),
     direct: direct.map(back),
-    click: click.map(back),
+    click: clicks.map((c) => back(c.start)),
+    estimated: clicks.map((c) => c.estimated),
     pairedMidi: pairedNote.map((n) => (n ? n.midi : null)),
   };
 }
@@ -278,8 +290,9 @@ function predict(samples, sr, score) {
 function oracle(score, truth) {
   const heard = score.filter((n) => n.row >= 0).map((n) => ({ midi: truth[n.row].midi, start: truth[n.row].start, end: truth[n.row].end, cents: 0 }));
   heard.sort((a, b) => a.start - b.start || a.midi - b.midi);
-  const { direct, pairedNote } = appClicks(heard, score);
-  return { heard, direct, click: interpolate(score, direct), pairedMidi: pairedNote.map((n) => (n ? n.midi : null)) };
+  const { direct, pairedNote, bridge, heads } = appClicks(heard, score);
+  const clicks = clicksFor(score, direct, bridge, heads);
+  return { heard, direct, click: clicks.map((c) => c.start), estimated: clicks.map((c) => c.estimated), pairedMidi: pairedNote.map((n) => (n ? n.midi : null)) };
 }
 
 // ---------------------------------------------------------------------------
@@ -316,7 +329,7 @@ function compare(score, truth, pred) {
     else if (pred.heard.some((h) => h.start + 0.015 <= t.start && h.end - 0.015 >= t.start)) cat = 'merged';
     else if (pred.heard.some((h) => h.start >= t.start - 0.06 && h.start <= t.start + 0.12)) cat = 'claimed';
     else cat = 'never';
-    return { i, row: n.row, midi: n.midi, beat: n.onsetBeats, trueStart: t.start, click, direct, directErr: direct ? pred.direct[i] - t.start : null, err, cat, heardMidi: pred.pairedMidi[i] };
+    return { i, row: n.row, midi: n.midi, beat: n.onsetBeats, trueStart: t.start, click, estimated: pred.estimated?.[i] ?? false, direct, directErr: direct ? pred.direct[i] - t.start : null, err, cat, heardMidi: pred.pairedMidi[i] };
   }).filter(Boolean);
 }
 
@@ -338,7 +351,12 @@ function summarize(notes) {
   return {
     notes: n,
     click50: pct(within(50), n), click100: pct(within(100), n), click250: pct(within(250), n),
-    asShipped50: pct(within(50, 'directErr'), n), asShipped100: pct(within(100, 'directErr'), n), asShipped250: pct(within(250, 'directErr'), n),
+    // the notation view ships the same function, so what the app clicks to IS the click; `strict` is the old timeOf-only answer (null = a miss)
+    asShipped50: pct(within(50), n), asShipped100: pct(within(100), n), asShipped250: pct(within(250), n),
+    strict100: pct(within(100, 'directErr'), n),
+    demotedDirect: notes.filter((x) => x.direct && x.estimated).length,
+    demotedCorrect100: notes.filter((x) => x.direct && x.estimated && Math.abs(x.directErr) <= 0.1).length,
+    estimatedShare: pct(notes.filter((x) => x.estimated).length, n),
     medianErrMs: msOf(quant(abs, 0.5)), p90ErrMs: msOf(quant(abs, 0.9)),
     signedMedianMs: msOf(quant(notes.filter((x) => x.err !== null).map((x) => x.err), 0.5)),
     noSoundShare: pct(n - paired.length, n),

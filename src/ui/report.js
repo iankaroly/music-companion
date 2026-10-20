@@ -988,7 +988,7 @@ function showOverview(root, allNotes, recording, extras, selectNote, tileByNote)
 // the overview cursor or picking a note out of the landing chart is a request
 // to LOOK at it, and starting the recording under someone who is reading a
 // graph is not the same gesture at all, so those callers leave it false.
-function showPlayback(root, tile, note, name, allNotes, recording, extras, tileByNote, atTime = null, autoplay = false) {
+function showPlayback(root, tile, note, name, allNotes, recording, extras, tileByNote, atTime = null, autoplay = false, estimated = false) {
   root.querySelector('#playback').hidden = false;
   selectedNote = note;
 
@@ -1233,7 +1233,16 @@ function showPlayback(root, tile, note, name, allNotes, recording, extras, tileB
   // down the previous note's playback (`stopCompareDrones`, the zoom rebuild)
   // or rewires a control, and a clip started before any of it would be stopped
   // by its own panel finishing opening.
-  if (autoplay) playNoteAloud(root, recording, note, tile);
+  // An ESTIMATED press (scan-sync.js:clicksFromAlignment) is a moment, not a
+  // played note: the note passed in is only the nearest one the take has, so
+  // sounding IT would play the wrong note. Sound a short stretch from the
+  // estimated moment instead.
+  if (autoplay) {
+    const aloud = estimated && Number.isFinite(atTime)
+      ? { ...note, start: atTime, end: Math.min(recording?.duration ?? atTime + 0.5, atTime + 0.5) }
+      : note;
+    playNoteAloud(root, recording, aloud, tile);
+  }
 }
 
 function wireSpeedButtons(root) {
@@ -1434,7 +1443,7 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
   // recording: it holds only notes out of THIS take (`degrees.filter(d =>
   // d.played)`), and a note that is not in it leaves here without opening a
   // panel and without a sound. See playNoteAloud.
-  const selectNote = (note, atTime = null, { play = false } = {}) => {
+  const selectNote = (note, atTime = null, { play = false, estimated = false } = {}) => {
     const entry = tileByNote.get(note);
     if (!entry) return;
     // While a passage is being marked, taps name its bounds instead of playing.
@@ -1443,14 +1452,14 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
       return;
     }
     currentChart?.setHighlight?.(note);
-    showPlayback(root, entry.tile, note, entry.name, allNotes, recording, extras, tileByNote, atTime, play);
+    showPlayback(root, entry.tile, note, entry.name, allNotes, recording, extras, tileByNote, atTime, play, estimated);
   };
   // A note picked in ANOTHER VIEW is a note somebody pressed on a score — the
   // photograph's rings (scan-view.js) and the engraved noteheads (score.js)
   // both arrive here through main.js's `selectPlayedNote`. That press is the
   // user's own sentence, "if you click on a note on the score you hear that
   // note in the audio", so it plays.
-  selectFromOutside = (note, atTime = null) => selectNote(note, atTime, { play: true });
+  selectFromOutside = (note, atTime = null, estimated = false) => selectNote(note, atTime, { play: true, estimated });
 
   // WHICH NOTE WAS BEING PLAYED AT THIS SECOND — the question a bar press asks.
   //
@@ -1606,8 +1615,8 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
 
 // Select one of the take's notes from another view. A no-op when no report is
 // open, or when the note came from a take that is no longer on screen.
-export function selectPlayedNote(note) {
-  if (note) selectFromOutside?.(note);
+export function selectPlayedNote(note, atTime = null, estimated = false) {
+  if (note) selectFromOutside?.(note, atTime, estimated);
 }
 
 export function hideReport(root) {

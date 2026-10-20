@@ -2853,7 +2853,7 @@ initWelcome(document, {
 // --- the score you played from -------------------------------------------------
 
 initScoreCard({
-  onPickNote: (note) => selectPlayedNote(note),
+  onPickNote: (note, atTime, estimated) => selectPlayedNote(note, atTime, estimated),
   onOpenScoreTab: () => showTab('score'),
   onScoreChanged: () => { refreshSaveLabel(); refreshLibrary(); },
 });

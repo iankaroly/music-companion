@@ -316,3 +316,193 @@ export function syncTake({ heads, played, pairing } = {}) {
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// ESTIMATED CLICK TIMES — a time for a head the bridge will not vouch for.
+//
+// `timeOf` stays strict (rule 3): it answers only for a head that has a sound
+// of its own. But a player pressing a note in the notation view still wants to
+// land somewhere, and a note the audio analysis merged, missed or pairing-
+// claimed sits BETWEEN notes that were heard, in proportion to the score's own
+// beats. This is that answer, and it is labelled: every entry says whether it
+// is a heard time or an estimate, so a caller can draw the difference.
+//
+// It uses SCORE BEATS ONLY (or, for a scan whose rhythm cannot be trusted, the
+// note index). No label, no tempo, no clock enters.
+//
+// WHY ROBUST. 18.5% of notes are paired, confidently, to a sound that is more
+// than 250 ms from them (MusicNet, Bach suites, measured by tools/
+// click-accuracy.mjs), usually in RUNS of a few notes that agree with each
+// other: the pairing slipped by one note and stayed slipped. A direct time that
+// disagrees with its neighbours' beat line is worth less than an estimate from
+// those neighbours, so each heard time is checked against a Theil-Sen line
+// (median of pairwise slopes) fitted to the nearest OTHER heard times, and one
+// that sits too far from it is demoted to an estimate. The allowance is read
+// from the local spread of the residuals, not a fixed number of milliseconds,
+// and it grows where the local tempo is changing (a ritardando bends the line;
+// a fermata breaks it), so a correct note on a bending line is not demoted.
+const median = (xs) => {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+// Theil-Sen over points {x, t}: median of pairwise slopes, then the median
+// intercept. Pairs at the same x carry no slope and are skipped.
+function theilSen(pts) {
+  const slopes = [];
+  for (let a = 0; a < pts.length; a++) {
+    for (let b = a + 1; b < pts.length; b++) {
+      const dx = pts[b].x - pts[a].x;
+      if (Math.abs(dx) > 1e-9) slopes.push((pts[b].t - pts[a].t) / dx);
+    }
+  }
+  if (!slopes.length) return { slope: 0, icpt: median(pts.map((p) => p.t)) };
+  const slope = median(slopes);
+  return { slope, icpt: median(pts.map((p) => p.t - slope * p.x)) };
+}
+
+export const ESTIMATE_DEFAULTS = Object.freeze({
+  neighbours: 16, // heard times nearest the note that vote on the local line
+  rounds: 6,      // demote, refit without them, look again
+  reject: 2.5,    // allowance in robust standard deviations of the local residuals
+  flank: 6,       // kept anchors either side of a run of demotions that must agree with each other
+  bend: 0.5,      // fraction of the window's slope change (x span / 4) added to the allowance (0 = off)
+  floor: 0.04,    // seconds: below the analysis window's own onset jitter nothing is an outlier
+});
+
+export function estimateTimes({ positions, times, options = {} } = {}) {
+  const o = { ...ESTIMATE_DEFAULTS, ...options };
+  const n = positions?.length ?? 0;
+  const out = Array.from({ length: n }, () => ({ start: null, estimated: false, demoted: false }));
+  const live = [];
+  for (let i = 0; i < n; i++) if (Number.isFinite(times[i])) live.push(i);
+  if (!live.length) return out;
+  const dropped = new Set();
+
+  // The line through the `neighbours` live anchors nearest x, never counting `skip`.
+  const fitAt = (x, skip, pool) => {
+    const near = [];
+    for (const j of pool) if (j !== skip) near.push(j);
+    near.sort((a, b) => Math.abs(positions[a] - x) - Math.abs(positions[b] - x));
+    const used = near.slice(0, o.neighbours);
+    if (used.length < 3) return null;
+    const pts = used.map((j) => ({ x: positions[j], t: times[j] }));
+    const line = theilSen(pts);
+    const res = pts.map((p) => p.t - (line.icpt + line.slope * p.x));
+    const scale = 1.4826 * median(res.map(Math.abs));
+    // How much the tempo bends across this window: the slopes of the two halves, from the
+    // points that sit on the line (a wrong run must not read as a bend). A line that bends
+    // leaves honest notes off a straight fit by about a quarter of the slope change times
+    // the span, and that is a ritardando, not an outlier.
+    let bend = 0;
+    if (o.bend) {
+      const on = pts.filter((p, k) => Math.abs(res[k]) <= 2 * scale + 1e-9);
+      const lo = on.filter((p) => p.x < x); const hi = on.filter((p) => p.x > x);
+      if (lo.length >= 4 && hi.length >= 4) {
+        const span = Math.max(...on.map((p) => p.x)) - Math.min(...on.map((p) => p.x));
+        bend = (o.bend * Math.abs(theilSen(hi).slope - theilSen(lo).slope) * span) / 4;
+      }
+    }
+    return { line, scale, used, bend };
+  };
+
+  for (let round = 0; round < o.rounds; round++) {
+    const pool = live.filter((i) => !dropped.has(i));
+    const next = [];
+    for (const i of pool) {
+      const f = fitAt(positions[i], i, pool);
+      if (!f) continue;
+      const predicted = f.line.icpt + f.line.slope * positions[i];
+      const miss = Math.abs(times[i] - predicted);
+      if (miss > Math.max(o.floor, o.reject * f.scale) + f.bend) next.push(i);
+    }
+    if (!next.length) break;
+    for (const i of next) dropped.add(i);
+  }
+
+  // A STEP IS NOT A SLIP. A fermata or a long pause moves every later time by a
+  // constant, and the notes on the minority side of that step look exactly like
+  // a wrong run to a local fit. The two differ in one way: after a wrong run the
+  // line RETURNS (the anchors either side of it are collinear), after a step it
+  // does not. So each contiguous run of demotions is kept demoted only if the
+  // kept anchors just before it predict the kept anchors just after it, within
+  // the residual spread of those two flanks plus whatever the slope change
+  // between them allows (a ritardando bends the line without breaking it).
+  {
+    const order = live.slice().sort((a, b) => positions[a] - positions[b] || a - b);
+    const flank = o.flank;
+    let k = 0;
+    while (k < order.length) {
+      if (!dropped.has(order[k])) { k++; continue; }
+      let e = k;
+      while (e + 1 < order.length && dropped.has(order[e + 1])) e++;
+      const left = []; const right = [];
+      for (let q = k - 1; q >= 0 && left.length < flank; q--) if (!dropped.has(order[q])) left.push(order[q]);
+      for (let q = e + 1; q < order.length && right.length < flank; q++) if (!dropped.has(order[q])) right.push(order[q]);
+      if (left.length >= 3 && right.length >= 3) {
+        const pl = left.map((j) => ({ x: positions[j], t: times[j] }));
+        const pr = right.map((j) => ({ x: positions[j], t: times[j] }));
+        const L = theilSen(pl); const R = theilSen(pr);
+        const spread = (pts, ln) => 1.4826 * median(pts.map((p) => Math.abs(p.t - (ln.icpt + ln.slope * p.x))));
+        const span = Math.max(...pr.map((p) => p.x)) - Math.min(...pl.map((p) => p.x));
+        const allow = Math.max(o.floor, o.reject * Math.max(spread(pl, L), spread(pr, R))) + Math.abs(R.slope - L.slope) * span / 2;
+        const miss = median(pr.map((p) => Math.abs(p.t - (L.icpt + L.slope * p.x))));
+        if (miss > allow) for (let q = k; q <= e; q++) dropped.delete(order[q]);
+      }
+      k = e + 1;
+    }
+  }
+
+  const pool = live.filter((i) => !dropped.has(i));
+  const kept = new Set(pool);
+  for (let i = 0; i < n; i++) {
+    if (kept.has(i)) { out[i] = { start: times[i], estimated: false, demoted: false }; continue; }
+    const f = fitAt(positions[i], i, pool);
+    out[i] = f
+      ? { start: Math.max(0, f.line.icpt + f.line.slope * positions[i]), estimated: true, demoted: dropped.has(i) }
+      : { start: null, estimated: true, demoted: dropped.has(i) };
+  }
+  return out;
+}
+
+// The click time of every head, from the bridge, in the order of `heads`.
+//
+// `positions` is where each head sits on the score's own axis: its onset in
+// beats, or its index in reading order for a scan whose rhythm cannot be
+// trusted. A head the bridge vouches for keeps the bridge's time unless it
+// disagrees with its neighbours (see above); every other head gets an estimate.
+// Each entry is { start, estimated } and `start` is null only when there were
+// too few heard heads to fit anything. `timeOf`, `headAt` and the verdicts are
+// not touched: this is a second, labelled answer beside the strict one.
+export function clickTimesOf({ bridge, heads, positions, options } = {}) {
+  const times = (heads ?? []).map((h) => {
+    const t = bridge?.timeOf?.(h);
+    return Number.isFinite(t?.start) ? t.start : null;
+  });
+  return estimateTimes({ positions, times, options }).map(({ start, estimated }) => ({ start, estimated }));
+}
+
+// The same, for the MusicXML notation view, where the pairing comes straight
+// from alignScore (no bridge, no heads). Returns Map scoreNoteId -> { start,
+// estimated } for every note of the first pass between the first and the last
+// note that was heard: before and after those the take had not begun or had
+// ended, and a click there would be a guess about music nobody played. Repeats
+// (pass > 0) are left to the aligner's own answer.
+export function clicksFromAlignment(attempts, options) {
+  const rows = (attempts ?? []).filter((a) => a?.score && (a.pass ?? 0) === 0 && Number.isFinite(a.score.onsetBeats));
+  const heard = (a) => Number.isFinite(a?.played?.start);
+  const first = rows.findIndex(heard);
+  let last = -1;
+  rows.forEach((a, k) => { if (heard(a)) last = k; });
+  const out = new Map();
+  if (first < 0) return out;
+  const span = rows.slice(first, last + 1);
+  const positions = span.map((a) => a.score.onsetBeats);
+  const times = span.map((a) => (heard(a) ? a.played.start : null));
+  const estimates = estimateTimes({ positions, times, options });
+  span.forEach((a, k) => {
+    if (Number.isFinite(estimates[k].start)) out.set(a.scoreNoteId, { start: estimates[k].start, estimated: estimates[k].estimated });
+  });
+  return out;
+}
