@@ -231,7 +231,8 @@ export function alignScore(playedNotes, scoreNotes, { nearMiss = false } = {}) {
     from[base] = UP;
 
     for (let j = 1; j <= P; j++) {
-      const diagonal = above[j - 1] + substitutionCost(scoreNote, played[j - 1], nearMiss);
+      const substitution = substitutionCost(scoreNote, played[j - 1], nearMiss);
+      const diagonal = above[j - 1] + substitution;
       const up = above[j] + COST.delete;
       const left = row[j - 1] + COST.insert;
 
@@ -254,11 +255,20 @@ export function alignScore(playedNotes, scoreNotes, { nearMiss = false } = {}) {
       // reader as two or three fragments of one pitch (bow noise, a weak
       // fundamental), the first of them is where the sound began, and pairing
       // the last put the click 0.3 to 0.9 s late. MEASURED, `npm run
-      // sync:click` on real cello (MusicNet Bach Suite 3, the design set),
-      // CLICK@100 with this tie and without: 2220 15.7 -> 20.0, 2218 47.2 ->
-      // 48.7, 2217 50.0 -> 51.6. Only exact ties move; nothing that had a
-      // cheaper path changes, and UP still wins its ties (a repeat not taken).
-      if (left < best || (left === best && step === DIAGONAL)) { best = left; step = LEFT; }
+      // sync:click` on real cello (MusicNet Bach, 12 recordings), CLICK@100
+      // with this tie and without: Suite 3 (design) 42.70 -> 45.22, Suite 4
+      // (held out) 44.45 -> 48.54, no recording worse; 2220 15.7 -> 20.0.
+      // Only exact ties move, and UP still wins its ties (a repeat not taken).
+      //
+      // ONLY WHEN THE STEP BEING TIED IS AN EXACT MATCH. The first version let
+      // any diagonal tie lose, and on the synthetic weak-fundamental take
+      // (`npm run sync:truth`, production config) it turned right-head
+      // octave-error pairings into WRONG-HEAD ones: 0 -> 14 at 84 bpm, 6 -> 16
+      // at 120, 24 -> 35 at 200 — the fractional costs (octave 0.5) tie with an
+      // insert at other places than a fragment of the same pitch. Restricted to
+      // `match` the table is byte-for-byte the old one in that block, and the
+      // real-cello gain is 0.2 to 0.3 points smaller.
+      if (left < best || (left === best && step === DIAGONAL && substitution === COST.match)) { best = left; step = LEFT; }
       row[j] = best;
       from[base + j] = step;
     }
