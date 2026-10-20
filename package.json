@@ -102,6 +102,7 @@
     "score:coverage": "node tools/xml-coverage-check.mjs",
     "score:sync": "node tools/audio-sync-check.mjs",
     "sync:truth": "node tools/sync-truth.mjs",
+    "sync:click": "node tools/click-accuracy.mjs",
     "scan:edges": "node tools/scan-edges-check.mjs",
     "scan:book": "node tools/scan-book-check.mjs",
     "scan:barmap": "node tools/bar-map-check.mjs",
