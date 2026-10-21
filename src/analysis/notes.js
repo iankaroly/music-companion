@@ -73,12 +73,13 @@ export class NoteSegmenter {
       holdFrames = 2,           // how long that deviation must last to count
       reattack = true,          // open a new note on a same-pitch dip and rise
       ownRise = true,           // back-date a note to the rise of its own pitch (see ownRiseFor)
+      broadRise = true,         // …and to the foot of the broadband rise, which needs no pitch
       swingTolerance = 0.4,     // how much of a note's own wobble widens its threshold
       a4 = 440,               // reference pitch for note naming and cents
     } = options;
     Object.assign(this, {
       minDuration, splitSemitones, confidenceFloor, rmsFloor, silenceFrames,
-      holdFrames, swingTolerance, a4, reattack, ownRise,
+      holdFrames, swingTolerance, a4, reattack, ownRise, broadRise,
     });
     this.reading = null;   // the reading being pushed: it carries the lookback into the audio
     this.current = null;   // { frames: [{time, midiFloat}], attack }
@@ -246,8 +247,12 @@ export class NoteSegmenter {
     const probe = this.reading?.ownRise;
     if (!this.ownRise || typeof probe !== 'function') return null;
     const f0 = this.a4 * 2 ** ((midiFloat - 69) / 12);
-    const at = probe(f0, notBefore);
-    if (at === null || at === undefined || !(at < time)) return null;
+    const pitched = probe(f0, notBefore);
+    const broad = this.broadRise && typeof this.reading.broadRise === 'function' ? this.reading.broadRise(time, notBefore) : null;
+    // the earlier of the two cues, each only if it is before the believed frame
+    const usable = (v) => (v === null || v === undefined || !(v < time) ? null : v);
+    const at = earliest(usable(pitched), usable(broad));
+    if (at === null) return null;
     return notBefore !== null ? Math.max(at, notBefore) : at;
   }
 

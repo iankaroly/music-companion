@@ -57,7 +57,7 @@ import { segmentation } from '../src/analysis/instruments.js';
 import { alignScore } from '../src/analysis/align-score.js';
 import { syncTake, clickTimesOf } from '../src/analysis/scan-sync.js';
 import { timeStretch } from '../src/audio/stretch.js';
-import { tuning as ownRiseTuning } from '../src/audio/own-rise.js';
+import { tuning as ownRiseTuning, broadTuning } from '../src/audio/own-rise.js';
 
 const argv = process.argv.slice(2);
 const has = (n) => argv.includes(`--${n}`);
@@ -83,6 +83,10 @@ const CLICKOPTS = flag('clickopts', null) ? JSON.parse(flag('clickopts')) : null
 // same score. Only the notes that exist in the recording are scored.
 const DEGRADE = flag('degrade', null);
 const OWNRISE_ON = OWNRISE !== 'off';
+// --broadrise off | '{"range":8,...}': switch the pitch-free broadband cue off, or move its numbers.
+const BROADRISE = flag('broadrise', null);
+const BROADRISE_ON = BROADRISE !== 'off';
+if (BROADRISE && BROADRISE !== 'off') Object.assign(broadTuning, JSON.parse(BROADRISE));
 if (OWNRISE && OWNRISE !== 'off') Object.assign(ownRiseTuning, JSON.parse(OWNRISE));
 const log = (...a) => console.log(...a);
 
@@ -205,7 +209,7 @@ function hear(samples, sr) {
 function hearLive(samples, sr) {
   const dir = flag('readings-cache', null);
   const cacheFile = dir && CACHE_ID ? join(dir, `${CACHE_ID}-${samples.length}-${sr}.json`) : null;
-  const segmenter = new NoteSegmenter({ a4: A4, ownRise: OWNRISE_ON, ...segmentation() });
+  const segmenter = new NoteSegmenter({ a4: A4, ownRise: OWNRISE_ON, broadRise: BROADRISE_ON, ...segmentation() });
   const heard = [];
   let readings = null;
   let live = false;
@@ -388,6 +392,12 @@ function summarize(notes) {
     estimatedShare: pct(notes.filter((x) => x.estimated).length, n),
     medianErrMs: msOf(quant(abs, 0.5)), p90ErrMs: msOf(quant(abs, 0.9)),
     signedMedianMs: msOf(quant(notes.filter((x) => x.err !== null).map((x) => x.err), 0.5)),
+    // THE EARLY-STAMP LIMIT (3%): the share of EXACT notes (heard, right pitch) whose time is more than
+    // 100 ms BEFORE the label, at the raw segmenter stamp and at the final click. Back-dating that
+    // overshoots shows up here first.
+    earlyExactRaw100: pct(notes.filter((x) => x.cat === 'exact' && x.directErr < -0.1).length, notes.filter((x) => x.cat === 'exact').length),
+    earlyExactClick100: pct(notes.filter((x) => x.cat === 'exact' && x.err < -0.1).length, notes.filter((x) => x.cat === 'exact').length),
+    exactSignedMedianMs: msOf(quant(notes.filter((x) => x.cat === 'exact').map((x) => x.directErr), 0.5)),
     noSoundShare: pct(n - paired.length, n),
     octaveShareOfPaired: pct(paired.filter((x) => x.cat === 'octave').length, paired.length),
     octaveShareOfAll: pct(notes.filter((x) => x.cat === 'octave').length, n),
@@ -555,6 +565,7 @@ function printSummary(title, results) {
   line('ALL', all);
   log('  causes (share of all notes / of those, share whose click still lands within 100 ms):');
   for (const [c, label] of CATS) log(`    ${c.padEnd(10)} ${f1(all.cats[c].share).padStart(5)}%   lands@100 ${f1(all.cats[c].click100).padStart(5)}%   ${label}`);
+  log(`  exact notes more than 100 ms EARLY: raw stamp ${f1(all.earlyExactRaw100)}%  final click ${f1(all.earlyExactClick100)}%   (limit 3% at the click)   exact-note signed median ${all.exactSignedMedianMs} ms`);
   return all;
 }
 

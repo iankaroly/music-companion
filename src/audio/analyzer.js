@@ -1,7 +1,7 @@
 import { RingBuffer } from './ring-buffer.js';
 import { yin } from './yin.js';
 import { detectTwoPitches } from './dual-pitch.js';
-import { SampleHistory, ownPitchRise } from './own-rise.js';
+import { SampleHistory, ownPitchRise, broadbandRise } from './own-rise.js';
 
 // Consumes arbitrary-size audio chunks, emits a pitch reading every hopSize
 // samples once windowSize samples have accumulated. Pure logic — the same
@@ -162,9 +162,19 @@ export class Analyzer {
     const now = this.totalSamples;
     const sr = this.sampleRate;
     const history = this.history;
+    const windowSeconds = this.windowSize / sr;
     Object.defineProperty(reading, 'ownRise', {
       value: (frequency, notBefore = null) => {
         const at = ownPitchRise(history, sr, frequency, now, notBefore === null ? null : Math.round(notBefore * sr));
+        return at === null ? null : at / sr;
+      },
+      enumerable: false,
+    });
+    // The pitch-free twin: where the broadband energy began to rise towards the
+    // believed time `stamp` (seconds). See broadbandRise in own-rise.js.
+    Object.defineProperty(reading, 'broadRise', {
+      value: (stamp, notBefore = null) => {
+        const at = broadbandRise(history, sr, Math.round(stamp * sr), notBefore === null ? null : Math.round(notBefore * sr), { windowSeconds });
         return at === null ? null : at / sr;
       },
       enumerable: false,

@@ -155,3 +155,82 @@ export function ownPitchRise(history, sampleRate, f0, now, notBefore, opts = {})
   while (i < p && s[i] < level) i++;
   return env.centres[i];
 }
+
+// ---------------------------------------------------------------------------
+// THE PITCH-FREE CUE: the foot of the rise in broadband band-passed energy.
+export const broadTuning = { hp: 3000, lp: 10000, window: 0.012, hop: 0.0015, range: 6, frac: 0.25, reachWindows: 1.25, post: 0.03, smooth: 1 };
+
+// RBJ biquad, Q = 1/sqrt(2) (Butterworth), run in place on a copy.
+function biquad(x, sr, type, f) {
+  const w0 = (2 * Math.PI * Math.min(f, 0.45 * sr)) / sr;
+  const alpha = Math.sin(w0) / (2 * Math.SQRT1_2);
+  const cs = Math.cos(w0);
+  const hp = type === 'hp';
+  const b0 = ((hp ? 1 + cs : 1 - cs) / 2);
+  const b1 = hp ? -(1 + cs) : 1 - cs;
+  const a0 = 1 + alpha; const a1 = -2 * cs; const a2 = 1 - alpha;
+  const out = new Float32Array(x.length);
+  let x1 = 0; let x2 = 0; let y1 = 0; let y2 = 0;
+  for (let i = 0; i < x.length; i++) {
+    const v = x[i];
+    const y = (b0 * v + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2) / a0;
+    x2 = x1; x1 = v; y2 = y1; y1 = y;
+    out[i] = y;
+  }
+  return out;
+}
+
+// Energy in dB of the band-passed signal, one value per hop, centres in samples.
+export function broadbandEnvelope(history, sampleRate, from, to) {
+  const { hp, lp, window, hop } = broadTuning;
+  const W = Math.max(16, Math.round(window * sampleRate));
+  const step = Math.max(1, Math.round(hop * sampleRate));
+  const warm = Math.round(0.03 * sampleRate);
+  const a = Math.max(history.oldest, from - (W >> 1) - warm);
+  const b = Math.min(history.total, to + (W >> 1));
+  const raw = history.slice(a, b);
+  if (!raw || raw.length < W + warm) return null;
+  const d = biquad(biquad(raw, sampleRate, 'hp', hp), sampleRate, 'lp', lp);
+  const hann = new Float32Array(W);
+  let norm = 0;
+  for (let i = 0; i < W; i++) { hann[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * (i + 0.5)) / W); norm += hann[i] * hann[i]; }
+  const values = [];
+  const centres = [];
+  for (let c = from; c <= to; c += step) {
+    const s = c - (W >> 1) - a;
+    if (s < warm || s + W > d.length) continue;
+    let e = 0;
+    for (let i = 0; i < W; i++) { const v = d[s + i] * hann[i]; e += v * v; }
+    values.push(10 * Math.log10(e / norm + 1e-14));
+    centres.push(c);
+  }
+  return { values, centres };
+}
+
+// The sample at which the broadband energy began to rise towards `stamp` (a
+// sample number: where the note was believed). Null when there is no rise of
+// `range` dB, or when the history does not hold the span.
+export function broadbandRise(history, sampleRate, stamp, notBefore, opts = {}) {
+  const { range, frac, reachWindows, post, smooth, windowSeconds = 4096 / sampleRate } = { ...broadTuning, ...opts };
+  const from = Math.max(notBefore ?? 0, stamp - Math.round(reachWindows * windowSeconds * sampleRate), history.oldest);
+  const to = Math.min(history.total, stamp + Math.round(post * sampleRate));
+  const env = broadbandEnvelope(history, sampleRate, from, to);
+  if (!env || env.values.length < 6) return null;
+  const v = env.values;
+  const k = smooth;
+  const s = v.map((x, i) => { let t = 0; let m = 0; for (let j = Math.max(0, i - k); j <= Math.min(v.length - 1, i + k); j++) { t += v[j]; m++; } return t / m; });
+  let top = s[s.length - 1];
+  let p = s.length - 1;
+  let foot = -1;
+  for (let i = s.length - 1; i >= 0; i--) {
+    if (s[i] > top) { top = s[i]; p = i; }
+    if (s[i] <= top - range) { foot = i; break; }
+  }
+  if (foot < 0) return null;
+  let low = foot;
+  for (let i = foot - 1; i >= 0 && s[i] <= s[i + 1]; i--) low = i;
+  const level = s[low] + frac * (s[p] - s[low]);
+  let i = low;
+  while (i < p && s[i] < level) i++;
+  return env.centres[i];
+}
