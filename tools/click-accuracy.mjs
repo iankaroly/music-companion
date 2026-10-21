@@ -5,6 +5,9 @@
 //   npm run sync:click -- --set all --controls            + oracle and null controls
 //   npm run sync:click -- --only 2298 --stretch 0.5       one recording, played at half speed
 //   options: --set design|heldout|all   --quick   --only <id>   --stretch <f>   --out <dir>
+//            --set design|heldout|flute|hard|all (comma list ok: heldout,flute)   --group <name>   --instrument cello|violin|flute
+//            --features-out <file.csv>   one row per score note: label-free run-time features + the outcome columns (see click-features.mjs)
+//            --profile auto|strings|winds|brass|voice|keys   (auto = the family src/analysis/instruments.js lists the instrument under)
 //            --controls (oracle + shifted-audio null + wrong-recording null)
 //            --null shift|wrong (run ONLY that null as the main measurement)
 //            --workers N   --nearmiss 0|1 (default 1, the scanned-page route)   --a4 <hz>
@@ -53,7 +56,8 @@ import { join, dirname } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { Analyzer } from '../src/audio/analyzer.js';
 import { NoteSegmenter } from '../src/analysis/notes.js';
-import { segmentation } from '../src/analysis/instruments.js';
+import { segmentation, setInstrument, instrument, instrumentById, INSTRUMENTS } from '../src/analysis/instruments.js';
+import { heardTracks, featuresFor, featureColumns, toCsv } from './click-features.mjs';
 import { alignScore } from '../src/analysis/align-score.js';
 import { syncTake, clickTimesOf } from '../src/analysis/scan-sync.js';
 import { timeStretch } from '../src/audio/stretch.js';
@@ -63,8 +67,45 @@ const argv = process.argv.slice(2);
 const has = (n) => argv.includes(`--${n}`);
 const flag = (n, d) => (has(n) ? argv[argv.indexOf(`--${n}`) + 1] : d);
 const DATA = flag('data', join(homedir(), 'data/musicnet-cello/musicnet'));
-const SETS = { design: [2217, 2218, 2219, 2220, 2221, 2222], heldout: [2293, 2294, 2295, 2296, 2297, 2298] };
+const DATA_OTHER = flag('data-other', join(homedir(), 'data/musicnet-other/musicnet'));
+// ---------------------------------------------------------------------------
+// THE RECORDINGS, with the splits the anti-overfitting rules fix. Never mix them:
+//   DESIGN   (split design):  cello 2217-2222, violin 2241 2244. Tune, fit and train on these ONLY.
+//   HELD-OUT (split heldout): cello 2293-2298, violin 2289 2186 2191, and the two FLUTE recordings
+//            2202 2203 (no flute exists in the design set: a pure unseen-instrument test).
+//   HARD     (split hard):    accompanied cello with piano 2113 2114 2521 2522 2523 2586, never tuned on.
+// Each recording is scored for its TARGET instrument only: `code` is the MusicNet instrument code and
+// the label rows of every other instrument (the piano, the viola and cello lines inside 2241/2186) are
+// dropped from the SCORE and from the truth. The audio still holds them, which is the point.
+// Not available (the archive never delivered them): 2112 2204 2242 2243 2288 2659.
+// ---------------------------------------------------------------------------
+const REC = {};
+function addRecs(ids, spec) { for (const id of ids) REC[id] = { id, ...spec }; }
+addRecs([2217, 2218, 2219, 2220, 2221, 2222], { instrument: 'cello', code: '43', root: DATA, split: 'design', group: 'cello_design' });
+addRecs([2241, 2244], { instrument: 'violin', code: '41', root: DATA_OTHER, split: 'design', group: 'violin_design' });
+addRecs([2293, 2294, 2295, 2296, 2297, 2298], { instrument: 'cello', code: '43', root: DATA, split: 'heldout', group: 'cello_heldout' });
+addRecs([2289, 2186, 2191], { instrument: 'violin', code: '41', root: DATA_OTHER, split: 'heldout', group: 'violin_heldout' });
+addRecs([2202, 2203], { instrument: 'flute', code: '74', root: DATA_OTHER, split: 'heldout', group: 'flute_heldout' });
+addRecs([2113, 2114, 2521, 2522, 2523, 2586], { instrument: 'cello', code: '43', root: DATA_OTHER, split: 'hard', group: 'cello_accompanied' });
+const SETS = {
+  design: Object.values(REC).filter((r) => r.split === 'design').map((r) => r.id),
+  heldout: Object.values(REC).filter((r) => r.split === 'heldout' && r.instrument !== 'flute').map((r) => r.id),
+  flute: Object.values(REC).filter((r) => r.instrument === 'flute').map((r) => r.id),
+  hard: Object.values(REC).filter((r) => r.split === 'hard').map((r) => r.id),
+};
+SETS.all = [...SETS.design, ...SETS.heldout, ...SETS.flute, ...SETS.hard];
+const GROUP_ORDER = ['cello_design', 'violin_design', 'cello_heldout', 'violin_heldout', 'flute_heldout', 'cello_accompanied'];
+// The profile the APP selects for an instrument: the family src/analysis/instruments.js lists the
+// instrument under (its `examples`), applied by setInstrument() exactly as the settings control does.
+// Nothing here is tuned; --profile <id> exists only to see what a different pick would have done.
+function profileFor(instrumentName) {
+  const forced = flag('profile', 'auto');
+  if (forced !== 'auto') return instrumentById(forced).id;
+  const fam = INSTRUMENTS.find((f) => f.examples.split(/[,\s]+/).includes(instrumentName));
+  return (fam ?? instrumentById(undefined)).id;
+}
 const QUICK = has('quick');
+let FEATURES = has('features-out') || has('features'); // workers get --features from main when --features-out is given
 const QUICK_SECONDS = 90;
 const STRETCH = Number(flag('stretch', 1));
 const NEARMISS = flag('nearmiss', '1') !== '0';
@@ -105,8 +146,9 @@ const log = (...a) => console.log(...a);
 // files
 // ---------------------------------------------------------------------------
 function paths(id) {
-  const split = existsSync(join(DATA, `train_labels/${id}.csv`)) ? 'train' : 'test';
-  return { wav: join(DATA, `${split}_data/${id}.wav`), csv: join(DATA, `${split}_labels/${id}.csv`) };
+  const root = REC[id]?.root ?? DATA;
+  const split = existsSync(join(root, `train_labels/${id}.csv`)) ? 'train' : 'test';
+  return { wav: join(root, `${split}_data/${id}.wav`), csv: join(root, `${split}_labels/${id}.csv`) };
 }
 
 // RIFF reader: PCM 16/24/32 and float32, any channel count (mixed down).
@@ -211,7 +253,7 @@ function hear(samples, sr) {
   // uncached run). Valid for any change downstream of the segmenter (aligner, scan-sync); delete it after
   // touching src/audio/* or src/analysis/notes.js.
   const hdir = flag('heard-cache', null);
-  const hfile = hdir && CACHE_ID ? join(hdir, `heard-${CACHE_ID}-${samples.length}-${sr}.json`) : null;
+  const hfile = hdir && CACHE_ID ? join(hdir, `heard-${CACHE_ID}-${samples.length}-${sr}${FEATURES ? '-f' : ''}.json`) : null;
   if (hfile && existsSync(hfile)) return JSON.parse(readFileSync(hfile, 'utf8'));
   const heardOut = hearLive(samples, sr);
   if (hfile) { mkdirSync(hdir, { recursive: true }); writeFileSync(hfile, JSON.stringify(heardOut)); }
@@ -244,14 +286,18 @@ function hearLive(samples, sr) {
   // A cache REPLAY has no sample history: the own-pitch lookback is off in it (numbers differ from a live run).
   if (!live) for (const reading of readings) for (const n of segmenter.push(reading)) heard.push(n);
   for (const n of segmenter.flush()) heard.push(n);
-  return heard.filter((n) => Number.isFinite(n?.midi));
+  const kept = heard.filter((n) => Number.isFinite(n?.midi));
+  // FEATURES ONLY: what the readings under each heard note looked like (pitch confidence, level, onset
+  // sharpness). Extra property `trk`; nothing downstream of the segmenter reads it.
+  if (FEATURES) heardTracks(readings, kept).forEach((t, k) => { kept[k].trk = t; });
+  return kept;
 }
 
 // The app's join, with the pairing built the way scan-view.js:alignByPitch builds it.
 function appClicks(played, score) {
   const heads = score.map((n, i) => ({ page: 0, x: i, y: 0, midi: n.midi }));
   const window = heads.map((head, id) => ({ ...head, id }));
-  if (window.length < 2 || played.length < 2) return { direct: score.map(() => null), pairedNote: score.map(() => null), bridge: null, heads };
+  if (window.length < 2 || played.length < 2) return { direct: score.map(() => null), pairedNote: score.map(() => null), pairIdx: score.map(() => null), verdict: score.map(() => null), bridge: null, heads };
   const { attempts, offset } = alignScore(played, window, { nearMiss: NEARMISS, estimateOffset: OFFSET_ON });
   const seen = new Set();
   const marks = [];
@@ -264,9 +310,13 @@ function appClicks(played, score) {
   }
   marks.sort((a, b) => a.index - b.index);
   const bridge = syncTake({ heads, played, pairing: { placed: true, marks } });
+  const pairIdx = heads.map(() => null);
+  const verdict = heads.map(() => null);
+  for (const m of marks) { pairIdx[m.headIndex] = m.index; verdict[m.headIndex] = m.verdict; }
   return {
     direct: heads.map((h) => bridge.timeOf(h)?.start ?? null),
     pairedNote: heads.map((h) => bridge.timesOf(h)[0]?.played ?? null),
+    pairIdx, verdict,
     bridge, heads, offset: offset ?? 0,
   };
 }
@@ -312,7 +362,7 @@ function predict(samples, sr, score) {
   let audio = samples;
   if (Math.abs(STRETCH - 1) > 1e-3) audio = timeStretch(samples, sr, STRETCH);
   const heard = hear(audio, sr);
-  const { direct, pairedNote, bridge, heads, offset } = appClicks(heard, score);
+  const { direct, pairedNote, pairIdx, verdict, bridge, heads, offset } = appClicks(heard, score);
   const clicks = clicksFor(score, direct, bridge, heads);
   const back = (t) => (t === null ? null : t * STRETCH); // stretched clock -> recording clock
   return {
@@ -322,6 +372,11 @@ function predict(samples, sr, score) {
     estimated: clicks.map((c) => c.estimated),
     pairedMidi: pairedNote.map((n) => (n ? n.midi : null)),
     offset,
+    // label-free run-time features, in the STRETCHED clock the app works in, then times mapped back
+    features: FEATURES ? featuresFor({
+      score, heard, pairIdx, verdict, direct, click: clicks.map((c) => c.start), estimated: clicks.map((c) => c.estimated),
+      offset, profile: instrument().id,
+    }) : null,
   };
 }
 
@@ -423,13 +478,22 @@ function summarize(notes) {
 // ---------------------------------------------------------------------------
 function loadRecording(id) {
   const p = paths(id);
-  const rows = parseCsv(p.csv);
+  // TARGET INSTRUMENT ONLY: the score is the label list of the instrument the user plays, not the
+  // piano under it. Sorted by start so an excerpt (`excerptCount`) is a prefix of the music.
+  const code = REC[id]?.code;
+  const all = parseCsv(p.csv);
+  const rows = (code ? all.filter((r) => r.instrument === code) : all)
+    .map((r, k) => ({ r, k })).sort((a, b) => Number(a.r.start_time) - Number(b.r.start_time) || a.k - b.k).map((x) => x.r);
   const wav = readWav(p.wav);
   return { rows, ...wav };
 }
 
 function runOne(id, out) {
   const t0 = Date.now();
+  // THE INSTRUMENT PROFILE THE APP WOULD SELECT for this recording's target instrument, applied the way
+  // the settings control applies it (setInstrument); hearLive then reads segmentation() from it, as main.js does.
+  const rec = REC[id];
+  const profile = setInstrument(profileFor(rec.instrument)).id;
   const { rows, samples, sr } = loadRecording(id);
   const count = QUICK ? excerptCount(rows, QUICK_SECONDS) : rows.length;
   const limit = QUICK ? Math.floor(QUICK_SECONDS * sr) : samples.length;
@@ -445,8 +509,10 @@ function runOne(id, out) {
     audio = shifted;
     mode = 'null-shift-1s';
   } else if (NULLMODE === 'wrong') {
-    const all = SETS.design.includes(id) ? SETS.design : SETS.heldout;
-    const other = all[(all.indexOf(id) + 1) % all.length];
+    // the next recording of the SAME group (a wrong take of the same kind of music); a group of one borrows the next of the same split
+    const sameGroup = Object.values(REC).filter((r) => r.group === rec.group).map((r) => r.id);
+    const pool = sameGroup.length > 1 ? sameGroup : Object.values(REC).filter((r) => r.split === rec.split).map((r) => r.id);
+    const other = pool[(pool.indexOf(id) + 1) % pool.length];
     const w = readWav(paths(other).wav);
     audio = w.samples.subarray(0, Math.min(limit, w.samples.length));
     mode = `null-wrong-recording(${other})`;
@@ -469,13 +535,27 @@ function runOne(id, out) {
   const notes = compare(score, truth, pred);
   const orc = oracle(score, truth);
   const oracleNotes = compare(score, truth, orc);
+  // FEATURE ROWS: label-free features from predict + identifiers + the outcome columns from compare.
+  let featureRows = null;
+  if (FEATURES && pred.features) {
+    featureRows = notes.map((x) => ({
+      id_rec: id, id_instrument: rec.instrument, id_group: rec.group, id_split: rec.split, id_note: x.i, id_row: x.row,
+      ...pred.features[x.i],
+      y_err_ms: x.err === null ? NaN : x.err * 1000,
+      y_ok50: x.err !== null && Math.abs(x.err) <= 0.05 ? 1 : 0,
+      y_ok100: x.err !== null && Math.abs(x.err) <= 0.1 ? 1 : 0,
+      y_ok250: x.err !== null && Math.abs(x.err) <= 0.25 ? 1 : 0,
+      y_direct_err_ms: x.directErr === null ? NaN : x.directErr * 1000,
+      y_cat: x.cat,
+    }));
+  }
   const result = {
-    id, mode, quick: QUICK, stretch: STRETCH, nearmiss: NEARMISS, a4: A4, seconds: audio.length / sr,
+    id, group: rec.group, split: rec.split, instrument: rec.instrument, profile, mode, quick: QUICK, stretch: STRETCH, nearmiss: NEARMISS, a4: A4, seconds: audio.length / sr,
     scoreNotes: score.length, heardNotes: pred.heard.length, offset: pred.offset,
     runtimeSeconds: (Date.now() - t0) / 1000,
     summary: summarize(notes), oracle: summarize(oracleNotes),
     oracleProduction: summarize(compare(score, truth, oracle(score, truth, true))),
-    notes,
+    notes, featureRows,
   };
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, `${id}.json`), JSON.stringify(result));
@@ -556,6 +636,8 @@ function renderPng(r, file) {
 // ---------------------------------------------------------------------------
 function leakCheck() {
   const idv = Number(flag('only', 2298));
+  FEATURES = true; // the run-time features must not depend on label times either
+  setInstrument(profileFor(REC[idv].instrument));
   const { rows, samples, sr } = loadRecording(idv);
   const seconds = Number(flag('leakseconds', 30));
   const count = excerptCount(rows, seconds);
@@ -566,13 +648,13 @@ function leakCheck() {
   const rnd = () => { s = (Math.imul(s, 1103515245) + 12345) >>> 0; return s; };
   const scrambled = rows.map((r) => ({ ...r, start_time: String(rnd() % 9e6), end_time: String(rnd() % 9e6), instrument: 'x', note_value: 'x' }));
   const fake = predict(audio, sr, readScore(scrambled, count));
-  const a = JSON.stringify([real.click, real.direct, real.pairedMidi]);
-  const b = JSON.stringify([fake.click, fake.direct, fake.pairedMidi]);
+  const a = JSON.stringify([real.click, real.direct, real.pairedMidi, real.features]);
+  const b = JSON.stringify([fake.click, fake.direct, fake.pairedMidi, fake.features]);
   // the second half: a score object that does not carry a time field at all
   const keys = new Set(readScore(rows, count).flatMap((n) => Object.keys(n)));
   log(`LEAK CHECK on ${idv} (${seconds} s, ${count} notes)`);
   log(`  score fields handed to the analysis: ${[...keys].join(', ')}`);
-  log(`  click times with TRUE labels vs RANDOMISED label times: ${a === b ? 'IDENTICAL' : 'DIFFERENT'}`);
+  log(`  click times AND run-time features with TRUE labels vs RANDOMISED label times: ${a === b ? 'IDENTICAL' : 'DIFFERENT'}`);
   if (a !== b) { log('  LEAK: the analysis path depends on label times'); process.exit(1); }
 }
 
@@ -582,11 +664,28 @@ function leakCheck() {
 function aggregate(results) {
   return summarize(results.flatMap((r) => r.notes));
 }
+// Per GROUP (cello_heldout, violin_heldout, flute_heldout, cello_accompanied; and per-instrument DESIGN
+// numbers cello_design / violin_design). Notes are pooled within a group, so a long recording weighs more.
+function byGroup(results) {
+  const out = {};
+  for (const g of GROUP_ORDER) {
+    const rs = results.filter((r) => r.group === g);
+    if (rs.length) out[g] = { recordings: rs.map((r) => r.id), profile: rs[0].profile, split: rs[0].split, ...aggregate(rs) };
+  }
+  return out;
+}
+function printGroups(title, groups) {
+  log(`\n${title}`);
+  log('  group              split    profile  recs  notes  CLICK@50 @100 @250 | median  p90 (ms) | nosound%');
+  for (const [g, s] of Object.entries(groups)) {
+    log(`  ${g.padEnd(18)} ${String(s.split).padEnd(8)} ${String(s.profile).padEnd(8)} ${String(s.recordings.length).padStart(3)} ${String(s.notes).padStart(6)}   ${f1(s.click50).padStart(5)} ${f1(s.click100).padStart(5)} ${f1(s.click250).padStart(5)} | ${String(s.medianErrMs).padStart(5)} ${String(s.p90ErrMs).padStart(6)} | ${f1(s.noSoundShare).padStart(5)}`);
+  }
+}
 function printSummary(title, results) {
   log(`\n${title}`);
-  log('  id    notes  CLICK@50 @100 @250 | shipped@100 | median  p90  signed | nosound  oct/paired  wrongpitch/paired | s');
-  const line = (label, s, secs) => log(`  ${String(label).padEnd(5)} ${String(s.notes).padStart(5)}   ${f1(s.click50).padStart(5)} ${f1(s.click100).padStart(5)} ${f1(s.click250).padStart(5)} | ${f1(s.asShipped100).padStart(10)} | ${String(s.medianErrMs).padStart(5)} ${String(s.p90ErrMs).padStart(5)} ${String(s.signedMedianMs).padStart(7)} | ${f1(s.noSoundShare).padStart(6)}  ${f1(s.octaveShareOfPaired).padStart(9)}  ${f1(s.wrongPitchShareOfPaired).padStart(16)} | ${secs ?? ''}`);
-  for (const r of results) line(r.id, r.summary, r.runtimeSeconds.toFixed(0));
+  log('  id    group              notes  CLICK@50 @100 @250 | shipped@100 | median  p90  signed | nosound  oct/paired  wrongpitch/paired | s');
+  const line = (label, s, secs, grp = '') => log(`  ${String(label).padEnd(5)} ${String(grp).padEnd(18)} ${String(s.notes).padStart(5)}   ${f1(s.click50).padStart(5)} ${f1(s.click100).padStart(5)} ${f1(s.click250).padStart(5)} | ${f1(s.asShipped100).padStart(10)} | ${String(s.medianErrMs).padStart(5)} ${String(s.p90ErrMs).padStart(5)} ${String(s.signedMedianMs).padStart(7)} | ${f1(s.noSoundShare).padStart(6)}  ${f1(s.octaveShareOfPaired).padStart(9)}  ${f1(s.wrongPitchShareOfPaired).padStart(16)} | ${secs ?? ''}`);
+  for (const r of results) line(r.id, r.summary, r.runtimeSeconds.toFixed(0), r.group);
   const all = aggregate(results);
   line('ALL', all);
   log('  causes (share of all notes / of those, share whose click still lands within 100 ms):');
@@ -601,10 +700,9 @@ function printSummary(title, results) {
 function missingData(ids) {
   return ids.filter((idv) => !existsSync(paths(idv).wav) || !existsSync(paths(idv).csv));
 }
-function extractDone() {
-  const f = join(DATA, '..', 'extract.log');
-  return existsSync(f) && readFileSync(f, 'utf8').includes('done exit=0');
-}
+// The downloads are FINAL (the archive never delivered 2112 2204 2242 2243 2288 2659), so a log that
+// says "still missing" is not a reason to refuse: `missingData` is the check that every file asked for exists.
+function extractDone() { return true; }
 
 function runWorker(idv, out, extra) {
   return new Promise((resolve, reject) => {
@@ -630,8 +728,15 @@ async function pool(jobs, size) {
 function inherited() {
   const keep = [];
   for (const k of ['quick', 'no-png', 'silence', 'noiseonly']) if (has(k)) keep.push(`--${k}`);
-  for (const k of ['stretch', 'nearmiss', 'a4', 'data', 'null', 'readings-cache', 'ownrise', 'degrade', 'heard-cache', 'clickopts', 'gain', 'noise', 'scoreshift', 'offset']) if (has(k)) keep.push(`--${k}`, flag(k));
+  if (has('features-out') || has('features')) keep.push('--features');
+  for (const k of ['stretch', 'nearmiss', 'a4', 'data', 'data-other', 'profile', 'null', 'readings-cache', 'ownrise', 'degrade', 'heard-cache', 'clickopts', 'gain', 'noise', 'scoreshift', 'offset']) if (has(k)) keep.push(`--${k}`, flag(k));
   return keep;
+}
+
+// weighted mean of a per-recording percentage (the oracle is summarised inside each worker)
+function weightedBy(results, pick, key) {
+  const n = results.reduce((acc, r) => acc + pick(r).notes, 0);
+  return n ? (100 * results.reduce((acc, r) => acc + ((pick(r)[key] ?? NaN) / 100) * pick(r).notes, 0)) / n : NaN;
 }
 
 async function main() {
@@ -639,52 +744,73 @@ async function main() {
   if (has('worker')) { runOne(Number(flag('worker')), flag('out')); return; }
   if (has('leakcheck')) { leakCheck(); return; }
   const only = has('only') ? [Number(flag('only'))] : null;
-  const setName = flag('set', 'design');
-  const ids = only ?? (setName === 'all' ? [...SETS.design, ...SETS.heldout] : SETS[setName]);
-  if (!ids) { console.error('--set must be design, heldout or all'); process.exit(2); }
+  const setName = flag('set', 'all');
+  let ids = only;
+  if (!ids) {
+    ids = [];
+    for (const name of setName.split(',')) {
+      if (!SETS[name]) { console.error('--set must be design, heldout, flute, hard or all (comma list ok)'); process.exit(2); }
+      for (const id of SETS[name]) if (!ids.includes(id)) ids.push(id);
+    }
+    if (has('group')) ids = ids.filter((id) => REC[id].group === flag('group'));
+    if (has('instrument')) ids = ids.filter((id) => REC[id].instrument === flag('instrument'));
+    if (!ids.length) { console.error('no recordings selected'); process.exit(2); }
+  } else if (!REC[only[0]]) { console.error(`recording ${only[0]} is not in the registry`); process.exit(2); }
   const missing = missingData(ids);
   if (missing.length) { console.error(`missing recordings: ${missing.join(', ')}`); process.exit(3); }
-  const partial = !extractDone();
-  if (partial && !only && !has('allow-partial')) {
-    console.error('extract.log does not say "done exit=0": the download is not finished. Refusing to measure a set (use --only <id> or --allow-partial).');
-    process.exit(3);
-  }
   const out = flag('out', join(tmpdir(), 'click-accuracy'));
-  const workers = Number(flag('workers', 5));
+  const workers = Number(flag('workers', 2));
   const cmd = `npm run sync:click -- ${argv.join(' ')}`;
-  log('CLICK ACCURACY on real recordings (MusicNet solo cello, CC-BY 4.0)');
+  log('CLICK ACCURACY on real recordings (MusicNet, CC-BY 4.0; each recording scored for its TARGET instrument only)');
   log(`reproduce: ${cmd}`);
-  log(`recordings: ${ids.join(' ')}   mode: ${NULLMODE ? `NULL ${NULLMODE}` : 'real'}${QUICK ? `   QUICK first ${QUICK_SECONDS} s` : '   full length'}   stretch x${STRETCH}   nearMiss ${NEARMISS}   a4 ${A4}${partial ? '   PARTIAL DATA' : ''}`);
-  log('click time = scan-sync syncTake.timeOf(head).start over alignScore pairing of Analyzer{dual,hop512}+NoteSegmenter notes; a note with no sound of its own is interpolated in score beats (harness-side). Labels: +/-50 ms is the floor of what is knowable.');
+  log(`recordings: ${ids.map((id) => `${id}(${REC[id].group})`).join(' ')}   mode: ${NULLMODE ? `NULL ${NULLMODE}` : 'real'}${QUICK ? `   QUICK first ${QUICK_SECONDS} s` : '   full length'}   stretch x${STRETCH}   nearMiss ${NEARMISS}   a4 ${A4}   workers ${workers}`);
+  log('click time = scan-sync syncTake.timeOf(head).start over alignScore pairing of Analyzer{dual,hop512}+NoteSegmenter(instrument profile) notes; a note with no sound of its own is estimated by the shipped clickTimesOf. Labels: +/-50 ms is the floor of what is knowable.');
   const t0 = Date.now();
   const sub = (name) => join(out, name);
   const run = (name, extra) => pool(ids.map((idv) => () => runWorker(idv, sub(name), [...inherited(), ...extra])), workers);
   const results = await run(NULLMODE ? `null-${NULLMODE}` : 'main', []);
-  const summary = {};
-  summary.main = printSummary(`${NULLMODE ? `NULL ${NULLMODE}` : 'MEASUREMENT'} (${setName}${only ? ` only ${only[0]}` : ''})`, results);
-  const mainSecs = (Date.now() - t0) / 1000;
-  summary.runtimeSeconds = mainSecs;
-  // the oracle is computed inside every worker from the true times
-  const oracleNotes = results.reduce((a, r) => a + r.oracle.notes, 0);
-  const weighted = (key) => (100 * results.reduce((a, r) => a + (r.oracle[key] / 100) * r.oracle.notes, 0)) / oracleNotes;
-  summary.oracleClick50 = weighted('click50'); summary.oracleClick100 = weighted('click100'); summary.oracleClick250 = weighted('click250');
-  log(`\nORACLE control (true times through the same pairing + bridge + interpolation): CLICK@50 ${f1(summary.oracleClick50)}%  @100 ${f1(summary.oracleClick100)}%  @250 ${f1(summary.oracleClick250)}%`);
-  const wprod = (key) => (100 * results.reduce((a, r) => a + ((r.oracleProduction?.[key] ?? NaN) / 100) * r.oracle.notes, 0)) / oracleNotes;
-  summary.oracleProduction100 = wprod('click100'); summary.oracleProduction250 = wprod('click250');
-  log(`ORACLE through the SHIPPED safeguards (the honest ceiling with perfect audio; the line above bypasses demotion): CLICK@100 ${f1(wprod('click100'))}%  @250 ${f1(wprod('click250'))}%`);
+  const summary = { ids };
+  summary.main = printSummary(`${NULLMODE ? `NULL ${NULLMODE}` : 'MEASUREMENT'} (${only ? `only ${only[0]}` : setName})`, results);
+  summary.byGroup = byGroup(results);
+  printGroups('PER GROUP (pooled notes; DESIGN groups are the only ones anything may be tuned on)', summary.byGroup);
+  log('\n  instrument profile applied per group: ' + Object.entries(summary.byGroup).map(([g, v]) => `${g}=${v.profile}`).join('  '));
+  summary.runtimeSeconds = (Date.now() - t0) / 1000;
+  // CONTROLS, per group. The oracle is computed inside every worker from the true times.
+  summary.oracleByGroup = {};
+  summary.oracleProductionByGroup = {};
+  log('\nORACLE control per group (true times through the same pairing + bridge + estimate, safeguards bypassed):');
+  for (const g of GROUP_ORDER) {
+    const rs = results.filter((r) => r.group === g);
+    if (!rs.length) continue;
+    summary.oracleByGroup[g] = { click50: weightedBy(rs, (r) => r.oracle, 'click50'), click100: weightedBy(rs, (r) => r.oracle, 'click100'), click250: weightedBy(rs, (r) => r.oracle, 'click250') };
+    summary.oracleProductionByGroup[g] = { click100: weightedBy(rs, (r) => ({ ...r.oracleProduction, notes: r.oracle.notes }), 'click100'), click250: weightedBy(rs, (r) => ({ ...r.oracleProduction, notes: r.oracle.notes }), 'click250') };
+    const o = summary.oracleByGroup[g]; const op = summary.oracleProductionByGroup[g];
+    log(`  ${g.padEnd(18)} CLICK@50 ${f1(o.click50)}%  @100 ${f1(o.click100)}%  @250 ${f1(o.click250)}%   | through the SHIPPED safeguards @100 ${f1(op.click100)}%  @250 ${f1(op.click250)}%`);
+  }
+  summary.oracleClick100 = weightedBy(results, (r) => r.oracle, 'click100');
   if (has('controls') && !NULLMODE) {
     for (const mode of ['shift', 'wrong']) {
       const res = await pool(ids.map((idv) => () => runWorker(idv, sub(`null-${mode}`), [...inherited(), '--null', mode, '--no-png'])), workers);
-      const s = aggregate(res);
-      summary[`null_${mode}`] = s;
-      log(`NULL control (${mode === 'shift' ? 'all audio shifted by 1 s' : 'the next recording played against this score'}): CLICK@50 ${f1(s.click50)}%  @100 ${f1(s.click100)}%  @250 ${f1(s.click250)}%  median ${s.medianErrMs} ms`);
+      summary[`null_${mode}`] = byGroup(res);
+      log(`\nNULL control, ${mode === 'shift' ? 'all audio shifted by 1 s' : 'a different recording of the same group played against this score'}:`);
+      for (const [g, v] of Object.entries(summary[`null_${mode}`])) log(`  ${g.padEnd(18)} CLICK@50 ${f1(v.click50)}%  @100 ${f1(v.click100)}%  @250 ${f1(v.click250)}%  median ${v.medianErrMs} ms`);
     }
+  }
+  if (has('features-out')) {
+    const rows = results.flatMap((r) => r.featureRows ?? []);
+    const file = flag('features-out');
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, toCsv(rows));
+    const bySplit = {};
+    for (const r of rows) bySplit[r.id_split] = (bySplit[r.id_split] ?? 0) + 1;
+    log(`\nFEATURES: ${rows.length} rows (${JSON.stringify(bySplit)}) x ${featureColumns(rows).length} columns -> ${file}   (train on id_split=design ONLY)`);
   }
   summary.command = cmd;
   summary.totalRuntimeSeconds = (Date.now() - t0) / 1000;
-  summary.perRecording = results.map((r) => ({ id: r.id, ...r.summary, runtimeSeconds: r.runtimeSeconds }));
+  summary.perRecording = results.map((r) => ({ id: r.id, group: r.group, split: r.split, instrument: r.instrument, profile: r.profile, ...r.summary, runtimeSeconds: r.runtimeSeconds }));
   mkdirSync(out, { recursive: true });
-  writeFileSync(join(out, `summary-${setName}${only ? `-${only[0]}` : ''}${QUICK ? '-quick' : ''}${STRETCH !== 1 ? `-x${STRETCH}` : ''}${NULLMODE ? `-null-${NULLMODE}` : ''}.json`), JSON.stringify(summary, null, 1));
+  const tag = only ? `only-${only[0]}` : setName.replace(/,/g, '+');
+  writeFileSync(join(out, `summary-${tag}${QUICK ? '-quick' : ''}${STRETCH !== 1 ? `-x${STRETCH}` : ''}${NULLMODE ? `-null-${NULLMODE}` : ''}.json`), JSON.stringify(summary, null, 1));
   log(`\nruntime ${summary.totalRuntimeSeconds.toFixed(0)} s   per-recording JSON + PNG in ${sub(NULLMODE ? `null-${NULLMODE}` : 'main')}`);
 }
 
