@@ -1,0 +1,217 @@
+// THE TWO-TAP FIX FOR A CLICK THE APP IS NOT SURE OF, through the door a finger uses.
+//
+// A notation score, a take with a stretch the audio did not give up (so those notes are placed by estimate), and
+// a tempo that leans in that stretch so the estimate is visibly wrong. What is asserted, in the order a player
+// meets it:
+//   1. notes the app is unsure of wear a small dotted ring (and a spoken label); notes it heard wear nothing and
+//      are not touched by this feature
+//   2. tapping one opens the strip, and the strip is on screen and big enough for a finger
+//   3. tapping the strip puts the note there, moves its neighbours, and leaves the heard notes alone
+//   4. Undo puts everything back exactly
+//   5. the same in the dark theme
+// Screenshots are left in $OUT to be LOOKED at. NO MICROPHONE, NO CAMERA: the take is synthesised.
+//
+//   npm run dev -- --port 5199      (another terminal)
+//   node tools/click-fix-check.mjs
+
+import puppeteer from 'puppeteer-core';
+
+const APP = process.env.APP ?? 'http://localhost:5199';
+const OUT = process.env.OUT ?? '/private/tmp/claude-501/-Users-iankaroly/6df87f90-86f8-4137-b734-6cc199584bbf/scratchpad/swarm3/click-fix-ui';
+const SHELL = process.env.CHROME_SHELL
+  ?? `${process.env.HOME}/.cache/puppeteer/chrome-headless-shell/`
+    + 'mac_arm-150.0.7871.115/chrome-headless-shell-mac-arm64/chrome-headless-shell';
+
+const browser = await puppeteer.launch({ executablePath: SHELL, headless: true, args: ['--no-sandbox'], protocolTimeout: 240000 });
+const page = await browser.newPage();
+const THEME = process.env.THEME === 'dark' ? 'dark' : 'light';
+const WIDE = process.env.WIDTH ? Number(process.env.WIDTH) : 390;
+await page.setViewport({ width: WIDE, height: 844, deviceScaleFactor: 2, hasTouch: false });
+const errors = [];
+page.on('pageerror', (e) => errors.push(String(e)));
+
+const results = [];
+const check = (name, pass, detail = '') => {
+  results.push(pass);
+  console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail ? `  - ${detail}` : ''}`);
+};
+const settle = (ms = 300) => new Promise((r) => setTimeout(r, ms));
+
+await page.goto(APP, { waitUntil: 'domcontentloaded' });
+await settle(1500);
+await page.evaluate(() => {
+  document.querySelector('#welcome')?.remove();
+  [...document.querySelectorAll('button')].find((b) => /start playing/i.test(b.textContent ?? ''))?.click();
+});
+
+// Six bars of eight quavers in 4/4, a made-up melody for a melody instrument (the app never asks which).
+const MELODY = [0, 2, 4, 5, 7, 5, 4, 2, 0, 4, 7, 9, 7, 4, 2, 0];
+const xml = (() => {
+  const step = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+  let notes = '';
+  for (let m = 0; m < 6; m++) {
+    notes += `<measure number="${m + 1}">`;
+    if (m === 0) notes += '<attributes><divisions>2</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>';
+    for (let k = 0; k < 8; k++) {
+      const deg = MELODY[(m * 8 + k) % MELODY.length] % 7;
+      const octave = 4 + (MELODY[(m * 8 + k) % MELODY.length] >= 7 ? 1 : 0);
+      notes += `<note><pitch><step>${step[deg]}</step><octave>${octave}</octave></pitch><duration>1</duration><type>eighth</type></note>`;
+    }
+    notes += '</measure>';
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Melody</part-name></score-part></part-list><part id="P1">${notes}</part></score-partwise>`;
+})();
+
+// The theme is chosen BEFORE the music is engraved: the engraver takes its ink from the theme when it draws.
+await page.evaluate(async (theme) => {
+  const { applyTheme } = await import('/src/ui/theme.js');
+  applyTheme(theme);
+}, THEME);
+
+const setup = await page.evaluate(async (text) => {
+  const db = await import('/src/store/db.js');
+  const { parseScore } = await import('/src/analysis/musicxml.js');
+  const score = await import('/src/ui/score.js');
+  const { renderFreeReview, selectPlayedNote } = await import('/src/ui/report.js');
+  const { synthRecording } = await import('/src/fixtures/take-fixture.js');
+  const id = await db.saveScore({ name: 'Click fix check', xml: text });
+  score.clearSheet?.();
+  await score.selectScore(id);
+  const parsed = parseScore(text, { partIndex: 0 }).notes;
+  // The truth: 48 quavers, a steady 0.3 s apart, except that bars 3-4 lean late and come back (a held, then hurried phrase).
+  const truth = parsed.map((n, i) => {
+    const lean = i >= 16 && i < 32 ? 0.45 * Math.sin((Math.PI * (i - 15)) / 17) : 0;
+    return 0.8 + i * 0.3 + lean;
+  });
+  // The audio gave up notes 18-27 (merged into one sustained sound), and mis-heard nothing else.
+  const lost = new Set([18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
+  const played = [];
+  parsed.forEach((n, i) => {
+    if (lost.has(i)) return;
+    played.push({ midi: n.midi, name: null, cents: ((i * 7) % 15) - 7, start: truth[i], end: truth[i] + 0.24 });
+  });
+  const rec = synthRecording([...played, { midi: parsed[22].midi, cents: 0, start: truth[18], end: truth[27] + 0.24 }]);
+  const readings = played.map((n) => ({ time: n.start, frequency: 440 * 2 ** ((n.midi - 69) / 12), confidence: 0.95, rms: 0.05, midi: n.midi, cents: n.cents }));
+  renderFreeReview(document, played, rec, { readings, a4: 440 });
+  await score.annotateTake(played, { readings, a4: 440, recording: rec });
+  score.initScoreCard({ onPickNote: (note, at, estimated) => selectPlayedNote(note, at, estimated) });
+  const { onScoreTabShown } = await import('/src/ui/score-tab.js');
+  document.querySelector('.tab-btn[data-tab="score"]')?.click();
+  onScoreTabShown();
+  const view = await score.renderScoreTab();
+  window.__view = view;
+  window.__ids = parsed.map((n) => n.id ?? n.scoreNoteId);
+  window.__truth = truth;
+  window.__dur = rec.duration;
+  window.__lost = [...lost];
+  return { notes: parsed.length, ok: view?.ok, sample: Object.keys(parsed[0]) };
+}, xml);
+await settle(800);
+console.log('setup', JSON.stringify(setup));
+
+const snapshot = () => page.evaluate(() => {
+  const v = window.__view;
+  const out = {};
+  for (const [id, c] of v.clicks ?? []) out[id] = { start: c.start, uncertain: !!c.uncertain, pinned: !!c.pinned, estimated: !!c.estimated };
+  return {
+    clicks: out,
+    unsure: document.querySelectorAll('#score-stage .score-mark.unsure').length,
+    set: document.querySelectorAll('#score-stage .score-mark.set').length,
+    estimated: document.querySelectorAll('#score-stage [data-estimated="true"]').length,
+  };
+});
+const shot = async (name) => {
+  await page.screenshot({ path: `${OUT}/${name}.png`, fullPage: false });
+  console.log('  shot', `${OUT}/${name}.png`);
+};
+
+const before = await snapshot();
+const ids = await page.evaluate(() => window.__ids);
+const truth = await page.evaluate(() => window.__truth);
+const lostIdx = await page.evaluate(() => window.__lost);
+const uncertainIdx = ids.map((id, i) => (before.clicks[id]?.uncertain ? i : -1)).filter((i) => i >= 0);
+check('the review draws and the page matched the notes', setup.ok === true, `${setup.notes} notes`);
+// Every note the audio gave up is marked. A few HEARD notes beside the gap are marked too: the tempo leans there,
+// the line the aligner fits rejects their pairing, and a note placed by estimate is a note the app is unsure of.
+check('every note with no sound of its own is marked, and the ring count is the flag count',
+  lostIdx.every((i) => uncertainIdx.includes(i)) && before.unsure === uncertainIdx.length,
+  `${before.unsure} dotted rings, uncertain indices ${uncertainIdx.join(',')}`);
+check('heard notes away from the gap are not marked, and carry no ring',
+  ids.every((id, i) => (i >= 12 && i <= 36) || (!before.clicks[id]?.uncertain && !before.clicks[id]?.pinned)));
+await page.evaluate(() => document.querySelector('#score-stage')?.scrollIntoView({ block: 'start' }));
+await settle(300);
+await shot(`1-marked-${THEME}-${WIDE}`);
+
+// -- tap 1: a marked note, with a real mouse at its own coordinates
+const pick = lostIdx[Math.floor(lostIdx.length / 2)];
+const pickId = ids[pick];
+const errBefore = lostIdx.map((i) => Math.abs(before.clicks[ids[i]].start - truth[i]));
+const aim = await page.evaluate(async (i) => {
+  const v = window.__view;
+  const entry = [...v.map].find(([sid]) => sid === window.__ids[i]);
+  const el = entry[1].gnote.getSVGGElement();
+  el.scrollIntoView({ block: 'center' });
+  await new Promise((r) => setTimeout(r, 300));
+  const b = el.getBoundingClientRect();
+  return { x: b.left + b.width / 2, y: b.top + b.height / 2, label: el.getAttribute('aria-label') };
+}, pick);
+console.log('  aria-label of the marked note:', aim.label);
+check('the legend explains the ring', await page.evaluate(() => /guess/i.test(document.querySelector('#score-legend')?.textContent ?? '')));
+check('a marked note says out loud that its place is a guess', /guess/i.test(aim.label ?? ''), aim.label);
+await page.mouse.click(aim.x, aim.y);
+await settle(500);
+const strip = await page.evaluate(() => {
+  const el = document.querySelector('#click-fix');
+  if (!el || el.hidden) return null;
+  const line = el.querySelector('.click-fix-line').getBoundingClientRect();
+  const r = el.getBoundingClientRect();
+  return { state: el.dataset.state, say: el.querySelector('.click-fix-say').textContent, line: { x: line.left, y: line.top, w: line.width, h: line.height }, onscreen: r.top >= 0 && r.bottom <= innerHeight, hit: (() => { const e = document.elementFromPoint(line.left + line.width / 2, line.top + line.height / 2); return !!e?.closest('.click-fix-line'); })() };
+});
+check('tapping the marked note opens the strip, in view, reachable by a finger', !!strip && strip.state === 'asking' && strip.onscreen && strip.hit && strip.line.h >= 44,
+  strip ? `${strip.say} | line ${Math.round(strip.line.w)}x${Math.round(strip.line.h)}` : 'no strip');
+await shot(`2-correcting-${THEME}-${WIDE}`);
+
+// -- tap 2: the right place on the recording. The strip is slid sideways to it first, the way a thumb would.
+const scale = await page.evaluate((t) => {
+  const l = document.querySelector('.click-fix-line');
+  const tr = document.querySelector('.click-fix-track');
+  const pps = tr.offsetWidth / window.__dur; // not aria-valuemax: that is rounded to a tenth
+  const startedAt = l.scrollLeft;
+  l.scrollLeft = Math.max(0, t * pps - l.clientWidth / 2);
+  const box = l.getBoundingClientRect();
+  return { pps, startedAt, scrollLeft: l.scrollLeft, x: box.left, y: box.top + box.height / 2, w: box.width, scrolls: tr.offsetWidth > l.clientWidth };
+}, truth[pick]);
+await settle(200);
+check('the strip is wider than the screen at a scale a finger can use', scale.scrolls && scale.pps >= 60, `${scale.pps.toFixed(0)} px per second = ${(1000 / scale.pps).toFixed(0)} ms a pixel`);
+const wantX = scale.x + 1 + truth[pick] * scale.pps - scale.scrollLeft; // +1: the strip's border
+await page.mouse.click(wantX, scale.y);
+await settle(700);
+const after = await snapshot();
+const errAfter = lostIdx.map((i) => Math.abs(after.clicks[ids[i]].start - truth[i]));
+const sum = (a) => a.reduce((s, v) => s + v, 0);
+check('the pinned note lands where it was tapped (within two pixels of the strip)', Math.abs(after.clicks[pickId].start - truth[pick]) < 2 / scale.pps,
+  `${after.clicks[pickId].start.toFixed(3)} vs truth ${truth[pick].toFixed(3)}`);
+check('it is now a set note, not a guess', after.clicks[pickId].pinned && !after.clicks[pickId].uncertain && after.set === 1);
+const moved = lostIdx.filter((i) => i !== pick && Math.abs(after.clicks[ids[i]].start - before.clicks[ids[i]].start) > 0.01).length;
+check('the notes around it moved with it', moved >= 3, `${moved} of ${lostIdx.length - 1} neighbours moved`);
+check('and the stretch is closer to the truth than before', sum(errAfter) < sum(errBefore), `summed error ${sum(errBefore).toFixed(2)}s -> ${sum(errAfter).toFixed(2)}s`);
+const heardSame = ids.every((id, i) => lostIdx.includes(i) || Math.abs(after.clicks[id].start - before.clicks[id].start) < 1e-9 || Math.abs(i - pick) < 14);
+check('heard notes far from the fix are untouched', heardSame);
+const done = await page.evaluate(() => ({ state: document.querySelector('#click-fix')?.dataset.state, say: document.querySelector('#click-fix .click-fix-say')?.textContent, undo: !document.querySelector('.click-fix-undo')?.disabled }));
+check('the strip says what happened and offers Undo', done.state === 'done' && done.undo, done.say);
+await shot(`3-corrected-${THEME}-${WIDE}`);
+
+// -- undo
+await page.click('.click-fix-undo');
+await settle(500);
+const undone = await snapshot();
+const same = ids.every((id) => Math.abs(undone.clicks[id].start - before.clicks[id].start) < 1e-9);
+const worst = Math.max(...ids.map((id) => Math.abs(undone.clicks[id].start - before.clicks[id].start)));
+check('Undo puts every note back exactly where the app had it', same && undone.set === 0 && undone.unsure === before.unsure,
+  `worst difference ${worst}, set rings ${undone.set}, unsure ${undone.unsure} vs ${before.unsure}`);
+
+check('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+await browser.close();
+const failed = results.filter((r) => !r).length;
+console.log(failed ? `\n${failed} FAILED` : '\nALL PASSED');
+process.exit(failed ? 1 : 0);

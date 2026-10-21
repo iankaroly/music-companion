@@ -331,10 +331,11 @@ export function indexNoteheads(view, aligned) {
 // has no concept of over the top.
 export function paint(view, {
   aligned, timing = null, landings = null, onPickNote = null, comparison = null, clickOptions = null,
+  pins = null, onFixNote = null,
 } = {}) {
   const colours = palette();
   const { map, page } = view;
-  view.last = { aligned, timing, landings, onPickNote, comparison };
+  view.last = { aligned, timing, landings, onPickNote, comparison, clickOptions, pins, onFixNote };
   // One overlay per engraved page, so a mark lands on the page its notehead is
   // drawn on. With the music running on endlessly there is exactly one.
   for (const layer of page.querySelectorAll('.score-overlay')) layer.replaceChildren();
@@ -357,7 +358,12 @@ export function paint(view, {
 
   indexNoteheads(view, aligned);
 
-  const clicks = onPickNote ? clicksFromAlignment(aligned?.attempts, clickOptions ?? undefined) : new Map();
+  // `pins` are the places the player set by hand (analysis/click-correction.js); the alignment is solved
+  // around them, so a correction moves its neighbours too.
+  const clicks = onPickNote
+    ? clicksFromAlignment(aligned?.attempts, pins?.size ? { ...(clickOptions ?? {}), pins: pins.map ?? pins } : (clickOptions ?? undefined))
+    : new Map();
+  view.clicks = clicks;
   // The played note nearest an estimated moment: the report keys its close-up
   // on a played note, and the moment itself rides alongside as `atTime`.
   const playedNotes = (aligned?.attempts ?? []).map((a) => a.played).filter(Boolean);
@@ -419,11 +425,23 @@ export function paint(view, {
     // construction; a photographed page has no note-level press (owner's call).
     const click = onPickNote ? clicks.get(scoreNoteId) : null;
     const estimated = !!click?.estimated;
-    if (onPickNote && (estimated || attempt?.played)) {
+    // LOW CONFIDENCE: placed without a clean sound of its own and not vouched for by the audio. Marked with a
+    // small dotted ring and offered the two-tap fix. A note the player has set by hand wears a solid dot instead.
+    const uncertain = !!click?.uncertain && !!onFixNote;
+    const pinned = !!click?.pinned;
+    const moment = estimated || pinned;
+    if (onPickNote && (moment || attempt?.played)) {
       element.style.cursor = 'pointer';
       if (estimated) {
         element.setAttribute('data-estimated', 'true');
         element.style.opacity = '0.75';
+      }
+      if (uncertain || pinned) {
+        const base = element.getAttribute('aria-label');
+        element.setAttribute('aria-label', `${base ? `${base}, ` : ''}${pinned
+          ? 'position in the recording set by you, tap to change it'
+          : 'position in the recording is a guess, tap to set it'}`);
+      } else if (estimated) {
         const base = element.getAttribute('aria-label');
         element.setAttribute('aria-label', `${base ? `${base}, ` : ''}position in the recording estimated`);
       }
@@ -431,8 +449,16 @@ export function paint(view, {
       // reader (score-tab.js), and picking a note is not asking for that.
       element.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (estimated) onPickNote({ ...(attempt ?? {}), played: nearestPlayed(click.start) }, { atTime: click.start, estimated: true });
+        if (moment) onPickNote({ ...(attempt ?? {}), played: nearestPlayed(click.start) }, { atTime: click.start, estimated: true });
         else onPickNote(attempt);
+        // The second half of the fix is the player's: the page has said where it THINKS the note is.
+        if ((uncertain || pinned) && onFixNote) {
+          const bar = attempt?.score?.measure;
+          onFixNote({
+            scoreNoteId, start: click.start, pinned, played: nearestPlayed(click.start),
+            label: `${bar != null ? `Bar ${bar}, ` : ''}${attempt?.score?.midi != null ? midiToName(attempt.score.midi) : 'this note'}`,
+          });
+        }
       });
     }
 
@@ -518,6 +544,14 @@ export function paint(view, {
     // One question at a time: while the page is showing what changed, the
     // timing and landing marks from this take would be answering a different
     // one over the top of it.
+    if (!comparison && (uncertain || pinned)) {
+      const dot = document.createElement('span');
+      dot.className = `score-mark ${pinned ? 'set' : 'unsure'}`;
+      dot.setAttribute('aria-hidden', 'true');
+      dot.style.left = `${x}px`;
+      dot.style.top = `${box.bottom - hostBox.top + 2}px`;
+      overlay.append(dot);
+    }
     let offset = 0;
     for (const mark of comparison ? [] : marks) {
       const el = document.createElement('span');

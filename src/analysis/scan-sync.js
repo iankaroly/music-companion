@@ -390,7 +390,11 @@ export function estimateTimes({ positions, times, options = {} } = {}) {
   const live = [];
   for (let i = 0; i < n; i++) if (Number.isFinite(times[i])) live.push(i);
   if (!live.length) return out;
-  const dropped = new Set();
+  // PINNED NOTES (a player put them there by hand, see click-correction.js) are never demoted: a time somebody
+  // confirmed by ear is not an outlier of the line the machine fitted, the line is an outlier of it. Every
+  // note estimated near a pin is then placed between the pin and its other trusted neighbour.
+  const pins = options.pinned instanceof Set ? options.pinned : new Set(options.pinned ?? []);
+  const dropped = new class extends Set { add(i) { return pins.has(i) ? this : super.add(i); } }();
 
   // CHORD PARTNERS DO NOT ANCHOR. Notes written at one beat are one event on the beat line; a monophonic
   // reader hears the strings of a rolled chord one after another and the aligner pairs the later notes to the
@@ -589,6 +593,7 @@ export function estimateTimes({ positions, times, options = {} } = {}) {
   // coming from well-placed representatives and the rule is not shipped.
   if (o.chordGroups === 'late') assignReps((i) => kept.has(i));
   for (let i = 0; i < n; i++) {
+    if (pins.has(i) && Number.isFinite(times[i])) { out[i] = { start: times[i], estimated: false, demoted: false, pinned: true }; continue; }
     if (kept.has(i) && !(o.chordGroups === 'late' && repOf.has(i))) { out[i] = { start: times[i], estimated: false, demoted: false }; continue; }
     const f = fitAt(positions[i], i, pool);
     const mates = o.chords ? keptAt.get(Math.round(positions[i] * 1e6)) : null;
@@ -607,6 +612,13 @@ export function estimateTimes({ positions, times, options = {} } = {}) {
       const R = nearestKept(positions[i], 1);
       if (L >= 0 && R >= 0) {
         const tBr = bracketTime(L, R, positions[i]);
+        // A PIN IS NOT A VOTE ON THE LINE. The line is a robust fit and one pin among sixteen anchors is, to it,
+        // an outlier, so a note next to a pin would ignore the one place somebody confirmed by ear. Beside a pin
+        // the note is placed between the pin and its other trusted neighbour, which is how one tap moves a run.
+        if (pins.has(L) || pins.has(R)) {
+          out[i] = { start: Math.max(0, tBr), estimated: true, demoted: dropped.has(i) };
+          continue;
+        }
         // WHICH ANSWER FOR THIS NOTE: the local pair, or the line? Whichever predicted the trusted notes around it
         // better, each held out of its own prediction. A tempo that bends is followed by the pair; a steady one
         // by the line, which does not inherit the jitter of two single onsets.
@@ -691,8 +703,13 @@ function refinedByAudio(clicks, options) {
 // ended, and a click there would be a guess about music nobody played. Repeats
 // (pass > 0) are left to the aligner's own answer.
 export function clicksFromAlignment(attempts, options) {
+  // `options.pins`: Map scoreNoteId -> seconds, the places a player set by hand (click-correction.js). A pinned
+  // note counts as heard at its pin, pitch-exact, and is never demoted, so the alignment is re-solved around it.
+  const pins = options?.pins instanceof Map ? options.pins : null;
+  const pinOf = (a) => (pins && Number.isFinite(pins.get(a?.scoreNoteId)) ? pins.get(a.scoreNoteId) : null);
   const rows = (attempts ?? []).filter((a) => a?.score && (a.pass ?? 0) === 0 && Number.isFinite(a.score.onsetBeats));
-  const heard = (a) => Number.isFinite(a?.played?.start);
+  const timeOf = (a) => pinOf(a) ?? (Number.isFinite(a?.played?.start) ? a.played.start : null);
+  const heard = (a) => timeOf(a) !== null;
   const first = rows.findIndex(heard);
   let last = -1;
   rows.forEach((a, k) => { if (heard(a)) last = k; });
@@ -700,14 +717,23 @@ export function clicksFromAlignment(attempts, options) {
   if (first < 0) return out;
   const span = rows.slice(first, last + 1);
   const positions = span.map((a) => a.score.onsetBeats);
-  const times = anchorTimes(span.map((a) => (heard(a) ? { start: a.played.start, verdict: a.verdict } : null)), options?.trust === 'all');
-  const estimates = estimateTimes({ positions, times, options });
+  const times = anchorTimes(span.map((a) => (heard(a) ? { start: timeOf(a), verdict: pinOf(a) !== null ? 'match' : a.verdict } : null)), options?.trust === 'all');
+  // anchorTimes may stand a pin down when "everything anchors" is off and its verdict is not exact; a pin is exact.
+  const pinned = new Set();
+  span.forEach((a, k) => { if (pinOf(a) !== null) { pinned.add(k); times[k] = pinOf(a); } });
+  const estimates = estimateTimes({ positions, times, options: { ...options, pinned } });
   const refined = refinedByAudio(
     estimates.map(({ start, estimated }) => ({ start: Number.isFinite(start) ? start : null, estimated })),
     options && { ...options, notes: options.aligner === 'hybrid' ? span.map((a) => ({ midi: a.score.midi, onsetBeats: a.score.onsetBeats, durBeats: a.score.durBeats ?? a.score.duration ?? 0 })) : null },
   );
   span.forEach((a, k) => {
-    if (Number.isFinite(refined[k].start)) out.set(a.scoreNoteId, { start: refined[k].start, estimated: refined[k].estimated });
+    if (!Number.isFinite(refined[k].start)) return;
+    const estimated = pinned.has(k) ? false : refined[k].estimated;
+    // LOW CONFIDENCE = placed without a clean sound of its own and not vouched for by the audio. The old aligner
+    // vouches for nothing it estimated; the hybrid vouches (`sure`) for a gap note whose pitch's evidence rose at
+    // the solved start. A heard, unpinned note is trusted as before.
+    const uncertain = estimated && refined[k].sure !== true;
+    out.set(a.scoreNoteId, { start: refined[k].start, estimated, uncertain, pinned: pinned.has(k) });
   });
   return out;
 }

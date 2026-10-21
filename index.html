@@ -3627,6 +3627,49 @@
     .delta.better { color: var(--good); }
     .delta.worse { color: var(--bad); }
     .delta.none { color: var(--muted); font-weight: 500; }
+    /* --- an uncertain click, and the two-tap fix for it ------------------
+       Calm on purpose: a small dotted ring under the notehead, in the muted
+       ink, not an error colour. Not-sure is not wrong. A note the player has
+       set by hand wears a small solid dot in the primary colour instead. */
+    .score-mark.unsure, .score-mark.set {
+      width: 0.42rem; height: 0.42rem; padding: 0; border-radius: 50%;
+      transform: translate(-50%, 0); font-size: 0;
+    }
+    .score-mark.unsure { border: 1.5px dotted var(--muted); background: transparent; }
+    .score-mark.set { background: var(--primary); }
+    #click-fix {
+      /* above the floating tab bar, which the panels already leave 6.5rem for */
+      position: sticky; bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px)); z-index: 5;
+      margin: 0.8rem auto 0; max-width: 40rem;
+      padding: 0.7rem 0.8rem 0.6rem;
+      background: var(--surface-solid); color: var(--ink);
+      border: 1px solid var(--line-strong); border-radius: 0.9rem;
+      box-shadow: 0 0.4rem 1.4rem rgb(var(--sh) / 0.18);
+    }
+    #click-fix[hidden] { display: none; }
+    .click-fix-say { margin: 0 0 0.5rem; font-size: 0.86rem; line-height: 1.35; }
+    /* The strip scrolls sideways at a fixed scale (see ui/click-fix.js). `pan-x` hands horizontal drags to the
+       scroller and leaves a tap as a tap. */
+    .click-fix-line {
+      position: relative; height: 4rem; border-radius: 0.6rem;
+      background: var(--bg); border: 1px solid var(--line);
+      touch-action: pan-x; cursor: crosshair;
+      overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
+      scrollbar-width: thin;
+    }
+    .click-fix-line:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    .click-fix-track { position: relative; height: 100%; min-width: 100%; }
+    .click-fix-line canvas { position: absolute; top: 0; left: 0; display: block; }
+    .click-fix-guess, .click-fix-set {
+      position: absolute; top: 0; bottom: 0; width: 0; pointer-events: none;
+    }
+    .click-fix-guess { border-left: 2px dashed var(--muted); }
+    .click-fix-set { border-left: 2px solid var(--primary); }
+    .click-fix-guess[hidden], .click-fix-set[hidden] { display: none; }
+    #click-fix[data-state="done"] .click-fix-line { display: none; }
+    .click-fix-row { display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 0.5rem; }
+    .click-fix-row .ctl { min-height: 2.75rem; min-width: 4.5rem; }
+    .click-fix-row .ctl:disabled { opacity: 0.45; }
     #score-legend {
       display: flex;
       flex-wrap: wrap;

@@ -22,6 +22,8 @@ import { scanRhythm } from '../analysis/scan-rhythm.js';
 // numbers that should be the same come to disagree.
 import { spread } from '../analysis/scan-timing.js';
 import { showScore, paint } from './score-view.js';
+import { Pins, outlineOf } from '../analysis/click-correction.js';
+import { createClickFix, formatClock } from './click-fix.js';
 import { showScanScore } from './scan-view.js';
 import { openReader, standAside as readerStandAside, transpositionOf } from './reader.js';
 import { intonationBounds } from './chart-utils.js';
@@ -54,6 +56,11 @@ let barSync = null;
 // Recording first and picking the piece second is the order this actually gets
 // used in.
 let pending = null;   // { notes, readings, a4 }
+// The two-tap fix for a click the app is not sure of (ui/click-fix.js). The pins are THIS take's: a second of one
+// recording means nothing in another, so a new take starts with none.
+let pins = new Pins();
+let fixer = null;
+let peaksFor = null;  // { recording, peaks }, the outline of the take drawn on the fix strip
 // The finished analysis, waiting for the Score tab to be looked at. The page
 // is NOT engraved here: an inactive tab panel is display:none, so a container
 // inside one measures zero and the engraver would lay the music out to a width
@@ -734,6 +741,7 @@ async function addFromFile(file) {
 // annotating twice without this leaves two of each.
 function resetSheet() {
   stopFollowing();
+  dropFixer();
   view?.destroy?.();
   view = null;
   ready = null;
@@ -762,6 +770,7 @@ function resetSheet() {
 // chosen before is the caller's to remember and restore, because only it knows
 // there was an interruption.
 export function forgetTakeOnScoreTab() {
+  dropFixer();
   view?.destroy?.();
   view = null;
   ready = null;
@@ -772,6 +781,7 @@ export function forgetTakeOnScoreTab() {
 // Used when the take itself goes away, not merely its page.
 export function clearSheet() {
   pending = null;
+  pins = new Pins();
   keptHere = false;
   resetSheet();
 }
@@ -853,7 +863,47 @@ function summarise(aligned, timing) {
   return sentence;
 }
 
-function legend(sheet) {
+function dropFixer() {
+  fixer?.destroy();
+  fixer = null;
+}
+
+// Tap 1 was the note (score-view.js); tap 2 is a place on the take. The pair becomes a pin and the whole review
+// is painted again, so the notes around it move with it. Undo takes the last pin back.
+function askToFix(note) {
+  const recording = pending?.recording;
+  if (!view || !(recording?.duration > 0) || typeof recording.extract !== 'function') return;
+  const stage = el('score-stage');
+  if (!stage) return;
+  if (!peaksFor || peaksFor.recording !== recording) {
+    peaksFor = { recording, peaks: outlineOf(recording.extract(0, recording.duration), recording.sampleRate) };
+  }
+  if (!fixer) fixer = createClickFix(stage);
+  const repaint = () => { if (view) paint(view, { ...view.last, pins }); };
+  fixer.bind({
+    canUndo: () => pins.canUndo,
+    onUndo: () => {
+      if (pins.undo() === null) return;
+      repaint();
+      fixer.done(pins.canUndo ? 'Undone. The note is back where it was.' : 'Undone. Every note is back where the app put it.');
+    },
+  });
+  fixer.ask({
+    label: note.label,
+    estimate: note.start,
+    duration: recording.duration,
+    peaks: peaksFor.peaks,
+    onSet: (t) => {
+      if (!pins.set(note.scoreNoteId, t, recording.duration)) return;
+      repaint();
+      fixer.done(`${note.label} set to ${formatClock(t)}. The notes around it moved with it.`);
+      // Hear it: the same press the first tap made, now at the place that was chosen.
+      if (note.played) onPick?.(note.played, t, true);
+    },
+  });
+}
+
+function legend(sheet, anyGuess = false) {
   const row = document.createElement('div');
   row.id = 'score-legend';
   // Three colours, so three swatches. The colour says only which way a note
@@ -871,6 +921,8 @@ function legend(sheet) {
     '<span><b style="color:var(--bad)">›</b> late in</span>',
     '<span><b style="color:var(--off)">‹</b> early in</span>',
     '<span><b style="color:var(--primary)">↗</b> arrived flat, corrected</span>',
+    // Only when there is one on the page: a legend entry for a mark nobody can see is noise.
+    ...(anyGuess ? ['<span><b style="color:var(--muted)">◌</b> place in the recording is a guess, tap to set it</span>'] : []),
   ].join('');
   sheet.after(row);
 }
@@ -1036,6 +1088,7 @@ function fullScreenLink() {
 // Called on Stop, and when a saved take is reopened.
 export async function annotateTake(notes, { readings = null, a4 = 440, recordingId = null, recording = null } = {}) {
   pending = { notes, readings, a4, recordingId, recording };
+  pins = new Pins();
   // A take arriving is a take nobody has kept, whatever the last one was.
   keptHere = false;
   if (!current) return null;
@@ -1712,8 +1765,10 @@ async function renderScoreTabOnce() {
     onPickNote: (attempt, pick) => onPick?.(attempt.played, pick?.atTime ?? null, !!pick?.estimated),
     // null unless the hybrid aligner is chosen (the `aligner` setting) and the take's audio can be read back
     clickOptions: clickOptionsFor(pending?.recording),
+    pins,
+    onFixNote: askToFix,
   });
-  legend(stage);
+  legend(stage, [...(view.clicks?.values() ?? [])].some((c) => c.uncertain));
   follow(view.noteheadFor);
   syncDockVisibility();
   return view;
