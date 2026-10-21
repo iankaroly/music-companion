@@ -6704,3 +6704,26 @@ wrong-piece acceptance `scan:floor` prices. The next step is to offer the
 estimated k to THAT search as one more candidate and run `scan:floor`; it is not
 done. So the offset gain is real in the aligner and in the harness, and is NOT yet
 in the app's scanned-page route.
+
+## HYBRID ALIGNER (src/analysis/gap-path.js) — confident notes kept, every gap solved from the audio
+
+Behind an option (`aligner: 'hybrid'` on `clickTimesOf` / `clicksFromAlignment`, stored choice in
+`aligner-option.js`, `--aligner hybrid` on `npm run sync:click`); the old estimate is the default and is
+byte-for-byte unchanged (`--aligner` absent reproduces every recording's numbers). Anchors are baseline times the
+estimate KEPT whose pitch the frames also see RISE at the stamp (`confirmRise`); every gap between two anchors, and
+the two open ends, is a dynamic-programming path over 186 ms frames of per-pitch harmonic evidence with a start
+bonus at the rise, a duration prior from the score's beats and a ghost option. Quick (90 s) CLICK@100 / @250, old ->
+hybrid, tuned on DESIGN only: cello_design 73.7/93.7 -> 89.7/99.2, violin_design 77.0/90.6 -> 82.2/94.3,
+cello_heldout 76.3/96.9 -> 87.6/98.7, violin_heldout 85.7/99.8 -> 89.8/99.7, flute_heldout 94.5/99.4 ->
+98.2/99.8, cello_accompanied 40.6/61.9 -> 69.5/90.5. Full length held-out cello 70.9/94.2 -> 83.9/97.5.
+
+MEASURED AND LEFT OFF, so nobody builds them twice: `rival` (taking off what another score pitch out-sounds this
+one by) costs 0.4-2 points; `ownEvidence` (crediting the pinned note before a gap with its own sound) fixes a repeated
+note beside an anchor on synthetic audio and costs 1.3 points at CLICK@100 on the real recordings (resonance keeps a
+note's evidence up under the next one); a `lead` set from the anchors (putting the frames' clock on the segmenter's
+stamp clock) costs 1.2 at @100 and 5 at @50 against the labels. The hybrid's times sit +45 ms late against the
+labels at the median, like the stamps (+50): not tuned away here, it is the label-offset question. The path's own
+`sure` signal (mean evidence, rise at the start) predicts a wrong click at 16-29% against a 14% base rate: it is not
+a usable uncertainty flag and is not wired to the UI. Known weakness: a note repeating the pitch of the anchor
+before it (tests/gap-path.test.js). On hard accompanied material the gate keeps 7% of events as anchors, so there it
+is mostly a frame-level path, not a hybrid.

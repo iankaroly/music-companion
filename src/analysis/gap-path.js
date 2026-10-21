@@ -1,0 +1,457 @@
+// HYBRID SCORE FOLLOWING: keep the segmenter-and-pairing result where it is CONFIDENT, and solve every
+// gap between those anchors with a constrained frame-level path through the audio.
+//
+// WHY. The pairing (align-score.js) lines up the notes the SEGMENTER heard with the score by pitch. Where the
+// segmenter hears a note cleanly that is as exact as the labels; where it merges, misses or mis-pitches notes
+// (slow chord-heavy music, repeated figures, octave errors) the pairing slips and then stays slipped for a
+// RUN of notes, every one of which looks fine to its neighbours. The estimate in scan-sync.js can demote a run
+// shorter than its window but it can only INTERPOLATE across the hole: it has no more to go on than beats.
+// A gap between two confident notes is a much smaller problem than the whole piece: the notes in it are
+// known (the score), their order is known, the first and last time are known. All that is left is WHERE in
+// the audio each one starts, and the audio itself can answer that frame by frame.
+//
+// HOW (plain JS, no model, no training):
+//   1. FRAMES. The take is decimated to about 22 kHz and cut into 186 ms Hann frames (4096 samples) every 11.6 ms. For each
+//      DISTINCT PITCH THE SCORE USES (not a fixed range, so a flute, a voice and a bass all run the same
+//      code) the frame's evidence for that pitch is a harmonic comb over the whitened spectrum.
+//   2. ANCHORS. An event is an anchor only if the baseline kept its heard time (own sound, exact pitch,
+//      consistent with its neighbours and the beat line: scan-sync.js estimateTimes) AND the frames agree
+//      that its pitch begins there (evidence rises across the stamp).
+//   3. GAPS. Between two consecutive anchors, the events (notes written at one beat are ONE event) are
+//      placed by dynamic programming over frames: each event takes a contiguous segment, in score order,
+//      whose evidence is the frame evidence of its pitches, with a start bonus where that evidence RISES,
+//      a duration prior from the score's own beats (log-ratio against the local seconds per beat), and a
+//      ghost option for an event the audio never shows (a missed or mis-pitched note stays on the tempo
+//      line instead of being dragged onto its neighbour's sound).
+//   4. Everything outside a gap keeps the baseline time unchanged.
+//
+// WHAT IT NEVER READS: a label, a recording id, a tempo. Seconds per beat comes from the anchors.
+
+export const GAP_DEFAULTS = Object.freeze({
+  targetRate: 22050,   // the analysis rate: about 11 kHz of bandwidth is enough for a fundamental and its harmonics
+  frameSeconds: 0.186, // the Hann frame, rounded to a power of two samples at the target rate (4096 at 22.05 kHz). NOT the analyser's 93 ms: see the note above `frameEvidence`
+  hopSeconds: 0.0116,
+  harmonics: 8,
+  halfCents: 25,       // a harmonic peak is searched within this many cents of where the pitch puts it
+  whiten: 80,          // bins either side that the spectrum is divided by (timbre and the room, not the note)
+  theta: 0.3,          // the normalised evidence at which a frame counts for neither the note nor against it
+  ghost: 0.12,         // a ghost event (the audio never shows it) pays this per frame
+  onset: 8,            // weight of the start bonus (rise of the event's evidence across the boundary), in frames
+  durWeight: 10,       // weight of the squared log-ratio of a segment's length to the score's expectation, in frames
+  durMax: 3.0,         // a segment may be this many times longer or shorter than the tempo says
+  band: 0.6,           // the minimum half-width (s) a start may move from the baseline's interpolation
+  bandShare: 0.25,     // ... and the share of the gap it may move, whichever is larger
+  bandMax: 3,          // ... never more than this many seconds
+  rival: 0,            // how much of the amount by which another pitch of the score out-sounds this event's pitch is taken off its evidence
+  sureEv: 0.5,         // a solved start is SURE when its pitch's mean evidence over the event is at least this ...
+  sureRise: 0.15,      // ... and the evidence rises at least this much at the start
+  ownEvidence: false,  // true: the pinned event before a gap is credited with its own evidence up to the first gap event's start. MEASURED (design, quick): it fixes a repeated note beside an anchor on synthetic audio and costs CLICK@100 87.6 -> 86.3 on the real recordings, where a sounding note's resonance keeps its evidence up under the next one: off
+  edges: true,         // also solve the events before the first anchor and after the last
+  maxEvents: 400,      // a gap with more events than this keeps the baseline
+  confirm: true,       // an anchor must also be confirmed by the frames
+  confirmRise: 0.4,    // evidence after the stamp minus before it, normalised
+  lead: 0,             // seconds added to every solved start; 'anchors' = the median offset between the segmenter's stamp and the frame clock's rise at the confirmed anchors (label-free)
+});
+
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+
+// ---------------------------------------------------------------------------
+// frames
+// ---------------------------------------------------------------------------
+function makeFft(n) {
+  const levels = Math.log2(n);
+  const cos = new Float64Array(n / 2);
+  const sin = new Float64Array(n / 2);
+  for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos((2 * Math.PI * i) / n); sin[i] = -Math.sin((2 * Math.PI * i) / n); }
+  const rev = new Uint32Array(n);
+  for (let i = 0; i < n; i++) {
+    let r = 0;
+    for (let b = 0; b < levels; b++) if (i & (1 << b)) r |= 1 << (levels - 1 - b);
+    rev[i] = r;
+  }
+  return (re, im) => {
+    for (let i = 0; i < n; i++) {
+      const j = rev[i];
+      if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    for (let size = 2; size <= n; size <<= 1) {
+      const half = size >> 1;
+      const step = n / size;
+      for (let i = 0; i < n; i += size) {
+        for (let j = i, k = 0; j < i + half; j++, k += step) {
+          const l = j + half;
+          const tr = re[l] * cos[k] - im[l] * sin[k];
+          const ti = re[l] * sin[k] + im[l] * cos[k];
+          re[l] = re[j] - tr; im[l] = im[j] - ti;
+          re[j] += tr; im[j] += ti;
+        }
+      }
+    }
+  };
+}
+
+const hz = (midi, a4 = 440) => a4 * 2 ** ((midi - 69) / 12);
+
+// A NOTE ON THE FRAME LENGTH. 186 ms is long for locating an onset and was not chosen for that: a semitone at the
+// bottom of a cello is 4 Hz and only a window this long (or the harmonics, which need less) tells one pitch of the
+// score from the next. The sweep on the DESIGN recordings (frame 93 / 186 / 372 ms) put the CLICK@100 within a point
+// of each other and CLICK@50 4 points higher at 186 ms; the start of an event is not read off one frame's value but
+// off where the evidence RISES across several, so the length blurs the edge without moving its middle.
+//
+// Evidence for each pitch in `midis`, every frame: { hop (s), frames, centre(f) (s), ev[pitch][frame], flux[frame] },
+// each pitch normalised to its own 98th percentile over the take, so a pitch the instrument plays quietly and one
+// it plays loudly both reach about 1 when they sound.
+export function frameEvidence(samples, sampleRate, midis, options = {}) {
+  const o = { ...GAP_DEFAULTS, ...options };
+  const factor = Math.max(1, Math.round(sampleRate / o.targetRate));
+  const rate = sampleRate / factor;
+  // Box-filter decimation. Crude, and enough: the comb reads below ~4 kHz, where a boxcar of 2 is flat to
+  // within a dB, and what aliases in from above is broadband and removed by the whitening.
+  const m = Math.floor(samples.length / factor);
+  const x = new Float32Array(m);
+  for (let i = 0; i < m; i++) { let s = 0; for (let k = 0; k < factor; k++) s += samples[i * factor + k]; x[i] = s / factor; }
+  let N = 1;
+  while (N * 1.4142 < o.frameSeconds * rate) N <<= 1; // the power of two nearest the asked length
+  const Z = N * 2; // zero padded: bins every rate / Z
+  const hop = Math.max(1, Math.round(o.hopSeconds * rate));
+  const frames = Math.max(0, Math.floor((m - N) / hop) + 1);
+  const win = new Float64Array(N);
+  for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N);
+  const fft = makeFft(Z);
+  const re = new Float64Array(Z);
+  const im = new Float64Array(Z);
+  const bins = Z / 2;
+  const binHz = rate / Z;
+  const csum = new Float64Array(bins + 1);
+  const mag = new Float32Array(bins);
+  const white = new Float32Array(bins);
+  const prev = new Float32Array(bins);
+  const ps = midis.length;
+  const raw = Array.from({ length: ps }, () => new Float32Array(frames));
+  const flux = new Float32Array(frames);
+  const plan = midis.map((mi) => {
+    const f0 = hz(mi);
+    const list = [];
+    for (let h = 1; h <= o.harmonics; h++) {
+      const f = f0 * h;
+      if (f > 0.45 * rate) break;
+      const lo = Math.max(1, Math.floor((f * 2 ** (-o.halfCents / 1200)) / binHz));
+      const hi = Math.min(bins - 2, Math.ceil((f * 2 ** (o.halfCents / 1200)) / binHz));
+      if (hi < lo) continue;
+      list.push({ lo, hi, w: 1 / Math.sqrt(h) });
+    }
+    return list;
+  });
+  const wsum = plan.map((l) => l.reduce((a, b) => a + b.w, 0) || 1);
+  for (let f = 0; f < frames; f++) {
+    const at = f * hop;
+    for (let i = 0; i < N; i++) { re[i] = x[at + i] * win[i]; im[i] = 0; }
+    for (let i = N; i < Z; i++) { re[i] = 0; im[i] = 0; }
+    fft(re, im);
+    csum[0] = 0;
+    for (let k = 0; k < bins; k++) { mag[k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]); csum[k + 1] = csum[k] + mag[k]; }
+    const wb = o.whiten;
+    let fl = 0;
+    for (let k = 0; k < bins; k++) {
+      const a = Math.max(0, k - wb); const b = Math.min(bins, k + wb + 1);
+      const bg = (csum[b] - csum[a]) / (b - a) + 1e-9;
+      white[k] = Math.sqrt(Math.min(mag[k] / bg, 25));
+    }
+    if (f > 0) for (let k = 0; k < bins; k++) { const d = white[k] - prev[k]; if (d > 0) fl += d; }
+    flux[f] = fl;
+    prev.set(white);
+    for (let p = 0; p < ps; p++) {
+      let s = 0;
+      for (const { lo, hi, w } of plan[p]) { let best = 0; for (let k = lo; k <= hi; k++) if (white[k] > best) best = white[k]; s += w * best; }
+      raw[p][f] = s / wsum[p];
+    }
+  }
+  const ev = raw.map((arr) => {
+    const sorted = Float32Array.from(arr).sort();
+    const top = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.98))] || 1;
+    const bottom = sorted[Math.floor(sorted.length * 0.2)] || 0;
+    const out = new Float32Array(arr.length);
+    const span = Math.max(1e-6, top - bottom);
+    for (let i = 0; i < arr.length; i++) out[i] = clamp((arr[i] - bottom) / span, 0, 1.5);
+    return out;
+  });
+  const fs = Float32Array.from(flux).sort();
+  const ftop = fs[Math.min(fs.length - 1, Math.floor(fs.length * 0.95))] || 1;
+  for (let i = 0; i < flux.length; i++) flux[i] = Math.min(1.5, flux[i] / ftop);
+  // the strongest and second strongest pitch of the score in every frame (to say how much a pitch is out-sounded)
+  const top1 = new Float32Array(frames); const top1row = new Int32Array(frames).fill(-1); const top2 = new Float32Array(frames);
+  for (let f = 0; f < frames; f++) {
+    let a = -1; let ar = -1; let b = -1;
+    for (let p = 0; p < ps; p++) { const v = ev[p][f]; if (v > a) { b = a; a = v; ar = p; } else if (v > b) b = v; }
+    top1[f] = Math.max(0, a); top1row[f] = ar; top2[f] = Math.max(0, b);
+  }
+  const hopSec = (hop * factor) / sampleRate;
+  const frameSec = (N * factor) / sampleRate;
+  return { hop: hopSec, frames, frameSeconds: frameSec, centre: (f) => f * hopSec + frameSec / 2, ev, flux, midis, top1, top1row, top2 };
+}
+
+// ---------------------------------------------------------------------------
+// events: notes written at one beat are one event
+// ---------------------------------------------------------------------------
+function eventsOf(notes) {
+  const order = notes.map((n, i) => i).sort((a, b) => notes[a].onsetBeats - notes[b].onsetBeats || a - b);
+  const events = [];
+  for (const i of order) {
+    const last = events[events.length - 1];
+    if (last && Math.abs(notes[i].onsetBeats - last.beat) < 1e-6) last.notes.push(i);
+    else events.push({ beat: notes[i].onsetBeats, notes: [i] });
+  }
+  for (let e = 0; e < events.length; e++) {
+    const next = events[e + 1];
+    const longest = Math.max(...events[e].notes.map((i) => notes[i].durBeats || 0));
+    events[e].ioi = next ? next.beat - events[e].beat : Math.max(longest, 0.25);
+  }
+  return events;
+}
+
+// The rise of an event's evidence across frame f: the mean of the three frames from f on minus the mean of the three
+// before it, plus half the broadband flux where the pitch is there at all. One definition, used by the path
+// (a start bonus) and by the anchors (to put the path's clock on the segmenter's).
+function riseAt(F, rows, f) {
+  const at = (g) => clamp(g, 0, F.frames - 1);
+  let before = 0; let after = 0;
+  for (let d = 1; d <= 3; d++) {
+    for (const r of rows) { before += F.ev[r][at(f - d)]; after += F.ev[r][at(f + d - 1)]; }
+  }
+  before /= 3 * rows.length; after /= 3 * rows.length;
+  return Math.max(0, after - before) + 0.5 * F.flux[at(f)] * (after > 0.25 ? 1 : 0);
+}
+
+// ---------------------------------------------------------------------------
+// the path through one gap
+// ---------------------------------------------------------------------------
+// events[first .. first+count-1] lie strictly between the pinned time tP (the start of the event before them) and
+// tQ (the start of the event after). Returns the start time of each, or null where the gap cannot be solved.
+function solveGap({ F, events, first, count, tP, tQ, bP, bQ, spb, rowsP = null, o }) {
+  const k = count;
+  const hop = F.hop;
+  // A missing pin (the take's first or last stretch) is an open end: the line comes from the nearest pins on the
+  // other side and the path may run to the first or last frame.
+  if (tP === null && tQ === null) return null;
+  const beatOf = (e) => events[first + e].beat;
+  const nominal = (e) => (tP !== null ? tP + (beatOf(e) - bP) * spb : tQ - (bQ - beatOf(e)) * spb);
+  const half = tP !== null && tQ !== null ? clamp(Math.max(o.band, o.bandShare * (tQ - tP)), o.band, o.bandMax) : o.band * 2.5;
+  const frameAt = (t) => Math.round((t - F.frameSeconds / 2) / hop);
+  const fLo = new Int32Array(k);
+  const fHi = new Int32Array(k);
+  const fP = tP !== null ? frameAt(tP) : -1;
+  const fQ = tQ !== null ? frameAt(tQ) : F.frames - 1;
+  if ((tP !== null && fP < 0) || fQ > F.frames - 1 || fQ <= fP + k) return null;
+  for (let e = 0; e < k; e++) {
+    fLo[e] = Math.max(fP + 1, frameAt(nominal(e) - half));
+    fHi[e] = Math.min(fQ - 1, frameAt(nominal(e) + half));
+    if (fHi[e] < fLo[e]) return null;
+  }
+  // monotone bounds: an event cannot start before its predecessor can, nor after its successor can
+  for (let e = 1; e < k; e++) fLo[e] = Math.max(fLo[e], fLo[e - 1] + 1);
+  for (let e = k - 2; e >= 0; e--) fHi[e] = Math.min(fHi[e], fHi[e + 1] - 1);
+  for (let e = 0; e < k; e++) if (fHi[e] < fLo[e]) return null;
+  const evOf = (e, f) => {
+    const list = events[first + e].pitchRows;
+    let s = 0;
+    for (let q = 0; q < list.length; q++) s += F.ev[list[q]][f];
+    s /= list.length;
+    if (o.rival > 0) {
+      const own = list.includes(F.top1row[f]);
+      const other = own ? F.top2[f] : F.top1[f];
+      if (other > s) s -= o.rival * (other - s);
+    }
+    return s;
+  };
+  const lo0 = Math.max(0, fP - 1);
+  const hi0 = Math.min(F.frames - 1, fQ + 1);
+  const W = hi0 - lo0 + 1;
+  const pref = [];
+  const rise = [];
+  const at = (f) => clamp(f, 0, F.frames - 1);
+  for (let e = 0; e < k; e++) {
+    const p = new Float64Array(W + 1);
+    const rs = new Float32Array(W);
+    for (let i = 0; i < W; i++) {
+      const f = lo0 + i;
+      p[i + 1] = p[i] + (evOf(e, f) - o.theta);
+      rs[i] = riseAt(F, events[first + e].pitchRows, f);
+    }
+    pref.push(p); rise.push(rs);
+  }
+  // The pinned event before the gap also owns the frames up to the first gap event's start. Without its evidence in
+  // the sum, a gap event of the SAME pitch (a repeated note) would harvest P's own sound by starting early.
+  let prefP = null;
+  if (rowsP && tP !== null) {
+    prefP = new Float64Array(W + 1);
+    for (let i = 0; i < W; i++) {
+      let v = 0;
+      for (const r of rowsP) v += F.ev[r][lo0 + i];
+      v /= rowsP.length;
+      if (o.rival > 0) { const own = rowsP.includes(F.top1row[lo0 + i]); const other = own ? F.top2[lo0 + i] : F.top1[lo0 + i]; if (other > v) v -= o.rival * (other - v); }
+      prefP[i + 1] = prefP[i] + (v - o.theta);
+    }
+  }
+  const idx = (f) => f - lo0;
+  const expSec = (e) => Math.max(hop * 2, (e < 0 ? beatOf(0) - (bP ?? beatOf(0)) : events[first + e].ioi) * spb);
+  const best = []; const back = [];
+  for (let e = 0; e < k; e++) {
+    const n = fHi[e] - fLo[e] + 1;
+    best.push(new Float64Array(n).fill(-Infinity));
+    back.push(new Int32Array(n).fill(-1));
+  }
+  // event e occupies frames [s, t)
+  const segScore = (e, s, t, free = false) => {
+    const lenS = (t - s) * hop;
+    const real = pref[e][idx(t)] - pref[e][idx(s)];
+    const ghost = -o.ghost * (t - s);
+    const ratio = Math.log(Math.max(lenS, hop) / expSec(e));
+    return Math.max(real, ghost) - (free ? 0 : o.durWeight * ratio * ratio);
+  };
+  const startBonus = (e, s) => o.onset * rise[e][idx(s)];
+  const preSeg = (s) => {
+    if (tP === null) return 0;
+    const len = Math.max(hop, (s - fP) * hop);
+    const ratio = Math.log(len / expSec(-1));
+    const own = prefP ? Math.max(prefP[idx(s)] - prefP[idx(fP)], -o.ghost * (s - fP)) : 0;
+    return own - o.durWeight * ratio * ratio;
+  };
+  for (let s = fLo[0]; s <= fHi[0]; s++) best[0][s - fLo[0]] = preSeg(s) + startBonus(0, s);
+  for (let e = 1; e < k; e++) {
+    const exp = expSec(e - 1);
+    const dMin = Math.max(1, Math.floor(exp / o.durMax / hop));
+    const dMax = Math.max(dMin, Math.ceil((exp * o.durMax) / hop));
+    for (let s = fLo[e]; s <= fHi[e]; s++) {
+      let bestV = -Infinity; let bestFrom = -1;
+      const a = Math.max(fLo[e - 1], s - dMax);
+      const b = Math.min(fHi[e - 1], s - dMin);
+      for (let sp = a; sp <= b; sp++) {
+        const pv = best[e - 1][sp - fLo[e - 1]];
+        if (pv === -Infinity) continue;
+        const v = pv + segScore(e - 1, sp, s);
+        if (v > bestV) { bestV = v; bestFrom = sp; }
+      }
+      if (bestFrom >= 0) { best[e][s - fLo[e]] = bestV + startBonus(e, s); back[e][s - fLo[e]] = bestFrom; }
+    }
+  }
+  let endV = -Infinity; let endAt = -1;
+  const lastFrames = Math.max(1, Math.ceil(expSec(k - 1) / hop));
+  for (let s = fLo[k - 1]; s <= fHi[k - 1]; s++) {
+    const v = best[k - 1][s - fLo[k - 1]];
+    if (v === -Infinity || fQ <= s) continue;
+    const total = tQ !== null ? v + segScore(k - 1, s, fQ) : v + segScore(k - 1, s, Math.min(fQ, s + lastFrames), true);
+    if (total > endV) { endV = total; endAt = s; }
+  }
+  if (endAt < 0) return null;
+  const starts = new Array(k);
+  let s = endAt;
+  for (let e = k - 1; e >= 0; e--) {
+    starts[e] = s;
+    s = back[e][s - fLo[e]];
+  }
+  // What the path itself can say about each event: the mean evidence of its pitch over its segment, the rise at
+  // its start, and whether it would rather have been a ghost. `sure` is the label the click carries.
+  return starts.map((f, e) => {
+    const t = e + 1 < k ? starts[e + 1] : (tQ !== null ? fQ : Math.min(fQ, f + lastFrames));
+    const len = Math.max(1, t - f);
+    const meanEv = (pref[e][idx(t)] - pref[e][idx(f)]) / len + o.theta;
+    const rs = rise[e][idx(f)];
+    return { time: F.centre(f), meanEv, rise: rs, sure: meanEv >= o.sureEv && rs >= o.sureRise };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// the whole refinement
+// ---------------------------------------------------------------------------
+// notes: [{ midi, onsetBeats, durBeats }]; baseline: [{ start, estimated }] one per note (what clickTimesOf returned).
+// Returns { clicks: [{ start, estimated, hybrid }], stats }.
+export function hybridClicks({ samples, sampleRate, notes, baseline, options = {}, evidence } = {}) {
+  const o = { ...GAP_DEFAULTS, ...options };
+  const out = baseline.map((b) => ({ start: b.start, estimated: b.estimated, hybrid: false }));
+  const stats = { anchors: 0, confirmed: 0, gaps: 0, solved: 0, notesMoved: 0, events: 0 };
+  if (!notes.length) return { clicks: out, stats };
+  const pitches = [...new Set(notes.map((n) => n.midi))].sort((a, b) => a - b);
+  const row = new Map(pitches.map((p, i) => [p, i]));
+  const F = evidence ?? frameEvidence(samples, sampleRate, pitches, o);
+  const events = eventsOf(notes);
+  stats.events = events.length;
+  for (const ev of events) ev.pitchRows = [...new Set(ev.notes.map((i) => row.get(notes[i].midi)))];
+  const evAt = (r, f) => F.ev[r][clamp(f, 0, F.frames - 1)];
+  const frameOf = (t) => Math.round((t - F.frameSeconds / 2) / F.hop);
+
+  const pinned = new Array(events.length).fill(null);
+  const pinnedRow = new Array(events.length).fill(null);
+  for (let e = 0; e < events.length; e++) {
+    const heard = events[e].notes.filter((i) => baseline[i].start !== null && !baseline[i].estimated);
+    if (!heard.length) continue;
+    const i = heard.reduce((a, b) => (baseline[b].start < baseline[a].start ? b : a));
+    stats.anchors++;
+    if (o.confirm) {
+      const f = frameOf(baseline[i].start);
+      const r = row.get(notes[i].midi);
+      let before = 0; let after = 0;
+      for (let d = 1; d <= 4; d++) { before += evAt(r, f - d - 1); after += evAt(r, f + d); }
+      if ((after - before) / 4 < o.confirmRise) continue;
+    }
+    stats.confirmed++;
+    pinned[e] = baseline[i].start;
+    pinnedRow[e] = [row.get(notes[i].midi)];
+  }
+  // THE CLOCKS. A solved start is the centre of the frame where the event's evidence begins; a segmenter stamp is
+  // where the segmenter says the sound began. They are not the same instant (the window, the segmenter's own
+  // latency), so before the two are mixed along one piece the path's clock is put on the stamps' clock: the
+  // median, over the confirmed anchors, of (stamp - the frame centre where that anchor's own rise peaks nearby).
+  // Nothing here reads a label.
+  let lead = typeof o.lead === 'number' ? o.lead : 0;
+  if (o.lead === 'anchors') {
+    const offs = [];
+    for (let e = 0; e < events.length; e++) {
+      if (pinned[e] === null) continue;
+      const f0 = frameOf(pinned[e]);
+      let bestF = -1; let bestR = 0.2;
+      for (let f = f0 - 6; f <= f0 + 6; f++) { const r = riseAt(F, pinnedRow[e], f); if (r > bestR) { bestR = r; bestF = f; } }
+      if (bestF >= 0) offs.push(pinned[e] - F.centre(bestF));
+    }
+    offs.sort((a, b) => a - b);
+    lead = offs.length >= 8 ? offs[offs.length >> 1] : 0;
+    stats.lead = lead;
+  }
+  const pins = [];
+  for (let e = 0; e < events.length; e++) if (pinned[e] !== null) pins.push(e);
+  const place = (first, count, starts) => {
+    if (!starts) return;
+    stats.solved++;
+    for (let g = 0; g < count; g++) {
+      for (const i of events[first + g].notes) {
+        const t = Math.max(0, starts[g].time + lead);
+        if (Math.abs(t - (out[i].start ?? -9)) > 1e-6) stats.notesMoved++;
+        out[i] = { start: t, estimated: true, hybrid: true, sure: starts[g].sure, meanEv: starts[g].meanEv, rise: starts[g].rise };
+      }
+    }
+  };
+  for (let q = 1; q < pins.length; q++) {
+    const P = pins[q - 1]; const Q = pins[q];
+    const count = Q - P - 1;
+    if (count < 1) continue;
+    stats.gaps++;
+    if (count > o.maxEvents) continue;
+    const tP = pinned[P]; const tQ = pinned[Q];
+    if (!(tQ > tP)) continue;
+    place(P + 1, count, solveGap({ F, events, first: P + 1, count, tP, tQ, bP: events[P].beat, bQ: events[Q].beat, spb: (tQ - tP) / Math.max(1e-6, events[Q].beat - events[P].beat), rowsP: o.ownEvidence ? events[P].pitchRows : null, o }));
+  }
+  // THE TAKE'S OPEN ENDS: events before the first pin and after the last. The line comes from the nearest few pins.
+  if (o.edges && pins.length >= 3) {
+    const lineOf = (a, b) => (pinned[pins[b]] - pinned[pins[a]]) / (events[pins[b]].beat - events[pins[a]].beat);
+    const m = Math.min(5, pins.length - 1);
+    const front = lineOf(0, m); const back = lineOf(pins.length - 1 - m, pins.length - 1);
+    if (pins[0] > 0 && front > 0 && Number.isFinite(front) && pins[0] <= o.maxEvents) {
+      place(0, pins[0], solveGap({ F, events, first: 0, count: pins[0], tP: null, tQ: pinned[pins[0]], bP: null, bQ: events[pins[0]].beat, spb: front, o }));
+    }
+    const lastPin = pins[pins.length - 1];
+    const tail = events.length - 1 - lastPin;
+    if (tail > 0 && back > 0 && Number.isFinite(back) && tail <= o.maxEvents) {
+      place(lastPin + 1, tail, solveGap({ F, events, first: lastPin + 1, count: tail, tP: pinned[lastPin], tQ: null, bP: events[lastPin].beat, bQ: null, spb: back, rowsP: o.ownEvidence ? events[lastPin].pitchRows : null, o }));
+    }
+  }
+  return { clicks: out, stats };
+}

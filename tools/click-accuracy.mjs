@@ -61,6 +61,7 @@ import { heardTracks, featuresFor, featureColumns, toCsv } from './click-feature
 import { alignScore } from '../src/analysis/align-score.js';
 import { syncTake, clickTimesOf } from '../src/analysis/scan-sync.js';
 import { timeStretch } from '../src/audio/stretch.js';
+import { hybridClicks } from '../src/analysis/gap-path.js';
 import { tuning as ownRiseTuning, broadTuning } from '../src/audio/own-rise.js';
 
 const argv = process.argv.slice(2);
@@ -134,6 +135,10 @@ const NOISE_RMS = Number(flag('noise', 0));
 const SILENCE = has('silence');
 const NOISEONLY = has('noiseonly');
 const SCORESHIFT = Number(flag('scoreshift', 0));
+// --aligner old|hybrid: hybrid = the segmenter/pairing result kept where confident, every gap between those anchors
+// solved by a frame-level path (src/analysis/gap-path.js). --hybridopts '{"onset":8}' moves its numbers.
+const ALIGNER = flag('aligner', 'old');
+const HYBRIDOPTS = flag('hybridopts', null) ? JSON.parse(flag('hybridopts')) : {};
 const OFFSET_ON = flag('offset', 'on') !== 'off'; // --offset off: the aligner without its global pitch-offset estimate
 // --broadrise off | '{"range":8,...}': switch the pitch-free broadband cue off, or move its numbers.
 const BROADRISE = flag('broadrise', null);
@@ -363,7 +368,17 @@ function predict(samples, sr, score) {
   if (Math.abs(STRETCH - 1) > 1e-3) audio = timeStretch(samples, sr, STRETCH);
   const heard = hear(audio, sr);
   const { direct, pairedNote, pairIdx, verdict, bridge, heads, offset } = appClicks(heard, score);
-  const clicks = clicksFor(score, direct, bridge, heads);
+  const baseClicks = clicksFor(score, direct, bridge, heads);
+  const baseClick = baseClicks.map((c) => c.start);
+  let clicks = baseClicks;
+  let hyb = null;
+  if (ALIGNER === 'hybrid') {
+    // the SHIPPED path: scan-sync.js clickTimesOf with aligner 'hybrid' (the audio and the time-free score are all it is handed)
+    let stats = null;
+    const t0 = Date.now();
+    clicks = clicksFor(score, direct, bridge, heads, { aligner: 'hybrid', audio: { samples: audio, sampleRate: sr }, notes: score, hybrid: HYBRIDOPTS, onStats: (s) => { stats = s; } });
+    hyb = { moved: clicks.map((c, i) => c.start !== baseClicks[i].start), sure: clicks.map((c) => c.sure ?? null), meanEv: clicks.map((c) => c.meanEv ?? null), rise: clicks.map((c) => c.rise ?? null), stats, seconds: (Date.now() - t0) / 1000, audioSeconds: audio.length / sr };
+  }
   const back = (t) => (t === null ? null : t * STRETCH); // stretched clock -> recording clock
   return {
     heard: heard.map((n) => ({ midi: n.midi, start: back(n.start), end: back(n.end) })),
@@ -372,6 +387,8 @@ function predict(samples, sr, score) {
     estimated: clicks.map((c) => c.estimated),
     pairedMidi: pairedNote.map((n) => (n ? n.midi : null)),
     offset,
+    hybrid: hyb,
+    baseClick: baseClick.map(back),
     // label-free run-time features, in the STRETCHED clock the app works in, then times mapped back
     features: FEATURES ? featuresFor({
       score, heard, pairIdx, verdict, direct, click: clicks.map((c) => c.start), estimated: clicks.map((c) => c.estimated),
@@ -429,7 +446,7 @@ function compare(score, truth, pred) {
     else if (pred.heard.some((h) => h.start + 0.015 <= t.start && h.end - 0.015 >= t.start)) cat = 'merged';
     else if (pred.heard.some((h) => h.start >= t.start - 0.06 && h.start <= t.start + 0.12)) cat = 'claimed';
     else cat = 'never';
-    return { i, row: n.row, midi: n.midi, beat: n.onsetBeats, trueStart: t.start, click, estimated: pred.estimated?.[i] ?? false, direct, directErr: direct ? pred.direct[i] - t.start : null, err, cat, heardMidi: pred.pairedMidi[i] };
+    return { i, row: n.row, midi: n.midi, beat: n.onsetBeats, trueStart: t.start, click, estimated: pred.estimated?.[i] ?? false, hy: pred.hybrid?.moved?.[i] ?? false, sure: pred.hybrid?.sure?.[i] ?? null, meanEv: pred.hybrid?.meanEv?.[i] ?? null, rise: pred.hybrid?.rise?.[i] ?? null, baseErr: pred.baseClick?.[i] == null ? null : pred.baseClick[i] - t.start, direct, directErr: direct ? pred.direct[i] - t.start : null, err, cat, heardMidi: pred.pairedMidi[i] };
   }).filter(Boolean);
 }
 
@@ -555,6 +572,7 @@ function runOne(id, out) {
     runtimeSeconds: (Date.now() - t0) / 1000,
     summary: summarize(notes), oracle: summarize(oracleNotes),
     oracleProduction: summarize(compare(score, truth, oracle(score, truth, true))),
+    hybrid: pred.hybrid ? { stats: pred.hybrid.stats, seconds: pred.hybrid.seconds, audioSeconds: pred.hybrid.audioSeconds } : null,
     notes, featureRows,
   };
   mkdirSync(out, { recursive: true });
@@ -729,7 +747,7 @@ function inherited() {
   const keep = [];
   for (const k of ['quick', 'no-png', 'silence', 'noiseonly']) if (has(k)) keep.push(`--${k}`);
   if (has('features-out') || has('features')) keep.push('--features');
-  for (const k of ['stretch', 'nearmiss', 'a4', 'data', 'data-other', 'profile', 'null', 'readings-cache', 'ownrise', 'degrade', 'heard-cache', 'clickopts', 'gain', 'noise', 'scoreshift', 'offset']) if (has(k)) keep.push(`--${k}`, flag(k));
+  for (const k of ['stretch', 'nearmiss', 'a4', 'data', 'data-other', 'profile', 'null', 'readings-cache', 'ownrise', 'degrade', 'heard-cache', 'clickopts', 'aligner', 'hybridopts', 'gain', 'noise', 'scoreshift', 'offset']) if (has(k)) keep.push(`--${k}`, flag(k));
   return keep;
 }
 

@@ -8,6 +8,7 @@
 // can see the whole take before it decides anything, which is why a false start
 // or a skipped repeat comes out right.
 
+import { clickOptionsFor } from '../analysis/aligner-option.js';
 import { parseScore } from '../analysis/musicxml.js';
 import { saying, why } from './why.js';
 import { readScoreFile } from '../analysis/mxl.js';
@@ -1033,8 +1034,8 @@ function fullScreenLink() {
 }
 
 // Called on Stop, and when a saved take is reopened.
-export async function annotateTake(notes, { readings = null, a4 = 440, recordingId = null } = {}) {
-  pending = { notes, readings, a4, recordingId };
+export async function annotateTake(notes, { readings = null, a4 = 440, recordingId = null, recording = null } = {}) {
+  pending = { notes, readings, a4, recordingId, recording };
   // A take arriving is a take nobody has kept, whatever the last one was.
   keptHere = false;
   if (!current) return null;
@@ -1709,6 +1710,8 @@ async function renderScoreTabOnce() {
     // twice ran the whole selection — teardown, zoom inset, playback, drones —
     // over the top of itself, which looks identical once it settles and is not.
     onPickNote: (attempt, pick) => onPick?.(attempt.played, pick?.atTime ?? null, !!pick?.estimated),
+    // null unless the hybrid aligner is chosen (the `aligner` setting) and the take's audio can be read back
+    clickOptions: clickOptionsFor(pending?.recording),
   });
   legend(stage);
   follow(view.noteheadFor);

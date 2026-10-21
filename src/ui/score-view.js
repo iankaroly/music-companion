@@ -330,7 +330,7 @@ export function indexNoteheads(view, aligned) {
 // Colour every notehead by what happened on it, and hang the marks that OSMD
 // has no concept of over the top.
 export function paint(view, {
-  aligned, timing = null, landings = null, onPickNote = null, comparison = null,
+  aligned, timing = null, landings = null, onPickNote = null, comparison = null, clickOptions = null,
 } = {}) {
   const colours = palette();
   const { map, page } = view;
@@ -357,7 +357,7 @@ export function paint(view, {
 
   indexNoteheads(view, aligned);
 
-  const clicks = onPickNote ? clicksFromAlignment(aligned?.attempts) : new Map();
+  const clicks = onPickNote ? clicksFromAlignment(aligned?.attempts, clickOptions ?? undefined) : new Map();
   // The played note nearest an estimated moment: the report keys its close-up
   // on a played note, and the moment itself rides alongside as `atTime`.
   const playedNotes = (aligned?.attempts ?? []).map((a) => a.played).filter(Boolean);

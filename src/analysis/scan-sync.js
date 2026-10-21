@@ -52,6 +52,8 @@
 // A head may be visited more than once — see `timesOf`. The array is the API
 // even where the reader can only ever fill one slot of it, because the day
 // repeats are expanded is not the day to change every caller.
+import { hybridClicks } from './gap-path.js';
+
 const NEVER = Object.freeze([]);
 
 // The pairing's marks carry a COPY of the head, spread with `...`. All three
@@ -665,7 +667,21 @@ export function clickTimesOf({ bridge, heads, positions, options } = {}) {
     return Number.isFinite(t?.start) ? t : null;
   });
   const times = anchorTimes(spans.map((sp) => (sp ? { start: sp.start, verdict: sp.verdict } : null)), trust === 'all');
-  return estimateTimes({ positions, times, options }).map(({ start, estimated }) => ({ start, estimated }));
+  const clicks = estimateTimes({ positions, times, options }).map(({ start, estimated }) => ({ start, estimated }));
+  return refinedByAudio(clicks, options);
+}
+
+// OPTION `aligner: 'hybrid'` (default: the old estimate, unchanged). With the take's audio and the score's notes
+// ({ midi, onsetBeats, durBeats } per head, in the order of `heads`) the notes the baseline did NOT hear cleanly
+// are placed by a frame-level path between the ones it did (gap-path.js). Same shape out, same order.
+function refinedByAudio(clicks, options) {
+  if (options?.aligner !== 'hybrid' || !options.audio?.samples || !options.notes) return clicks;
+  const { clicks: out, stats } = hybridClicks({
+    samples: options.audio.samples, sampleRate: options.audio.sampleRate, notes: options.notes,
+    baseline: clicks, options: options.hybrid, evidence: options.evidence,
+  });
+  options.onStats?.(stats);
+  return out.map(({ start, estimated, sure, meanEv, rise, hybrid }) => (hybrid ? { start, estimated, sure, meanEv, rise } : { start, estimated }));
 }
 
 // The same, for the MusicXML notation view, where the pairing comes straight
@@ -686,8 +702,12 @@ export function clicksFromAlignment(attempts, options) {
   const positions = span.map((a) => a.score.onsetBeats);
   const times = anchorTimes(span.map((a) => (heard(a) ? { start: a.played.start, verdict: a.verdict } : null)), options?.trust === 'all');
   const estimates = estimateTimes({ positions, times, options });
+  const refined = refinedByAudio(
+    estimates.map(({ start, estimated }) => ({ start: Number.isFinite(start) ? start : null, estimated })),
+    options && { ...options, notes: options.aligner === 'hybrid' ? span.map((a) => ({ midi: a.score.midi, onsetBeats: a.score.onsetBeats, durBeats: a.score.durBeats ?? a.score.duration ?? 0 })) : null },
+  );
   span.forEach((a, k) => {
-    if (Number.isFinite(estimates[k].start)) out.set(a.scoreNoteId, { start: estimates[k].start, estimated: estimates[k].estimated });
+    if (Number.isFinite(refined[k].start)) out.set(a.scoreNoteId, { start: refined[k].start, estimated: refined[k].estimated });
   });
   return out;
 }
