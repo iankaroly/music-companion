@@ -363,7 +363,7 @@ function theilSen(pts) {
 }
 
 export const ESTIMATE_DEFAULTS = Object.freeze({
-  neighbours: 16, // heard times nearest the note that vote on the local line
+  neighbours: 16, // heard times nearest the note that vote on the local line (12 gives design +1.1 @100 but demotes 0.4 pt more correct notes under bends than tests/click-estimate.test.js allows: not taken)
   rounds: 6,      // demote, refit without them, look again
   reject: 2.5,    // allowance in robust standard deviations of the local residuals
   flank: 6,       // kept anchors either side of a run of demotions that must agree with each other
@@ -372,6 +372,7 @@ export const ESTIMATE_DEFAULTS = Object.freeze({
   wideReject: 3,
   wideFloor: 0.2, // seconds: the wide look only removes what is a fifth of a second off
   floor: 0.04,    // seconds: below the analysis window's own onset jitter nothing is an outlier
+  chords: false,  // true: a note with no sound of its own, written at the same beat as a heard note, takes that note's time (MEASURED, off: it lowers the referee-scored chord class)
 });
 
 export function estimateTimes({ positions, times, options = {} } = {}) {
@@ -478,14 +479,48 @@ export function estimateTimes({ positions, times, options = {} } = {}) {
 
   const pool = live.filter((i) => !dropped.has(i));
   const kept = new Set(pool);
+  // Same-beat siblings: the kept (trusted, undemoted) notes at each position, for the chord fallback.
+  const keptAt = new Map();
+  if (o.chords) {
+    for (const j of pool) {
+      const key = Math.round(positions[j] * 1e6);
+      if (!keptAt.has(key)) keptAt.set(key, []);
+      keptAt.get(key).push(j);
+    }
+  }
   for (let i = 0; i < n; i++) {
     if (kept.has(i)) { out[i] = { start: times[i], estimated: false, demoted: false }; continue; }
     const f = fitAt(positions[i], i, pool);
+    const mates = o.chords ? keptAt.get(Math.round(positions[i] * 1e6)) : null;
+    if (mates?.length) {
+      // A chord member with no sound of its own, or one the line rejects: the chord's heard time (the earliest
+      // heard member, the first string struck), not a point on a line the heard member is itself an anchor of.
+      out[i] = { start: Math.min(...mates.map((j) => times[j])), estimated: true, demoted: dropped.has(i) };
+      continue;
+    }
     out[i] = f
       ? { start: Math.max(0, f.line.icpt + f.line.slope * positions[i]), estimated: true, demoted: dropped.has(i) }
       : { start: null, estimated: true, demoted: dropped.has(i) };
   }
   return out;
+}
+
+// ONLY A PITCH-EXACT PAIR ANCHORS THE LINE. A pairing the aligner made across a wrong pitch (an octave,
+// a semitone, another note) is the shape of a slipped run, and a run of them outvotes the line's own
+// windows (tests/click-estimate.test.js builds one). MEASURED, tools/click-accuracy.mjs on real cello, this
+// rule alone: design CLICK@100 63.5 -> 64.8, @250 92.1 -> 92.9; held-out and the degraded score gain more
+// (see the handover, round 2, candidate A). Such a pair is ESTIMATED from the exact ones around
+// it instead. A verdict that says nothing about pitch ('unpriced': the page would not give the note up) or no
+// verdict at all (a hand-built pairing) is as good as it was before. If the score looks wrong for most of
+// what was heard (fewer than a quarter of the pairs exact), pitch says nothing about the pairs and
+// everything anchors, as before. `heard`: one { start, verdict } or null per note. Returns the times that
+// may vote (null for the rest).
+function anchorTimes(heard, everything = false) {
+  const isExact = (h) => !h.verdict || h.verdict === 'match' || h.verdict === 'unpriced';
+  const paired = heard.filter(Boolean);
+  const exact = paired.filter(isExact).length;
+  const all = everything || exact < Math.max(3, paired.length * 0.25);
+  return heard.map((h) => (h && (all || isExact(h)) ? h.start : null));
 }
 
 // The click time of every head, from the bridge, in the order of `heads`.
@@ -498,10 +533,13 @@ export function estimateTimes({ positions, times, options = {} } = {}) {
 // too few heard heads to fit anything. `timeOf`, `headAt` and the verdicts are
 // not touched: this is a second, labelled answer beside the strict one.
 export function clickTimesOf({ bridge, heads, positions, options } = {}) {
-  const times = (heads ?? []).map((h) => {
-    const t = bridge?.timeOf?.(h);
-    return Number.isFinite(t?.start) ? t.start : null;
+  // options.trust === 'all' restores the old rule (every pair anchors); the oracle control and before/after runs use it.
+  const trust = options?.trust ?? 'exact';
+  const spans = (heads ?? []).map((h) => {
+    const t = bridge?.timesOf?.(h)?.[0] ?? bridge?.timeOf?.(h);
+    return Number.isFinite(t?.start) ? t : null;
   });
+  const times = anchorTimes(spans.map((sp) => (sp ? { start: sp.start, verdict: sp.verdict } : null)), trust === 'all');
   return estimateTimes({ positions, times, options }).map(({ start, estimated }) => ({ start, estimated }));
 }
 
@@ -521,7 +559,7 @@ export function clicksFromAlignment(attempts, options) {
   if (first < 0) return out;
   const span = rows.slice(first, last + 1);
   const positions = span.map((a) => a.score.onsetBeats);
-  const times = span.map((a) => (heard(a) ? a.played.start : null));
+  const times = anchorTimes(span.map((a) => (heard(a) ? { start: a.played.start, verdict: a.verdict } : null)), options?.trust === 'all');
   const estimates = estimateTimes({ positions, times, options });
   span.forEach((a, k) => {
     if (Number.isFinite(estimates[k].start)) out.set(a.scoreNoteId, { start: estimates[k].start, estimated: estimates[k].estimated });

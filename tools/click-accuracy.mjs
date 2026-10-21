@@ -76,6 +76,7 @@ const LABEL_SR = 44100;
 // --ownrise off | '{"depth":0.3,...}': switch the own-pitch lookback off, or move its
 // thresholds, for A/B runs and the sensitivity sweep. Default: as shipped.
 const OWNRISE = flag('ownrise', null);
+const CLICKOPTS = flag('clickopts', null) ? JSON.parse(flag('clickopts')) : null;
 // --degrade 14,8,14: the score the app is handed is WRONG the way a read page is:
 // 14% of its notes missing, 8% named a semitone or a tone off, and 14% as many
 // extra heads that were never played, all seeded so before and after see the
@@ -191,6 +192,17 @@ function degradeScore(score) {
 // Replaying a cache reproduced the uncached run exactly (2220, notes + summary identical).
 let CACHE_ID = null;
 function hear(samples, sr) {
+  // --heard-cache <dir>: cache the SEGMENTED notes of a live run (own-pitch lookback ON, identical to an
+  // uncached run). Valid for any change downstream of the segmenter (aligner, scan-sync); delete it after
+  // touching src/audio/* or src/analysis/notes.js.
+  const hdir = flag('heard-cache', null);
+  const hfile = hdir && CACHE_ID ? join(hdir, `heard-${CACHE_ID}-${samples.length}-${sr}.json`) : null;
+  if (hfile && existsSync(hfile)) return JSON.parse(readFileSync(hfile, 'utf8'));
+  const heardOut = hearLive(samples, sr);
+  if (hfile) { mkdirSync(hdir, { recursive: true }); writeFileSync(hfile, JSON.stringify(heardOut)); }
+  return heardOut;
+}
+function hearLive(samples, sr) {
   const dir = flag('readings-cache', null);
   const cacheFile = dir && CACHE_ID ? join(dir, `${CACHE_ID}-${samples.length}-${sr}.json`) : null;
   const segmenter = new NoteSegmenter({ a4: A4, ownRise: OWNRISE_ON, ...segmentation() });
@@ -247,9 +259,10 @@ function appClicks(played, score) {
 // What the app clicks to: src/analysis/scan-sync.js:clickTimesOf, the SHIPPED
 // function (the notation view uses it). `--estimate off` is the old harness-side
 // linear interpolation, kept only so before/after can be run from one tree.
-function clicksFor(score, direct, bridge, heads) {
+function clicksFor(score, direct, bridge, heads, options) {
   const positions = score.map((n, i) => (AXIS === 'index' ? i : n.onsetBeats));
-  if (ESTIMATE && bridge) return clickTimesOf({ bridge, heads, positions });
+  // --clickopts '{"trust":"all","chords":false}' reproduces the pre-round-2 click rules from the same tree.
+  if (ESTIMATE && bridge) return clickTimesOf({ bridge, heads, positions, options: { ...(CLICKOPTS ?? {}), ...(options ?? {}) } });
   return legacyInterpolate(score, direct).map((t, i) => ({ start: t, estimated: direct[i] === null }));
 }
 
@@ -297,11 +310,17 @@ function predict(samples, sr, score) {
 }
 
 // ORACLE: the true times in place of the analysis. Same pairing + bridge + interpolation.
-function oracle(score, truth) {
+// BYPASS: the oracle is handed TRUE times, so the production safeguards that exist because the audio's times
+// are sometimes wrong (the demotion of a heard time that disagrees with its neighbours' line, the pitch-trust
+// rule) have nothing to protect against and only cost it the notes whose true times are not on a straight line
+// (rolled chords, rubato). `production: true` runs the same oracle through the shipped settings instead, which is
+// the honest ceiling of what the shipped click can reach even with perfect audio (oracleProduction).
+const ORACLE_BYPASS = { rounds: 0, wide: 0, trust: 'all' };
+function oracle(score, truth, production = false) {
   const heard = score.filter((n) => n.row >= 0).map((n) => ({ midi: truth[n.row].midi, start: truth[n.row].start, end: truth[n.row].end, cents: 0 }));
   heard.sort((a, b) => a.start - b.start || a.midi - b.midi);
   const { direct, pairedNote, bridge, heads } = appClicks(heard, score);
-  const clicks = clicksFor(score, direct, bridge, heads);
+  const clicks = clicksFor(score, direct, bridge, heads, production ? undefined : ORACLE_BYPASS);
   return { heard, direct, click: clicks.map((c) => c.start), estimated: clicks.map((c) => c.estimated), pairedMidi: pairedNote.map((n) => (n ? n.midi : null)) };
 }
 
@@ -419,6 +438,7 @@ function runOne(id, out) {
     scoreNotes: score.length, heardNotes: pred.heard.length,
     runtimeSeconds: (Date.now() - t0) / 1000,
     summary: summarize(notes), oracle: summarize(oracleNotes),
+    oracleProduction: summarize(compare(score, truth, oracle(score, truth, true))),
     notes,
   };
   mkdirSync(out, { recursive: true });
@@ -573,7 +593,7 @@ async function pool(jobs, size) {
 function inherited() {
   const keep = [];
   for (const k of ['quick', 'no-png']) if (has(k)) keep.push(`--${k}`);
-  for (const k of ['stretch', 'nearmiss', 'a4', 'data', 'null', 'readings-cache', 'ownrise', 'degrade']) if (has(k)) keep.push(`--${k}`, flag(k));
+  for (const k of ['stretch', 'nearmiss', 'a4', 'data', 'null', 'readings-cache', 'ownrise', 'degrade', 'heard-cache', 'clickopts']) if (has(k)) keep.push(`--${k}`, flag(k));
   return keep;
 }
 
@@ -612,6 +632,9 @@ async function main() {
   const weighted = (key) => (100 * results.reduce((a, r) => a + (r.oracle[key] / 100) * r.oracle.notes, 0)) / oracleNotes;
   summary.oracleClick50 = weighted('click50'); summary.oracleClick100 = weighted('click100'); summary.oracleClick250 = weighted('click250');
   log(`\nORACLE control (true times through the same pairing + bridge + interpolation): CLICK@50 ${f1(summary.oracleClick50)}%  @100 ${f1(summary.oracleClick100)}%  @250 ${f1(summary.oracleClick250)}%`);
+  const wprod = (key) => (100 * results.reduce((a, r) => a + ((r.oracleProduction?.[key] ?? NaN) / 100) * r.oracle.notes, 0)) / oracleNotes;
+  summary.oracleProduction100 = wprod('click100'); summary.oracleProduction250 = wprod('click250');
+  log(`ORACLE through the SHIPPED safeguards (the honest ceiling with perfect audio; the line above bypasses demotion): CLICK@100 ${f1(wprod('click100'))}%  @250 ${f1(wprod('click250'))}%`);
   if (has('controls') && !NULLMODE) {
     for (const mode of ['shift', 'wrong']) {
       const res = await pool(ids.map((idv) => () => runWorker(idv, sub(`null-${mode}`), [...inherited(), '--null', mode, '--no-png'])), workers);

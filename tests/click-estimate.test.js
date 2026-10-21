@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { estimateTimes, clicksFromAlignment } from '../src/analysis/scan-sync.js';
+import { estimateTimes, clicksFromAlignment, clickTimesOf } from '../src/analysis/scan-sync.js';
 
 // Estimated click times: a note with no sound of its own, or a pairing that
 // disagrees with its neighbours' beat line, gets a time from the notes around
@@ -86,5 +86,101 @@ describe('clicksFromAlignment', () => {
     expect(map.get('n12').estimated).toBe(true);
     expect(map.get('n12').start).toBeCloseTo(1 + 12 * 0.25, 2);
     expect(map.get('n10').estimated).toBe(false);
+  });
+});
+
+// A bridge as syncTake hands it out, built by hand: head i -> one span with the given start and verdict.
+function bridgeOf(spans) {
+  return { timesOf: (h) => (spans[h.i] ? [spans[h.i]] : []), timeOf: (h) => spans[h.i] ?? null };
+}
+
+describe('clickTimesOf: which pairs may anchor the beat line', () => {
+  // A run of 40 notes (of 100) was paired across a wrong pitch AND slipped 0.5 s late: a slip that outvotes the
+  // line's own windows. With every pair anchoring, the run IS the line there and all 40 clicks land 0.5 s late
+  // (measured: the demotion cannot see it). With only pitch-exact pairs anchoring, the run has no vote.
+  const N = 100;
+  const beats = Array.from({ length: N }, (_, i) => i * 0.5);
+  const truth = beats.map((b) => 1 + b * 0.5);
+  const heads = beats.map((b, i) => ({ i }));
+  const slip = (i) => i >= 30 && i < 70;
+  const spans = truth.map((t, i) => ({ start: slip(i) ? t + 0.5 : t, end: t + 0.2, verdict: slip(i) ? 'wrong' : 'match' }));
+
+  it('does not let a run of wrong-pitch pairs pull the click times onto it', () => {
+    const out = clickTimesOf({ bridge: bridgeOf(spans), heads, positions: beats });
+    for (let i = 0; i < N; i++) expect(Math.abs(out[i].start - truth[i])).toBeLessThan(0.05);
+    // the slipped pairs are estimated, not clicked at their own wrong time
+    for (let i = 30; i < 70; i++) expect(out[i].estimated).toBe(true);
+  });
+
+  it('is what the rule is for: the same pairs all anchoring (trust: all) land 0.5 s late', () => {
+    const all = clickTimesOf({ bridge: bridgeOf(spans), heads, positions: beats, options: { trust: 'all' } });
+    const late = all.filter((c, i) => Math.abs(c.start - truth[i]) > 0.1).length;
+    expect(late).toBeGreaterThanOrEqual(30);
+  });
+
+  it('a wrong-pitch pair is estimated even when its time was right: that is the price, and the estimate is on the line', () => {
+    // an octave error in the audio: the time is right, the name is not
+    const ok = truth.map((t, i) => ({ start: t, end: t + 0.2, verdict: i === 30 ? 'octave' : 'match' }));
+    const out = clickTimesOf({ bridge: bridgeOf(ok), heads, positions: beats });
+    expect(out[30].estimated).toBe(true);
+    expect(Math.abs(out[30].start - truth[30])).toBeLessThan(0.02);
+  });
+
+  it('falls back to every pair anchoring when almost nothing is pitch-exact (a badly read score)', () => {
+    const none = truth.map((t) => ({ start: t, end: t + 0.2, verdict: 'wrong' }));
+    const out = clickTimesOf({ bridge: bridgeOf(none), heads, positions: beats });
+    expect(out.every((c) => !c.estimated)).toBe(true);
+  });
+
+  it('treats a pairing with no verdicts (hand built, or a page that would not give the pitch up) as exact', () => {
+    const plain = truth.map((t) => ({ start: t, end: t + 0.2 }));
+    const out = clickTimesOf({ bridge: bridgeOf(plain), heads, positions: beats });
+    expect(out.filter((c) => c.estimated).length).toBeLessThan(5);
+  });
+});
+
+describe('estimateTimes: chords (the fallback is OFF by default, MEASURED)', () => {
+  const beats = Array.from({ length: 80 }, (_, i) => Math.floor(i / 2) * 0.5); // 40 two-note chords
+  const truth = beats.map((b) => 1 + b * 0.5);
+
+  it('with chords: true a member with no sound of its own takes the heard member\'s time, not a point on the line', () => {
+    const times = truth.map((t) => t);
+    times[40] = truth[40] + 0.03; // the heard member is 30 ms off the line (inside the floor: it is kept)
+    times[41] = null; // its partner has no sound
+    const out = estimateTimes({ positions: beats, times, options: { chords: true } });
+    expect(out[40].estimated).toBe(false);
+    expect(out[41].estimated).toBe(true);
+    expect(out[41].start).toBe(times[40]);
+    // the default leaves the partner on the line
+    const plain = estimateTimes({ positions: beats, times });
+    expect(plain[41].start).not.toBe(times[40]);
+  });
+
+  it('keeps separate heard onsets of a rolled chord as they are, with the fallback on or off', () => {
+    const times = truth.map((t) => t);
+    times[40] = truth[40]; times[41] = truth[41] + 0.03; // a roll that was heard member by member
+    for (const chords of [false, true]) {
+      const out = estimateTimes({ positions: beats, times, options: { chords } });
+      expect(out[40].start).toBe(times[40]);
+      expect(out[41].start).toBe(times[41]);
+      expect(out[41].estimated).toBe(false);
+    }
+  });
+});
+
+describe('clicksFromAlignment: the same pitch rule on the notation view', () => {
+  it('does not anchor on a run of wrong-pitch pairs', () => {
+    const attempts = Array.from({ length: 100 }, (_, i) => {
+      const slipped = i >= 30 && i < 70;
+      return {
+        scoreNoteId: `n${i}`, pass: 0, verdict: slipped ? 'wrong' : 'match',
+        score: { id: `n${i}`, onsetBeats: i * 0.5 },
+        played: { start: 1 + i * 0.25 + (slipped ? 0.5 : 0), end: 1.2 + i * 0.25 },
+      };
+    });
+    const out = clicksFromAlignment(attempts);
+    for (let i = 0; i < 100; i++) expect(Math.abs(out.get(`n${i}`).start - (1 + i * 0.25))).toBeLessThan(0.05);
+    const all = clicksFromAlignment(attempts, { trust: 'all' });
+    expect([...all.entries()].filter(([k, v]) => Math.abs(v.start - (1 + Number(k.slice(1)) * 0.25)) > 0.1).length).toBeGreaterThanOrEqual(30);
   });
 });
