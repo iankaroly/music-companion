@@ -6655,3 +6655,52 @@ headless browser: at load 19, `scan:key-read` dies on puppeteer's
 minutes. Check `uptime` before believing a failure, and re-run the tool from a
 copy with `protocolTimeout` raised rather than concluding anything about the
 reader.
+
+## LEVEL AND SCORE ROBUSTNESS (round 3, R4): a quiet take, and a score a constant interval out
+
+Two faults that cost nothing on the twelve MusicNet recordings as they are and
+everything on a recording that is not like them. Both measured with
+`npm run sync:click -- --set all --gain <dB> | --scoreshift <k> | --silence |
+--noiseonly --noise <rms>` (all new flags; `--offset off` switches the aligner
+half off for a before/after).
+
+**The level.** `rmsFloor` (0.005), the analyzer's `ATTACK_QUIETEST` (0.0015) and
+the re-attack rule's `REATTACK_TOP` (0.003) were numbers. A take 30 dB down never
+cleared them: CLICK@100 0.0% on all six design recordings at -30 dB and 51.0% at
+-20 dB on 2217. `src/audio/level.js` tracks the take's own running level (a held
+peak, 20 s memory) and its room (the quietest recent window, creeping up 12%/s),
+scales all three numbers by `min(1, level / 0.1)` (never below 1/100), and keeps
+the floor above 1.5 rooms (capped at a fifth of the level). Nothing moves for a
+take at or above -20 dBFS rms. A recording whose level is not at least twice its
+own minimum (the rms of a 4096 window of steady noise wobbles about 1%) is "only
+room": the floor stays where it was.
+CLICK@100 design/held-out, loud 70.21/69.62 (baseline 70.02/69.62); -12 dB
+70.06/70.07; -20 dB 70.90/69.91; -30 dB 70.56/69.91; baseline at -30 dB was 0.0.
+First attempt NOISE_MARGIN 3 left held-out at -20 dB 1.05 under loud (68.57): the
+guard acts on a quiet take and is hidden by the 0.005 cap on a loud one, so it is
+asymmetric by construction; 1.5 closes it. KNOWN LIMIT: a file that opens ON a
+note has no room to compare with yet (the first window IS the note); with a
+lead-in of room, as every recording a person starts has, it is fine, without one
+the first note of a very quiet take can be lost (unit test uses a 0.4 s lead-in).
+FALSE NOTES: silence and white room noise at 0.0005-0.01 rms give 0 heard notes
+before AND after (YIN already refuses noise; this is a guard, not a fix, and the
+test cannot tell them apart). A steady 110 Hz hum at room level: also 0.
+
+**The pitch offset.** `alignScore(..., { estimateOffset: true })` runs the aligner
+with the score moved by each of the five best k in -14..+14 by pitch histogram
+(plus k = 0) and counts exact matches; applies k only if it beats 0 by
+max(3, 20% of heard notes) and no other nonzero k is within 90% of it. The score
+notes it hands back are the caller's own; `offset` says what was applied.
+All 12 real recordings pick 0. +2 semitones: 8.8/13.2 -> 70.17/69.62 (identical to
+a right score); -2, +1, +7, +-12: same. `--degrade 14,8,14`: still 0 on all 12,
+65.99/66.15 against 66.05/66.09 before. `--degrade 14,8,14 --scoreshift 2`: the
+design set recovers, held-out recovers 4 of 6 and REFUSES (stays at 0, so a wrong
+offset is never applied) on 2296 and 2297. NOT WIRED INTO `scan-view.js`:
+`pairNotes` already has a gated octave search (FLOOR / LEAP, measured by
+`scan:floor` against takes of other pieces and reported to the player as "an
+octave above what is written") and `tests/scan-pair.test.js` pins that wording; a
+silent shift inside `alignByPitch` ate it, and a semitone shift widens the
+wrong-piece acceptance `scan:floor` prices. The next step is to offer the
+estimated k to THAT search as one more candidate and run `scan:floor`; it is not
+done. So the offset gain is real in the aligner and in the harness, and is NOT yet
+in the app's scanned-page route.

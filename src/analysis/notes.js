@@ -1,4 +1,5 @@
 import { midiToName } from './note-utils.js';
+import { adaptiveFloor } from '../audio/level.js';
 
 // How much of the pitch window the new note has to fill before the estimator
 // changes its mind, past the half it would need if it were averaging. Swept
@@ -69,6 +70,7 @@ export class NoteSegmenter {
       splitSemitones = 0.6,     // sustained deviation that starts a new note
       confidenceFloor = 0.6,
       rmsFloor = 0.005,
+      adaptive = true,          // let rmsFloor follow the take's level (level.js)
       silenceFrames = 2,
       holdFrames = 2,           // how long that deviation must last to count
       reattack = true,          // open a new note on a same-pitch dip and rise
@@ -78,7 +80,7 @@ export class NoteSegmenter {
       a4 = 440,               // reference pitch for note naming and cents
     } = options;
     Object.assign(this, {
-      minDuration, splitSemitones, confidenceFloor, rmsFloor, silenceFrames,
+      minDuration, splitSemitones, confidenceFloor, rmsFloor, adaptive, silenceFrames,
       holdFrames, swingTolerance, a4, reattack, ownRise, broadRise,
     });
     this.reading = null;   // the reading being pushed: it carries the lookback into the audio
@@ -97,6 +99,7 @@ export class NoteSegmenter {
     this.energy = { hist: [], top: 0, state: 'armed', floor: 0, dip: [], dipAt: 0 };
     this.reRises = [];
     this.period = 0.004;
+    this.levelScale = 1;
   }
 
   // WHERE THE SOUND DIPPED AND CAME BACK, which is a new note at the SAME pitch.
@@ -135,7 +138,7 @@ export class NoteSegmenter {
       for (let k = Math.max(0, e.hist.length - hold); k < e.hist.length; k++) s = Math.max(s, e.hist[k]);
       if (e.state === 'armed') {
         e.top = Math.max(s, e.top * decay);
-        if (e.top >= REATTACK_TOP && s < REATTACK_DIP * e.top) {
+        if (e.top >= REATTACK_TOP * (this.adaptive ? this.levelScale : 1) && s < REATTACK_DIP * e.top) {
           e.state = 'dip';
           e.floor = s;
           e.dip = [{ at: b.at, s }];
@@ -317,10 +320,17 @@ export class NoteSegmenter {
       while (this.rises.length && this.rises[0].at < keep) this.rises.shift();
     }
     if (this.reattack && reading.energy?.length) this.watchEnergy(reading.energy);
+    // The floor follows the take's own level and room (level.js): at or above a
+    // normal level it is exactly `rmsFloor`; on a quiet take it is lower, never
+    // under the room, and never on a recording that is only room.
+    this.levelScale = reading.scale ?? 1;
+    const floor = this.adaptive && reading.scale !== undefined
+      ? adaptiveFloor(this.rmsFloor, reading)
+      : this.rmsFloor;
     const voiced =
       reading.frequency !== null &&
       reading.confidence >= this.confidenceFloor &&
-      reading.rms >= this.rmsFloor;
+      reading.rms >= floor;
 
     if (!voiced) {
       this.pending = null;

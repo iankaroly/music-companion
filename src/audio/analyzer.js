@@ -1,6 +1,7 @@
 import { RingBuffer } from './ring-buffer.js';
 import { yin } from './yin.js';
 import { detectTwoPitches } from './dual-pitch.js';
+import { LevelTracker } from './level.js';
 import { SampleHistory, ownPitchRise, broadbandRise } from './own-rise.js';
 
 // Consumes arbitrary-size audio chunks, emits a pitch reading every hopSize
@@ -60,6 +61,10 @@ export class Analyzer {
     // an attack has to stand out from. It follows quiet down at once and back
     // up very slowly, so a loud passage does not raise it.
     this.roomIs = 1;
+    // How loud the take runs and how loud its room is: the segmenter's absolute
+    // thresholds follow it (see level.js).
+    this.levels = new LevelTracker();
+    this.levelState = null;
   }
 
   push(chunk) {
@@ -132,7 +137,10 @@ export class Analyzer {
       // jump rather than the first takes the peak of the attack rather than its
       // start.
       this.roomIs = loud < this.roomIs ? loud : this.roomIs * 0.999 + loud * 0.001;
-      const floor = Math.max(ATTACK_QUIETEST, this.roomIs * ATTACK_OVER);
+      // ATTACK_QUIETEST is a number for a normal level; a take that runs 20 dB down
+      // gets it 20 dB down (level.js), or none of its attacks clear it.
+      const quietest = ATTACK_QUIETEST * (this.levelState?.scale ?? 1);
+      const floor = Math.max(quietest, this.roomIs * ATTACK_OVER);
       if (!best && loud > floor && loud > before * ATTACK_JUMP) {
         best = { rise: loud / Math.max(1e-4, before), at: (this.totalSamples - (window.length - at)) / this.sampleRate };
       }
@@ -159,6 +167,11 @@ export class Analyzer {
   // is being opened, and a reading still serialises as plain data.
   analyze() {
     const reading = this.measure();
+    this.levelState = this.levels.push(reading.rms, reading.time);
+    reading.level = this.levelState.level;
+    reading.noise = this.levelState.noise;
+    reading.scale = this.levelState.scale;
+    reading.present = this.levelState.present;
     const now = this.totalSamples;
     const sr = this.sampleRate;
     const history = this.history;

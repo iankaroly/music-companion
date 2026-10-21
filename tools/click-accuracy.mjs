@@ -83,6 +83,17 @@ const CLICKOPTS = flag('clickopts', null) ? JSON.parse(flag('clickopts')) : null
 // same score. Only the notes that exist in the recording are scored.
 const DEGRADE = flag('degrade', null);
 const OWNRISE_ON = OWNRISE !== 'off';
+// LEVEL AND SCORE ROBUSTNESS (round 3, R4). --gain <dB>: the recording played that many dB quieter/louder
+// (a quiet phone, a far microphone). --noise <rms>: seeded room noise (gaussian rms, e.g. 0.002 = -54 dBFS)
+// added AFTER the gain. --silence: the recording replaced by digital silence of the same length.
+// --noiseonly: the recording replaced by the room noise alone. --scoreshift <k>: every score pitch moved k
+// semitones (a part in the wrong transposition / octave); only the notes in the recording are scored.
+const GAIN_DB = Number(flag('gain', 0));
+const NOISE_RMS = Number(flag('noise', 0));
+const SILENCE = has('silence');
+const NOISEONLY = has('noiseonly');
+const SCORESHIFT = Number(flag('scoreshift', 0));
+const OFFSET_ON = flag('offset', 'on') !== 'off'; // --offset off: the aligner without its global pitch-offset estimate
 // --broadrise off | '{"range":8,...}': switch the pitch-free broadband cue off, or move its numbers.
 const BROADRISE = flag('broadrise', null);
 const BROADRISE_ON = BROADRISE !== 'off';
@@ -241,7 +252,7 @@ function appClicks(played, score) {
   const heads = score.map((n, i) => ({ page: 0, x: i, y: 0, midi: n.midi }));
   const window = heads.map((head, id) => ({ ...head, id }));
   if (window.length < 2 || played.length < 2) return { direct: score.map(() => null), pairedNote: score.map(() => null), bridge: null, heads };
-  const { attempts } = alignScore(played, window, { nearMiss: NEARMISS });
+  const { attempts, offset } = alignScore(played, window, { nearMiss: NEARMISS, estimateOffset: OFFSET_ON });
   const seen = new Set();
   const marks = [];
   for (const attempt of attempts) {
@@ -256,7 +267,7 @@ function appClicks(played, score) {
   return {
     direct: heads.map((h) => bridge.timeOf(h)?.start ?? null),
     pairedNote: heads.map((h) => bridge.timesOf(h)[0]?.played ?? null),
-    bridge, heads,
+    bridge, heads, offset: offset ?? 0,
   };
 }
 
@@ -301,7 +312,7 @@ function predict(samples, sr, score) {
   let audio = samples;
   if (Math.abs(STRETCH - 1) > 1e-3) audio = timeStretch(samples, sr, STRETCH);
   const heard = hear(audio, sr);
-  const { direct, pairedNote, bridge, heads } = appClicks(heard, score);
+  const { direct, pairedNote, bridge, heads, offset } = appClicks(heard, score);
   const clicks = clicksFor(score, direct, bridge, heads);
   const back = (t) => (t === null ? null : t * STRETCH); // stretched clock -> recording clock
   return {
@@ -310,6 +321,7 @@ function predict(samples, sr, score) {
     click: clicks.map((c) => back(c.start)),
     estimated: clicks.map((c) => c.estimated),
     pairedMidi: pairedNote.map((n) => (n ? n.midi : null)),
+    offset,
   };
 }
 
@@ -423,6 +435,7 @@ function runOne(id, out) {
   const limit = QUICK ? Math.floor(QUICK_SECONDS * sr) : samples.length;
   let score = readScore(rows, count);
   if (DEGRADE) score = degradeScore(score);
+  if (SCORESHIFT) score = score.map((n) => ({ ...n, midi: n.midi + SCORESHIFT }));
   const truth = readTruth(rows);
   let audio = samples.subarray(0, limit);
   let mode = 'real';
@@ -438,14 +451,27 @@ function runOne(id, out) {
     audio = w.samples.subarray(0, Math.min(limit, w.samples.length));
     mode = `null-wrong-recording(${other})`;
   }
-  CACHE_ID = !NULLMODE && Math.abs(STRETCH - 1) < 1e-3 ? id : null;
+  if (SILENCE || NOISEONLY) { audio = new Float32Array(audio.length); mode = SILENCE ? 'silence' : 'noise-only'; }
+  if (GAIN_DB) { const g = 10 ** (GAIN_DB / 20); const a = new Float32Array(audio.length); for (let i = 0; i < a.length; i++) a[i] = audio[i] * g; audio = a; }
+  if (NOISE_RMS > 0 && !SILENCE) {
+    let seed = 987654321;
+    const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return (seed + 0.5) / 4294967296; };
+    const a = new Float32Array(audio.length);
+    for (let i = 0; i < a.length; i += 2) {
+      const r = Math.sqrt(-2 * Math.log(rnd())); const th = 2 * Math.PI * rnd();
+      a[i] = audio[i] + NOISE_RMS * r * Math.cos(th);
+      if (i + 1 < a.length) a[i + 1] = audio[i + 1] + NOISE_RMS * r * Math.sin(th);
+    }
+    audio = a;
+  }
+  CACHE_ID = !NULLMODE && !GAIN_DB && !NOISE_RMS && !SILENCE && !NOISEONLY && Math.abs(STRETCH - 1) < 1e-3 ? id : null;
   const pred = predict(audio, sr, score);
   const notes = compare(score, truth, pred);
   const orc = oracle(score, truth);
   const oracleNotes = compare(score, truth, orc);
   const result = {
     id, mode, quick: QUICK, stretch: STRETCH, nearmiss: NEARMISS, a4: A4, seconds: audio.length / sr,
-    scoreNotes: score.length, heardNotes: pred.heard.length,
+    scoreNotes: score.length, heardNotes: pred.heard.length, offset: pred.offset,
     runtimeSeconds: (Date.now() - t0) / 1000,
     summary: summarize(notes), oracle: summarize(oracleNotes),
     oracleProduction: summarize(compare(score, truth, oracle(score, truth, true))),
@@ -603,8 +629,8 @@ async function pool(jobs, size) {
 // flags that every worker must inherit
 function inherited() {
   const keep = [];
-  for (const k of ['quick', 'no-png']) if (has(k)) keep.push(`--${k}`);
-  for (const k of ['stretch', 'nearmiss', 'a4', 'data', 'null', 'readings-cache', 'ownrise', 'degrade', 'heard-cache', 'clickopts']) if (has(k)) keep.push(`--${k}`, flag(k));
+  for (const k of ['quick', 'no-png', 'silence', 'noiseonly']) if (has(k)) keep.push(`--${k}`);
+  for (const k of ['stretch', 'nearmiss', 'a4', 'data', 'null', 'readings-cache', 'ownrise', 'degrade', 'heard-cache', 'clickopts', 'gain', 'noise', 'scoreshift', 'offset']) if (has(k)) keep.push(`--${k}`, flag(k));
   return keep;
 }
 
