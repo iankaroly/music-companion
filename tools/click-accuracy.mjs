@@ -319,7 +319,7 @@ function predict(samples, sr, score) {
 // rule) have nothing to protect against and only cost it the notes whose true times are not on a straight line
 // (rolled chords, rubato). `production: true` runs the same oracle through the shipped settings instead, which is
 // the honest ceiling of what the shipped click can reach even with perfect audio (oracleProduction).
-const ORACLE_BYPASS = { rounds: 0, wide: 0, trust: 'all' };
+const ORACLE_BYPASS = { rounds: 0, wide: 0, trust: 'all', bracket: 0, chordGroups: false };
 function oracle(score, truth, production = false) {
   const heard = score.filter((n) => n.row >= 0).map((n) => ({ midi: truth[n.row].midi, start: truth[n.row].start, end: truth[n.row].end, cents: 0 }));
   heard.sort((a, b) => a.start - b.start || a.midi - b.midi);

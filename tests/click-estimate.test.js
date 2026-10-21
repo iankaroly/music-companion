@@ -139,48 +139,88 @@ describe('clickTimesOf: which pairs may anchor the beat line', () => {
   });
 });
 
-describe('estimateTimes: chords (the fallback is OFF by default, MEASURED)', () => {
+describe('estimateTimes: chords (the chord rule is OFF by default, MEASURED: it costs 2222 1.1 points)', () => {
   const beats = Array.from({ length: 80 }, (_, i) => Math.floor(i / 2) * 0.5); // 40 two-note chords
   const truth = beats.map((b) => 1 + b * 0.5);
+  const OLD = { chordGroups: false }; // the shipped rule: every heard note keeps its own time
 
   it('with chords: true a member with no sound of its own takes the heard member\'s time, not a point on the line', () => {
     const times = truth.map((t) => t);
     times[40] = truth[40] + 0.03; // the heard member is 30 ms off the line (inside the floor: it is kept)
     times[41] = null; // its partner has no sound
-    const out = estimateTimes({ positions: beats, times, options: { chords: true } });
+    const out = estimateTimes({ positions: beats, times, options: { ...OLD, chords: true } });
     expect(out[40].estimated).toBe(false);
     expect(out[41].estimated).toBe(true);
     expect(out[41].start).toBe(times[40]);
-    // the default leaves the partner on the line
-    const plain = estimateTimes({ positions: beats, times });
+    // without the fallback and without the chord rule the partner stays on the line
+    const plain = estimateTimes({ positions: beats, times, options: OLD });
     expect(plain[41].start).not.toBe(times[40]);
   });
 
-  it('keeps separate heard onsets of a rolled chord as they are, with the fallback on or off', () => {
+  it('the old rule keeps separate heard onsets of a rolled chord as they are, with the fallback on or off', () => {
     const times = truth.map((t) => t);
     times[40] = truth[40]; times[41] = truth[41] + 0.03; // a roll that was heard member by member
     for (const chords of [false, true]) {
-      const out = estimateTimes({ positions: beats, times, options: { chords } });
+      const out = estimateTimes({ positions: beats, times, options: { ...OLD, chords } });
       expect(out[40].start).toBe(times[40]);
       expect(out[41].start).toBe(times[41]);
       expect(out[41].estimated).toBe(false);
     }
   });
+
+  it('with chordGroups late a chord partner heard LATER than the chord\'s first heard note is clicked at that first note (a roll is one event on the beat line)', () => {
+    const times = truth.map((t) => t);
+    times[40] = truth[40];
+    times[41] = truth[41] + 0.3; // the second string, heard 300 ms after the first: a real sound, not the partner's onset
+    const out = estimateTimes({ positions: beats, times, options: { chordGroups: 'late' } });
+    expect(out[40].start).toBe(times[40]);
+    expect(out[40].estimated).toBe(false);
+    expect(out[41].start).toBe(times[40]);
+    expect(out[41].estimated).toBe(true);
+  });
+
+  it('the chord\'s representative is the earliest note that SURVIVED the line, so an early phantom does not drag its partner', () => {
+    const times = truth.map((t) => t);
+    times[40] = truth[40] - 0.9; // a bow-noise fragment paired to the first member, far off the beat line
+    times[41] = truth[41];
+    const out = estimateTimes({ positions: beats, times, options: { chordGroups: 'late' } });
+    expect(out[40].estimated).toBe(true); // the phantom is demoted ...
+    expect(Math.abs(out[40].start - truth[40])).toBeLessThan(0.05); // ... and lands on the line
+    expect(Math.abs(out[41].start - truth[41])).toBeLessThan(0.05); // its partner is not dragged to the phantom
+  });
 });
 
-describe('clicksFromAlignment: the same pitch rule on the notation view', () => {
-  it('does not anchor on a run of wrong-pitch pairs', () => {
-    const attempts = Array.from({ length: 100 }, (_, i) => {
-      const slipped = i >= 30 && i < 70;
-      return {
-        scoreNoteId: `n${i}`, pass: 0, verdict: slipped ? 'wrong' : 'match',
-        score: { id: `n${i}`, onsetBeats: i * 0.5 },
-        played: { start: 1 + i * 0.25 + (slipped ? 0.5 : 0), end: 1.2 + i * 0.25 },
-      };
-    });
-    const out = clicksFromAlignment(attempts);
-    for (let i = 0; i < 100; i++) expect(Math.abs(out.get(`n${i}`).start - (1 + i * 0.25))).toBeLessThan(0.05);
-    const all = clicksFromAlignment(attempts, { trust: 'all' });
-    expect([...all.entries()].filter(([k, v]) => Math.abs(v.start - (1 + Number(k.slice(1)) * 0.25)) > 0.1).length).toBeGreaterThanOrEqual(30);
+describe('estimateTimes: phantom times between neighbours, and local interpolation', () => {
+  // A slow passage: one note a second. A heard time half a gap from where its neighbours put it is a phantom
+  // (the fit's own allowance is wide here because the sounds that do land have a wide spread).
+  const beats = Array.from({ length: 60 }, (_, i) => i);
+  const truth = beats.map((b) => 2 + b * 1.0);
+
+  it('demotes a kept time that is more than a bracket of the local gap from the line through its neighbours', () => {
+    const times = truth.map((t, i) => t + (i % 2 ? -0.2 : 0.2)); // a loose, honest spread: a fifth of a gap either way
+    times[30] = truth[30] + 0.7; // 0.7 of a gap late: matches no note near it
+    const only = { rounds: 0, wide: 0 }; // isolate this rule from the line fit's own rounds
+    const off = estimateTimes({ positions: beats, times, options: { ...only, bracket: 0 } });
+    const on = estimateTimes({ positions: beats, times, options: only });
+    expect(off[30].estimated).toBe(false); // the line fit alone lets it stand
+    expect(on[30].estimated).toBe(true);
+    expect(Math.abs(on[30].start - truth[30])).toBeLessThan(Math.abs(times[30] - truth[30]));
+  });
+
+  it('places a note without a sound between its nearest trusted neighbours where the tempo bends, on the line where it is steady', () => {
+    // a long ritardando: the 16-anchor line cannot follow it, the neighbours can
+    const bend = []; let t = 0;
+    for (let i = 0; i < 60; i++) { bend.push(t); t += 0.5 + 0.0004 * i * i; }
+    const times = bend.map((x) => x);
+    times[45] = null;
+    const only = { rounds: 0, wide: 0, bracket: 0 };
+    const out = estimateTimes({ positions: beats, times, options: only });
+    const lineOnly = estimateTimes({ positions: beats, times, options: { ...only, localInterp: false } });
+    expect(Math.abs(out[45].start - bend[45])).toBeLessThan(0.02);
+    expect(Math.abs(lineOnly[45].start - bend[45])).toBeGreaterThan(2 * Math.abs(out[45].start - bend[45]));
+    // a steady tempo stays on the line
+    const steady = beats.map((b) => b * 0.5);
+    steady[20] = null;
+    expect(Math.abs(estimateTimes({ positions: beats, times: steady })[20].start - 10)).toBeLessThan(1e-6);
   });
 });

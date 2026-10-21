@@ -372,6 +372,12 @@ export const ESTIMATE_DEFAULTS = Object.freeze({
   wideReject: 3,
   wideFloor: 0.2, // seconds: the wide look only removes what is a fifth of a second off
   floor: 0.04,    // seconds: below the analysis window's own onset jitter nothing is an outlier
+  chordGroups: false, // 'late' (or true, which also takes the partners off the vote) - of the notes written at ONE beat only the earliest heard one anchors the line; the others are chord partners, clicked at that note's time (or on the line where it is itself demoted)
+  bracket: 0.5,   // fraction of the local gap a kept time may sit from the interpolation of its nearest kept neighbours (0 = off)
+  bracketRounds: 2,
+  bracketBend: 0.125, // the share of (slope change across the neighbours x their span) a bending tempo is allowed to add
+  localInterp: true, // true: a note without a time of its own is placed between its nearest trusted neighbours either side, not on the 16-anchor line
+  gapCap: 0,     // fraction of the local inter-onset gap (seconds, from the beat line) that caps how far a heard time may sit from the line before it is demoted (0 = off)
   chords: false,  // true: a note with no sound of its own, written at the same beat as a heard note, takes that note's time (MEASURED, off: it lowers the referee-scored chord class)
 });
 
@@ -383,6 +389,49 @@ export function estimateTimes({ positions, times, options = {} } = {}) {
   for (let i = 0; i < n; i++) if (Number.isFinite(times[i])) live.push(i);
   if (!live.length) return out;
   const dropped = new Set();
+
+  // CHORD PARTNERS DO NOT ANCHOR. Notes written at one beat are one event on the beat line; a monophonic
+  // reader hears the strings of a rolled chord one after another and the aligner pairs the later notes to the
+  // later sounds. Each such sound is a real time but not the time of the note it was paired to (labels, and
+  // the ear, put a chord on its first string). The earliest heard member of each beat group is the
+  // representative; the others are taken off the line and clicked at the representative's time.
+  const repOf = new Map();
+  const chordGroupsOf = () => {
+    const groups = new Map();
+    for (let i = 0; i < n; i++) {
+      const key = Math.round(positions[i] * 1e6);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(i);
+    }
+    return [...groups.values()].filter((g) => g.length >= 2);
+  };
+  // `eligible(i)` says which members may represent their chord.
+  const assignReps = (eligible) => {
+    for (const g of chordGroupsOf()) {
+      const heardIn = g.filter((i) => Number.isFinite(times[i]) && eligible(i));
+      if (!heardIn.length) continue;
+      const rep = heardIn.reduce((a, b) => (times[b] < times[a] ? b : a));
+      for (const i of g) if (i !== rep) repOf.set(i, rep);
+    }
+  };
+  if (o.chordGroups === true) {
+    assignReps(() => true);
+    for (let k = live.length - 1; k >= 0; k--) if (repOf.has(live[k])) live.splice(k, 1);
+  }
+
+  // The local inter-onset gap at note i in seconds: the beat distance to its nearest distinct neighbouring beat
+  // (either side) times the local seconds per beat of the line. Relative to the music, never a fixed time.
+  const distinct = [...new Set(positions.map((p) => Math.round(p * 1e6)))].sort((a, b) => a - b).map((v) => v / 1e6);
+  const gapSeconds = (i, slope) => {
+    const x = positions[i];
+    let lo = 0; let hi = distinct.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (distinct[m] <= x + 1e-9) lo = m; else hi = m - 1; }
+    const gaps = [];
+    if (lo > 0) gaps.push(x - distinct[lo - 1]);
+    if (lo + 1 < distinct.length) gaps.push(distinct[lo + 1] - x);
+    const beats = gaps.length ? Math.min(...gaps) : 1;
+    return Math.abs(slope) * beats;
+  };
 
   // The line through the `neighbours` live anchors nearest x, never counting `skip`.
   const fitAt = (x, skip, pool, K = o.neighbours) => {
@@ -438,7 +487,40 @@ export function estimateTimes({ positions, times, options = {} } = {}) {
       if (!f) continue;
       const predicted = f.line.icpt + f.line.slope * positions[i];
       const miss = Math.abs(times[i] - predicted);
-      if (miss > Math.max(o.floor, o.reject * f.scale) + f.bend) next.push(i);
+      let allow = o.reject * f.scale;
+      if (o.gapCap > 0) allow = Math.min(allow, o.gapCap * gapSeconds(i, f.line.slope));
+      if (miss > Math.max(o.floor, allow) + f.bend) next.push(i);
+    }
+    if (!next.length) break;
+    for (const i of next) dropped.add(i);
+  }
+
+  // PHANTOM TIMES, tested against the notes' own neighbours rather than a fitted line: a kept time must sit where
+  // the nearest kept anchors either side (at other beats) put it, within a fraction of the local gap between
+  // onsets. A sound that matches no note near it is a bow noise or a re-attack that the pairing took for a note.
+  for (let round = 0; o.bracket > 0 && round < o.bracketRounds; round++) {
+    const order = live.filter((i) => !dropped.has(i)).sort((a, b) => positions[a] - positions[b] || a - b);
+    const next = [];
+    for (let k = 0; k < order.length; k++) {
+      const i = order[k];
+      let L = null; let R = null;
+      for (let q = k - 1; q >= 0; q--) if (positions[order[q]] < positions[i] - 1e-9) { L = order[q]; break; }
+      for (let q = k + 1; q < order.length; q++) if (positions[order[q]] > positions[i] + 1e-9) { R = order[q]; break; }
+      if (L === null || R === null) continue;
+      const spb = (times[R] - times[L]) / (positions[R] - positions[L]);
+      const pred = times[L] + (positions[i] - positions[L]) * spb;
+      // A tempo that bends leaves an honest note off the straight line between its neighbours by about a sixteenth
+      // of the change of slope across them times their span (a parabola's midpoint): allowed, as `bend` does for the fit.
+      let LL = null; let RR = null;
+      for (let q = k - 1; q >= 0 && LL === null; q--) if (positions[order[q]] < positions[L] - 1e-9) LL = order[q];
+      for (let q = k + 1; q < order.length && RR === null; q++) if (positions[order[q]] > positions[R] + 1e-9) RR = order[q];
+      let curve = 0;
+      if (LL !== null && RR !== null) {
+        const sL = (times[L] - times[LL]) / (positions[L] - positions[LL]);
+        const sR = (times[RR] - times[R]) / (positions[RR] - positions[R]);
+        curve = o.bracketBend * Math.abs(sR - sL) * (positions[R] - positions[L]);
+      }
+      if (Math.abs(times[i] - pred) > Math.max(o.floor, o.bracket * gapSeconds(i, spb)) + curve) next.push(i);
     }
     if (!next.length) break;
     for (const i of next) dropped.add(i);
@@ -488,15 +570,58 @@ export function estimateTimes({ positions, times, options = {} } = {}) {
       keptAt.get(key).push(j);
     }
   }
+  const sortedPool = pool.slice().sort((x, y) => positions[x] - positions[y] || x - y);
+  // The nearest kept note strictly before (dir -1) or after (dir +1) a place on the beat axis: other notes written at
+  // the same beat say nothing about where between two beats a time falls.
+  const nearestKept = (x, dir) => {
+    let lo = 0; let hi = sortedPool.length - 1; let at = -1;
+    if (dir < 0) { while (lo <= hi) { const m = (lo + hi) >> 1; if (positions[sortedPool[m]] < x - 1e-9) { at = m; lo = m + 1; } else hi = m - 1; } }
+    else { while (lo <= hi) { const m = (lo + hi) >> 1; if (positions[sortedPool[m]] > x + 1e-9) { at = m; hi = m - 1; } else lo = m + 1; } }
+    return at < 0 ? -1 : sortedPool[at];
+  };
+  const bracketTime = (L, R, x) => times[L] + ((x - positions[L]) / (positions[R] - positions[L])) * (times[R] - times[L]);
+  // 'late': every member voted on the line above; the representative of a chord is the earliest note that SURVIVED it.
+  // OFF BY DEFAULT: MEASURED, it lifts the slow chord-heavy movements (2220 +3.5, 2296 +1.2 at @100) and costs 2222 1.1, because
+  // the earliest survivor is sometimes a note far off its own beat. Requiring the representative to sit within a quarter of
+  // the local gap of its neighbours' interpolation removed the 2220 gain entirely (35.3 -> 32.3), so the gain is not
+  // coming from well-placed representatives and the rule is not shipped.
+  if (o.chordGroups === 'late') assignReps((i) => kept.has(i));
   for (let i = 0; i < n; i++) {
-    if (kept.has(i)) { out[i] = { start: times[i], estimated: false, demoted: false }; continue; }
+    if (kept.has(i) && !(o.chordGroups === 'late' && repOf.has(i))) { out[i] = { start: times[i], estimated: false, demoted: false }; continue; }
     const f = fitAt(positions[i], i, pool);
     const mates = o.chords ? keptAt.get(Math.round(positions[i] * 1e6)) : null;
+    if (repOf.has(i) && kept.has(repOf.get(i))) {
+      out[i] = { start: times[repOf.get(i)], estimated: true, demoted: false };
+      continue;
+    }
     if (mates?.length) {
       // A chord member with no sound of its own, or one the line rejects: the chord's heard time (the earliest
       // heard member, the first string struck), not a point on a line the heard member is itself an anchor of.
       out[i] = { start: Math.min(...mates.map((j) => times[j])), estimated: true, demoted: dropped.has(i) };
       continue;
+    }
+    if (o.localInterp && f) {
+      const L = nearestKept(positions[i], -1);
+      const R = nearestKept(positions[i], 1);
+      if (L >= 0 && R >= 0) {
+        const tBr = bracketTime(L, R, positions[i]);
+        // WHICH ANSWER FOR THIS NOTE: the local pair, or the line? Whichever predicted the trusted notes around it
+        // better, each held out of its own prediction. A tempo that bends is followed by the pair; a steady one
+        // by the line, which does not inherit the jitter of two single onsets.
+        const around = [];
+        for (let q = 0, k = sortedPool.indexOf(L); q < 3 && k - q >= 0; q++) around.push(sortedPool[k - q]);
+        for (let q = 0, k = sortedPool.indexOf(R); q < 3 && k + q < sortedPool.length; q++) around.push(sortedPool[k + q]);
+        const lineErr = []; const brErr = [];
+        for (const j of around) {
+          lineErr.push(Math.abs(times[j] - (f.line.icpt + f.line.slope * positions[j])));
+          const lj = nearestKept(positions[j], -1); const rj = nearestKept(positions[j], 1);
+          if (lj >= 0 && rj >= 0) brErr.push(Math.abs(times[j] - bracketTime(lj, rj, positions[j])));
+        }
+        if (brErr.length >= 3 && median(brErr) < median(lineErr)) {
+          out[i] = { start: Math.max(0, tBr), estimated: true, demoted: dropped.has(i) };
+          continue;
+        }
+      }
     }
     out[i] = f
       ? { start: Math.max(0, f.line.icpt + f.line.slope * positions[i]), estimated: true, demoted: dropped.has(i) }
