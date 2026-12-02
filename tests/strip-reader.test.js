@@ -1,0 +1,307 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { decode, lengthOf, notesOf, carryLines, repaired, placeSteps } from '../src/analysis/strip-tokens.js';
+import { straighten, refine, traceStaves, resize, placeOf, staffPath, HEIGHT, WIDTH, PX, LONG, SIDE } from '../src/analysis/strip-image.js';
+import { pairAlong, mergeStrips, isMusic, openingsHold } from '../src/analysis/strip-merge.js';
+import { loadReader, saveReader } from '../src/analysis/reader-option.js';
+import { notesInOrder } from '../src/analysis/scan-read.js';
+import { headsOf } from '../src/ui/scan-view.js';
+
+const midi = (tokens, start) => notesOf(tokens, start).notes.map((n) => n.midi);
+const box = (map = {}) => ({ getItem: (k) => map[k] ?? null, setItem: (k, v) => { map[k] = v; } });
+
+describe('the option', () => {
+  it('is off unless it was chosen', () => {
+    expect(loadReader(box())).toBe('shapes');
+    expect(loadReader(box({ 'page-reader': 'nonsense' }))).toBe('shapes');
+    expect(loadReader({ getItem() { throw new Error('private'); } })).toBe('shapes');
+    const s = box(); saveReader('strips', s);
+    expect(loadReader(s)).toBe('strips');
+  });
+});
+
+describe('tokens', () => {
+  it('drops repeats and blanks, and keeps the step it was surest at', () => {
+    const steps = [[9, 0, 0], [0, 5, 0], [0, 9, 0], [9, 0, 0], [0, 9, 0], [0, 0, 9]];
+    const d = decode(Float32Array.from(steps.flat()), 6, 3);
+    expect(d.tokens).toEqual([1, 1, 2]);
+    expect(d.at).toEqual([2, 4, 5]);
+    expect(d.sure.every((s) => s > 0.9)).toBe(true);
+  });
+  it('reads lengths', () => {
+    expect(lengthOf('4')).toBe(1);
+    expect(lengthOf('8.')).toBe(0.75);
+    expect(lengthOf('4..')).toBe(1.75);
+    expect(lengthOf('8:3')).toBeCloseTo(1 / 3);
+    expect(lengthOf('16:6')).toBeCloseTo(1 / 6);
+    expect(lengthOf('8:2/3')).toBe(0.75);
+    expect(lengthOf('x')).toBe(null);
+  });
+  it('names places under each clef', () => {
+    expect(placeSteps('L1')).toBe(0); expect(placeSteps('S0')).toBe(-1); expect(placeSteps('L-1')).toBe(-4);
+    expect(midi(['note-L1_4'], { clef: 'clef-G2' })).toEqual([64]);
+    expect(midi(['note-L1_4'], { clef: 'clef-F4' })).toEqual([43]);
+    expect(midi(['note-L3_4'], { clef: 'clef-C3' })).toEqual([60]);
+    expect(midi(['note-L4_4'], { clef: 'clef-C4' })).toEqual([60]);
+    expect(midi(['note-L1_4'], { clef: 'clef-G2_8vb' })).toEqual([52]);
+  });
+  it('names nothing without a clef', () => {
+    expect(midi(['note-L1_4'], { clef: null, key: 'key-2#' })).toEqual([null]);
+  });
+  it('applies the key, the accidental for its bar only, and a tie over the barline', () => {
+    const start = { clef: 'clef-G2', key: 'key-1#' };
+    expect(midi(['note-S1_4', 'acc-n', 'note-S1_4', 'note-S1_4', 'barline', 'note-S1_4'], start)).toEqual([66, 65, 65, 66]);
+    expect(midi(['acc-b', 'note-L3_4', 'tie', 'barline', 'note-L3_4', 'note-L3_4'], start)).toEqual([70, 70, 70]);
+    expect(midi(['acc-#', 'note-L3_4', 'barline', 'note-L3_4'], start)).toEqual([72, 71]);
+    // an octave away is another note
+    expect(midi(['acc-b', 'note-S1_4', 'note-L5_4'], { clef: 'clef-G2' })).toEqual([64, 77]);
+  });
+  it('changes clef along the line, and lists a chord from the bottom', () => {
+    expect(midi(['note-L1_4', 'clef-F4', 'note-L1_4'], { clef: 'clef-G2' })).toEqual([64, 43]);
+    const { notes } = notesOf(['note-L5_4', 'chord', 'note-L3_4', 'chord', 'note-L1_4', 'note-L2_4'], { clef: 'clef-G2' });
+    expect(notes.map((n) => n.midi)).toEqual([64, 71, 77, 67]);
+    expect(notes.map((n) => n.chord)).toEqual([0, 0, 0, 1]);
+  });
+});
+
+describe('a line with no clef or key of its own', () => {
+  const line = (...opens) => [...opens, 'note-L1_4', 'barline'];
+  it('takes the clef the line before ended in', () => {
+    const got = carryLines([line('clef-F4', 'key-2b'), ['note-L2_4', 'clef-C4', 'note-L2_4'], line()]);
+    expect(got[1]).toMatchObject({ clef: 'clef-F4', key: 'key-2b', from: ['clef', 'key'] });
+    expect(got[2].clef).toBe('clef-C4');
+  });
+  it('on the first line takes the next one’s', () => {
+    expect(carryLines([line(), line('clef-C3', 'key-1#')])[0]).toMatchObject({ clef: 'clef-C3', key: 'key-1#' });
+  });
+  it('takes a key only where both neighbours print it: a change to C major is not a missed signature', () => {
+    expect(carryLines([line('clef-G2', 'key-3b'), line('clef-G2'), line('clef-G2', 'key-3b')])[1].key).toBe('key-3b');
+    expect(carryLines([line('clef-G2', 'key-3b'), line('clef-G2'), line('clef-G2')])[1].key).toBe('key-0');
+  });
+  it('names nothing on a page where no line has a clef', () => {
+    expect(carryLines([line(), line()])[0].clef).toBe(null);
+  });
+});
+
+describe('the measure check', () => {
+  it('makes a triplet of three plain eighths where the measure is too long by exactly that', () => {
+    const tokens = ['clef-G2', 'time-2/4', 'note-L1_8', 'note-L1_8', 'note-L1_8', 'note-L1_4', 'barline'];
+    const sure = tokens.map(() => 0.9);
+    expect(repaired([{ tokens, sure }])[0].slice(2, 5)).toEqual(['note-L1_8:3', 'note-L1_8:3', 'note-L1_8:3']);
+  });
+  it('leaves a measure alone when two repairs cost the same', () => {
+    const tokens = ['time-2/4', 'note-L1_8', 'note-L1_8', 'note-L1_8', 'note-L1_8', 'note-L1_8', 'barline'];
+    expect(repaired([{ tokens, sure: tokens.map(() => 0.9) }])[0]).toEqual(tokens);
+  });
+});
+
+// a grey page with one staff on it, `tilt` px down per px across
+function drawn({ w = 900, h = 300, y0 = 120, space = 12, tilt = 0.02, x0 = 60, x1 = 840 } = {}) {
+  const data = new Uint8Array(w * h).fill(230);
+  for (let x = x0; x < x1; x++) for (let k = 0; k < 5; k++) for (let t = -1; t <= 0; t++) {
+    const y = Math.round(y0 + k * space + tilt * x) + t;
+    data[y * w + x] = 40;
+  }
+  const lines = [0, 1, 2, 3, 4].map((k) => Array.from({ length: 17 }, (_, i) => { const x = x0 + ((x1 - x0) * i) / 16; return [x, y0 - 0.5 + k * space + tilt * x]; }));
+  return { photo: { data, w, h }, lines };
+}
+// the five darkest rows of a line picture, averaged over the middle of it
+const rows = ({ data, columns }) => {
+  const ink = Array.from({ length: HEIGHT }, (_, r) => { let s = 0; for (let x = 60; x < columns - 60; x++) s += 255 - data[r * WIDTH + x]; return s; });
+  return [-2, -1, 0, 1, 2].map((k) => { const c = Math.round(HEIGHT / 2 - 0.5 + k * PX); let best = c; for (let r = c - 4; r <= c + 4; r++) if (ink[r] > ink[best]) best = r; return best - (HEIGHT / 2 - 0.5 + k * PX); });
+};
+
+describe('the line picture', () => {
+  it('lays a tilted staff level, in the middle, at 160/14 px to a space', () => {
+    const { photo, lines } = drawn();
+    const pic = straighten(photo, lines);
+    for (const off of rows(pic)) expect(Math.abs(off)).toBeLessThan(1.2);
+    expect(Math.abs(pic.columns - Math.round((staffPath(lines).along[16] + 4) * PX))).toBe(0);
+  });
+  it('is moved to where the staff really is', () => {
+    const { photo, lines } = drawn();
+    const wrong = lines.map((l) => l.map(([x, y]) => [x, y + 5])); // 0.4 of a space out
+    const back = refine(photo, wrong);
+    const off = back[2].map((p, i) => Math.abs(p[1] - lines[2][i][1]));
+    expect(Math.max(...off)).toBeLessThan(1.2);
+  });
+  it('squeezes a line too long for it, and still knows where each step is', () => {
+    const lines = [0, 1, 2, 3, 4].map((k) => [[0, 100 + k * 5], [1000, 100 + k * 5]]); // 200 spaces long
+    const p = placeOf(lines, 100, 4);
+    expect(p.y).toBeCloseTo(110);
+    expect(p.x).toBeGreaterThan(480); expect(p.x).toBeLessThan(520);
+  });
+  it('shrinks by area', () => {
+    expect([...resize({ data: Uint8Array.from([0, 100, 200, 100]), w: 4, h: 1 }, 2, 1).data]).toEqual([50, 150]);
+  });
+  it('traces the staves the finder marks, and drops a short scrap', () => {
+    const out = new Float32Array(3 * LONG * SIDE).fill(-9);
+    const size = LONG * SIDE;
+    const put = (y, x0, x1) => {
+      for (let x = x0; x < x1; x++) for (let d = -12; d <= 12; d++) {
+        const i = (y + d) * SIDE + x;
+        out[i] = 5; out[size + i] = 4 - d * d; out[2 * size + i] = Math.log(6);
+      }
+    };
+    put(200, 60, 700); put(500, 60, 100);
+    const staves = traceStaves(out, 0.5);
+    expect(staves).toHaveLength(1);
+    expect(staves[0][2][8][1]).toBeCloseTo(400, 0);
+    expect(staves[0][4][8][1] - staves[0][0][8][1]).toBeCloseTo(48, 0);
+  });
+});
+
+describe('names onto heads', () => {
+  const note = (x, y, chord) => ({ x, y, chord });
+  it('leaves a head nobody names alone and does not slide over a head that was missed', () => {
+    const notes = [note(100, 50, 0), note(140, 55, 1), note(180, 60, 2), note(220, 50, 3)];
+    const heads = [{ x: 104, y: 50 }, { x: 120, y: 80 }, { x: 184, y: 60 }, { x: 224, y: 50 }]; // the 2nd note missed, one extra
+    expect(pairAlong(notes, heads, 10).head).toEqual([0, -1, 2, 3]);
+  });
+  it('pairs a chord from the bottom though its notes are written one after another', () => {
+    const notes = [note(100, 70, 0), note(108, 60, 0), note(116, 50, 0), note(150, 60, 1)];
+    const heads = [{ x: 103, y: 50 }, { x: 105, y: 60 }, { x: 104, y: 70 }, { x: 154, y: 60 }];
+    expect(pairAlong(notes, heads, 10).head).toEqual([2, 1, 0, 3]);
+  });
+
+  it('pairs a wide chord, whose marks are written out around its heads', () => {
+    const notes = [note(78, 70, 0), note(100, 60, 0), note(122, 50, 0), note(200, 60, 1)];
+    const heads = [{ x: 101, y: 50 }, { x: 100, y: 60 }, { x: 102, y: 70 }, { x: 204, y: 60 }];
+    expect(pairAlong(notes, heads, 10).head).toEqual([2, 1, 0, 3]);
+  });
+  it('takes the head a note stands on where the order of the heads is not the order of the notes', () => {
+    // two voices in one column: the upper head stands a little to the left, so the pairing in order can keep only one
+    const notes = [note(100, 70, 0), note(100, 50, 0), note(150, 60, 1)];
+    const heads = [{ x: 98, y: 50 }, { x: 106, y: 70 }, { x: 154, y: 60 }];
+    expect(pairAlong(notes, heads, 10).head).toEqual([1, 0, 2]);
+    // but a head further off than that (an accidental's circle) is not taken
+    expect(pairAlong([note(100, 50, 0), note(150, 60, 1)], [{ x: 81, y: 50 }, { x: 154, y: 60 }], 10).head).toEqual([-1, 1]);
+  });
+
+  // one staff of the app's, 1000 x 400 px, its heads put where the reader will say they are
+  const lines = [0, 1, 2, 3, 4].map((k) => Array.from({ length: 17 }, (_, i) => [50 + (900 * i) / 16, 150 + k * 10]));
+  const staff = (heads) => ({ lines: [0, 1, 2, 3, 4].map((k) => new Array(40).fill((150 + k * 10) / 400)), space: 10 / 400, top: 0, bottom: 1, bars: [], clef: 'treble', clefConfidence: 1, heads });
+  const tokens = ['clef-F4', 'key-1#', 'note-L4_4', 'note-S1_8', 'note-L3_2'];
+  const at = [2, 5, 20, 40, 60];
+  const read = { lines, tokens, at, sure: [1, 1, 1, 1, 1], source: 'finder' };
+  const where = (i, place) => { const p = placeOf(lines, at[i], place); return { x: (p.x + 4) / 1000, y: p.y / 400 }; };
+  const page = () => ({ staves: [staff([{ ...where(2, 6), step: 6, beats: 1 }, { x: 0.45, y: 0.5, step: 2, beats: 1 }, { ...where(4, 4), step: 4, beats: 1 }])], strips: 40, space: 10 / 400, key: null });
+
+  it('puts the reader’s pitch and length on the app’s head, adds the note it missed, and leaves the stranger unnamed', () => {
+    const before = page();
+    const merged = mergeStrips(before, [read], 1000, 400);
+    const notes = notesInOrder(merged);
+    // F sharp 3 (the key’s), A2 (added where the reader saw it), nothing, D3
+    expect(notes.map((n) => n.midi)).toEqual([54, 45, null, 50]);
+    expect(notes.map((n) => n.beats)).toEqual([1, 0.5, 1, 2]);
+    expect(notes.map((n) => n.via)).toEqual(['shape', 'strip', 'shape', 'shape']);
+    // the app’s place is kept to the pixel
+    expect(notes[0].x).toBe(before.staves[0].heads[0].x);
+    expect(merged.names).toMatchObject({ notes: 3, paired: 2, added: 1, unnamed: 1 });
+    // an unnamed head is not given a clef-only pitch to match on either
+    const heads = headsOf([merged]);
+    expect(heads.map((h) => h.matchMidi)).toEqual([54, 45, null, 50]);
+    // and the reading handed in was not written on
+    expect(before.staves[0].named).toBe(undefined);
+    expect(before.staves[0].heads[0].midi).toBe(undefined);
+  });
+  it('makes a staff where the app lost one, and the whole page where it found none', () => {
+    const merged = mergeStrips(null, [read], 1000, 400);
+    expect(merged.staves).toHaveLength(1);
+    expect(notesInOrder(merged).map((n) => n.midi)).toEqual([54, 45, 50]);
+    expect(merged.staves[0].lines[4][20]).toBeCloseTo(190 / 400);
+    expect(merged.staves[0].space).toBeCloseTo(10 / 400);
+  });
+  it('gives the page back untouched where nothing on it reads as music', () => {
+    const p = page();
+    const junk = { ...read, sure: [0.5, 0.6, 0.4, 0.7, 0.3] };
+    expect(isMusic(junk)).toBe(false);
+    expect(mergeStrips(p, [junk], 1000, 400)).toBe(p);
+  });
+  it('takes the names off a staff it could make nothing of, on a page where it read another', () => {
+    const p = page();
+    p.staves.push({ ...staff([{ x: 0.3, y: 0.9, step: 1, beats: 1 }]), lines: [0, 1, 2, 3, 4].map((k) => new Array(40).fill((330 + k * 10) / 400)) });
+    expect(notesInOrder(mergeStrips(p, [read], 1000, 400)).filter((n) => n.staff === 1).map((n) => n.midi)).toEqual([null]);
+  });
+  it('does not believe the clef of a line that starts at the edge of the page', () => {
+    const cut = lines.map((l) => l.map(([x, y]) => [x - 47, y]));
+    const below = { ...read, lines: cut.map((l) => l.map(([x, y]) => [x, y + 150])), tokens: ['clef-C3', 'key-3b', ...tokens.slice(2)] };
+    const notes = notesInOrder(mergeStrips(null, [read, below], 1000, 400));
+    expect(notes.map((n) => n.midi)).toEqual([54, 45, 50, 54, 45, 50]);
+    // and where nothing else on the page says, it is not named at all
+    expect(notesInOrder(mergeStrips(null, [below], 1000, 400)).map((n) => n.midi)).toEqual([null, null, null]);
+    // which takes nothing away from a page the app read
+    const p = page();
+    expect(mergeStrips(p, [below], 1000, 400)).toBe(p);
+  });
+
+  // three systems of a page cropped tight on the left
+  const tight = (opens, { sure, end = [] } = {}) => [0, 120, 240].map((down, i) => {
+    const tail = end[i] ?? [];
+    return {
+      lines: lines.map((l) => l.map(([x, y]) => [x - 47, y + down])), source: 'finder',
+      tokens: [...opens[i], 'note-L3_4', 'note-S3_4', ...tail], at: [...opens[i].map((_, k) => 2 + k), 13, 23, ...tail.map(() => 60)], sure: [...opens[i].map(() => sure?.[i] ?? 1), 1, 1, ...tail.map(() => 1)],
+    };
+  });
+  const bass = ['clef-F4', 'key-1#'];
+  const all = (read) => openingsHold(read, read.map(() => true));
+  const names = (read) => notesInOrder(mergeStrips(null, read, 1000, 600)).map((n) => n.midi);
+  it('believes the clefs of a page cropped tight, where every line has one and the lines bear each other out', () => {
+    expect(all(tight([bass, bass, bass]))).toBe(true);
+    expect(names(tight([bass, bass, bass]))).toEqual([50, 52, 50, 52, 50, 52]);
+    // nor is a change of clef or key a disagreement where the line before ends in it
+    expect(names(tight([bass, bass, ['clef-C4', 'key-1#']], { end: [[], ['clef-C4']] }))).toEqual([50, 52, 50, 52, 57, 59]);
+    expect(names(tight([bass, bass, ['clef-F4', 'key-3b']], { end: [[], ['key-3b']] }))).toEqual([50, 52, 50, 52, 50, 51]);
+    // a part in C has no key on any line
+    expect(all(tight([['clef-C3'], ['clef-C3'], ['clef-C3']]))).toBe(true);
+    // and a piece of a line, traced from its middle, is no witness against it
+    const piece = tight([bass, [], bass]);
+    piece[1].lines = piece[1].lines.map((l) => l.map(([x, y]) => [x + 400, y]));
+    expect(openingsHold(piece, [true, false, true])).toBe(true);
+  });
+  it('and not where a line has none, is in doubt, or opens in a clef or key nothing above it says', () => {
+    const same = [bass, bass, bass];
+    for (const read of [tight([bass, [], bass]), tight(same, { sure: [1, 0.7, 1] }), tight([bass, ['clef-F4', 'key-3b'], bass]), tight([bass, ['clef-C3', 'key-1#'], bass]), tight(same).slice(0, 1)]) {
+      expect(all(read)).toBe(false);
+      expect(names(read).every((m) => m === null)).toBe(true);
+    }
+    // a whole line further in says the clef the cut ones were misread against: they take its, not their own
+    const whole = tight([['clef-C3', 'key-1#'], bass, bass]);
+    whole[0].lines = whole[0].lines.map((l) => l.map(([x, y]) => [x + 60, y]));
+    expect(openingsHold(whole, [false, true, true])).toBe(false);
+    expect(names(whole)).toEqual([60, 62, 60, 62, 60, 62]);
+  });
+  it('takes a head the app gave to the staff above', () => {
+    const p = page();
+    const far = where(3, 1);
+    p.staves.unshift({ ...staff([{ x: far.x, y: far.y, step: -9, beats: 1 }]), lines: [0, 1, 2, 3, 4].map((k) => new Array(40).fill((60 + k * 10) / 400)) });
+    const merged = mergeStrips(p, [read], 1000, 400);
+    expect(merged.names).toMatchObject({ paired: 3, added: 0, moved: 1 });
+    expect(merged.staves[0].heads).toHaveLength(0);
+  });
+});
+
+describe('the worker’s handle', () => {
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules(); });
+  const sheet = { width: 2, height: 2, getContext: () => ({ getImageData: () => ({ data: new Uint8Array(16) }) }) };
+  it('gives the app’s page back when the worker goes quiet, and waits while it speaks', async () => {
+    vi.useFakeTimers();
+    const made = [];
+    vi.stubGlobal('location', { href: 'http://localhost/' });
+    vi.stubGlobal('Worker', class { constructor() { made.push(this); } postMessage(m) { this.job = m; } terminate() { this.dead = true; } });
+    const { nameStrips, stripsWanted } = await import('../src/ui/strip-reader.js');
+    vi.stubGlobal('localStorage', box({ 'page-reader': 'strips' }));
+    expect(stripsWanted()).not.toBe(null);
+    const page = { staves: [] };
+    let got = 'waiting';
+    nameStrips(page, sheet, { staves: 'both' }).then((p) => { got = p; });
+    await vi.advanceTimersByTimeAsync(100000);
+    made[0].onmessage({ data: { id: made[0].job.id, busy: true } });
+    await vi.advanceTimersByTimeAsync(100000);
+    expect(got).toBe('waiting');
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(got).toBe(page);
+    expect(made[0].dead).toBe(true);
+    // and it is not asked again this session
+    expect(stripsWanted()).toBe(null);
+  });
+});

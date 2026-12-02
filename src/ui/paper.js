@@ -17,6 +17,7 @@
 import { readableImage, readableImageSmall, sizeOfImage } from './straighten.js';
 import { why } from './why.js';
 import { unshadow } from '../analysis/unshadow.js';
+import { loadReader } from '../analysis/reader-option.js';
 
 // THE PAGE, BRIGHTENED FOR LOOKING AT — and only for looking at.
 //
@@ -1352,6 +1353,8 @@ export async function readPages(
 ) {
   const pages = await openPaper(payload);
   const { readPageGently } = await import('../analysis/scan-read.js');
+  const strips = loadReader() === 'shapes' ? null : await import('./strip-reader.js').catch(() => null);
+  const stripsFrom = strips?.stripsWanted() ?? null;
   const layout = [];
   // Measured here because this is the one pass that already looks at every
   // page. Doing it here means the reader never has to, and opening a long part
@@ -1446,6 +1449,14 @@ export async function readPages(
         const heads = (read) => (read?.staves ?? [])
           .reduce((n, st) => n + (st.heads?.length ?? 0), 0);
         if (closer && heads(closer) >= heads(found)) found = closer;
+      }
+      // THE STRIP READER, only where it has been asked for (analysis/reader-option.js; default off, and then nothing
+      // below is even downloaded). It names the heads just found, and adds staves this reader lost. See
+      // docs/strip-reader.md.
+      if (stripsFrom) {
+        if (standAside) await standAside();
+        await pages.draw(i, sheet, strips.STRIP_WIDE / dpr, 9000 / dpr, null, { plain: true });
+        found = await strips.nameStrips(found, sheet, stripsFrom);
       }
     } catch {
       found = null;   // an unreadable page is not a reason to lose the score

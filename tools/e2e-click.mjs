@@ -9,6 +9,7 @@
 //                                              said (tools/e2e-press.mjs); --cond vector,photo  --shots <dir>  --port 5201
 //                                              --events <n>: how many notes the take plays (150)
 //   npm run sync:e2e -- --reread / --rehear    throw away the cached page readings / heard notes
+//   npm run sync:e2e -- --reader strips     pages read with the strip reader on (docs/strip-reader.md); --reads <dir> keeps its readings apart
 //   npm run sync:e2e -- --no-worth             skip the repairs, which are most of the running time
 //   npm run sync:e2e -- --pairing path          the pairing of src/analysis/scan-match.js (default old); --no-repeats: the same without
 //                                              its jumps. Routes *-off are the old pairing with its refusals removed.
@@ -67,6 +68,9 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SHEETS = flag('sheets', join(homedir(), 'data/sheets'));
 const AUDIO = join(homedir(), 'data/musicnet-cello/musicnet');
 const CACHE = join(SHEETS, 'cache');
+const READER = flag('reader', 'shapes');
+const READS = flag('reads', CACHE); // page readings; the heard notes stay in CACHE
+if (READER !== 'shapes' && READS === CACHE) throw new Error('--reader needs --reads <dir>: its readings must not land in the shared cache');
 const SHELL = process.env.CHROME_SHELL
   ?? `${homedir()}/.cache/puppeteer/chrome-headless-shell/mac_arm-150.0.7871.115/chrome-headless-shell-mac-arm64/chrome-headless-shell`;
 const PAIRING = { match: flag('pairing', 'old'), ...(has('no-repeats') ? { repeats: false } : {}) };
@@ -166,7 +170,8 @@ async function openApp() {
 // Reads one PDF the way the app does. heads: truth heads [{i, p (page within the part), x, y, dx}] as fractions of the
 // printed page. Returns the layout, and where each truth head falls in the layout's own coordinates.
 async function readIn(page, { b64, kind, heads, look }) {
-  return page.evaluate(async ({ b64, kind, heads, look }) => {
+  return page.evaluate(async ({ b64, kind, heads, look, reader }) => {
+    (await import('/src/analysis/reader-option.js')).saveReader(reader);
     const { readPages } = await import('/src/ui/paper.js');
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
     let payload = { source: 'pdf', data: bytes.buffer };
@@ -275,7 +280,7 @@ async function readIn(page, { b64, kind, heads, look }) {
       }
     }
     return { layout, crops, placed, ms, notes, pngs };
-  }, { b64, kind, heads, look });
+  }, { b64, kind, heads, look, reader: READER });
 }
 
 // The real bar layer, with every box pressed once. Returns [{page,left,right,top,bottom,at,to,index,time}].
@@ -478,6 +483,7 @@ const truth = JSON.parse(readFileSync(join(SHEETS, 'truth.json'), 'utf8'));
 const set = flag('set', 'all');
 const recs = Object.keys(truth.recs).filter((r) => (has('only') ? flag('only').split(',').includes(r) : set === 'all' || truth.recs[r].split === set));
 mkdirSync(CACHE, { recursive: true });
+mkdirSync(READS, { recursive: true });
 let results = [];
 if (has('from')) { results = flag('from').split(',').flatMap((x) => JSON.parse(readFileSync(x, 'utf8'))); recs.length = 0; }
 else { log(`hearing the takes (${recs.length})…`); await hearAll(recs); }
@@ -512,7 +518,7 @@ try {
     for (const cond of CONDS) {
       const pages = cond === 'suite' ? Array.from({ length: S.pages }, (_, i) => i) : R.pages;
       const truthHeads = S.heads.filter((h) => pages.includes(h.page)).map((h) => ({ ...h, p: pages.indexOf(h.page), mine: mine.has(h.mv) }));
-      const file = join(CACHE, cond === 'suite' ? `read-${R.suite}-suite.json` : `read-${rec}-${cond}.json`);
+      const file = join(READS, cond === 'suite' ? `read-${R.suite}-suite.json` : `read-${rec}-${cond}.json`);
       let read;
       if (existsSync(file) && !has('reread') && !has('look')) read = JSON.parse(readFileSync(file, 'utf8'));
       else {
