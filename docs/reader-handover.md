@@ -6767,3 +6767,34 @@ labels at the median, like the stamps (+50): not tuned away here, it is the labe
 a usable uncertainty flag and is not wired to the UI. Known weakness: a note repeating the pitch of the anchor
 before it (tests/gap-path.test.js). On hard accompanied material the gate keeps 7% of events as anchors, so there it
 is mostly a frame-level path, not a hybrid.
+
+## SCANNED PAGES ARE REFUSED (src/analysis/scan-match.js) — one path through the page, in bits, against takes that are not this music
+
+Behind an option (`pairing` in localStorage = `path`; `pairNotes(heads, played, { match: 'path' })`). The default is the
+old route and reproduces every route of the design run. `npm run sync:e2e -- --set design --pairing path --no-worth`
+and `node tools/scan-match-check.mjs --cond vector --foreign DIR --out F`. Cuts chosen on design (Suite 3) only.
+
+WHY. The old refusal (exact agreement under 0.70) overlaps for right and wrong music, so every design pairing was refused.
+The path's bits are compared with the same path's bits for the take backwards, scrambled in 2, 4, 8 and 16 notes and moved
+by 2, 3 and 5 semitones; a take that needs another clef for most of its sounds is refused too (the same music a fifth up).
+
+Design, accepted old -> path: right takes 0 -> 29 of 30; wrong pairings (other movements, suite without its own pages,
+transposed, scrambled up to 16 notes, page scrambled, 78 foreign takes, and stretches of 20 to 200 notes) 153 -> 0 of 3938.
+Nearest wrong one 0.95 of the margin (2220 down 4 semitones on its own page), 0.66 on the clef rule (cut 0.50, right ones
+reach 0.44). NOT counted as wrong, and accepted: the take in scrambled blocks of 32 notes (13 of 30; 63-80% of the sounds
+land on the head they belong to) and movements printed partly on the same pages.
+Right note, hybrid, as shipped -> path: vector 0 -> 85.1, raster 0 -> 83.7, photo 0 -> 82.3, soft photo 0 -> 38.3,
+suite 0 -> 85.1. Old aligner 73.9 / 70.8 / 71.5 / 36.5 / 73.9.
+REPEATS are followed by a jump in the path (about 25 bits). Of all the sounds a head has, vector hybrid 47.9 without
+jumps -> 84.2 with; right at EITHER time only 82.8 -> 85.1, because the old figure already takes one time. The jumps lose
+points on the right-at-either-time figure in 2222 (83.2 -> 74.0 vector), 2220 photo (63.0 -> 53.6) and 2218 raster
+(77.8 -> 74.8): not explained.
+
+HELD-OUT (Suite 4), once, code f02c838: right takes 1 -> 24 of 30; wrong pairings 118 -> 8 of 4042, all 8 the take in another
+key on its own pages (8 of 480). So the zero found on design does not hold there. Vector hybrid 0 -> 82.3, photo 0 -> 79.4,
+soft photo 4.8 -> 29.6 (3 of 6 takes placed).
+
+LIMITS. A stretch of 20 to 40 notes is hardly ever believed (right 20 notes: 36 of 72 old, 1 of 72 path; 40: 29, 8); the old
+route believes wrong ones of that length too (64 and 46 of 312). "Pitch right" in the bench counts the clef-only fallback
+name; strictly named pitches are 7% on design pages. 2.5 s for one take against a 3505-head suite, 0.2 to 0.9 s for a
+movement on an M5 Pro, on the main thread; not measured on a phone. Nothing in the app takes a press yet.

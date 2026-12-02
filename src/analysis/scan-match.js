@@ -1,0 +1,241 @@
+// Is this take this music, and which printed note is each sound — asked of a whole page at once, in bits.
+//
+// WHY. `pairNotes` refuses on the share of its marks whose pitch agreed exactly. On real pages with real takes that
+// number overlaps: right music 0.48 to 0.73, other movements of the same suite 0.28 to 0.65 (~/data/sheets/
+// E2E-REPORT.md), so no floor on it both admits a real take and refuses a wrong one. It also cannot go back for a repeat.
+//
+// WHAT. One path through the page (a hidden Markov model, best path), scored against "these notes have nothing to do
+// with this page": log2 of how likely the played pitch is under the printed one over how often the take plays that
+// pitch anyway. So a rare pitch that agrees is worth more than a common one, and a run of agreement adds up, which
+// is what wrong music in the same key does not have. The path may:
+//   - skip a printed head, or play a note that is not printed (a price each; a second sound of the same pitch is cheap)
+//   - lose the thread and pick it up further on (`gapOpen`: a system the reader lost, a misread key)
+//   - read a head in another clef than the page did (`clefIn` / `clefNew`: the reader mistakes bass for treble in part
+//     of a system; the sound knows), one printed stave at a time
+//   - jump to any other head (`jump` + log2 of how many heads there are): a repeat, a restart, a da capo, a skip.
+//     It costs about 25 bits, so a jump is taken only where a good dozen of notes say so. Nothing on the page marks it.
+// The take may begin and end anywhere on the page for nothing.
+//
+// THE REFUSAL is not a floor on the bits, because a long page in the same key collects some by chance. The same path
+// is solved again for takes that are NOT this music but are made of it: the take backwards, its notes shuffled in
+// twos, fours and (where there are enough of them) eights and sixteens, and the take transposed by 2, 3 and 5
+// semitones. The take is believed when it beats the best of them by MARGIN * sqrt(notes) bits (and by FLOOR). Deterministic: no clock, no random state.
+//
+// MEASURED (tools/scan-match-check.mjs, design pages and takes only): see the handover entry "SCANNED PAGES ARE REFUSED".
+import { pitchOf } from './scan-notes.js';
+import { NO_KEY } from './scan-key.js';
+
+export const MATCH = Object.freeze({
+  exact: 0.55, near: 0.12, octave: 0.015, other: 0.2, // how likely a played pitch is, given the printed one
+  insert: 2.5, again: 0.6, skip: 2.2,                 // bits: a note not printed, the same pitch sounded again, a head not played
+  gapOpen: 7, gapNote: 0.2, gapHead: 0.3,             // bits: losing the thread, then per note and per head until it is found
+  clefIn: 7, clefNew: 3,                              // bits: another clef inside a system / from the start of one
+  jump: 15,                                           // bits on top of log2(heads), when the sounds are placed
+  proofJump: 40,                                      // the same when the take is judged: dearer, so that scraps of the music out of order are not proof
+  otherClef: 0.5,                                     // the share of sounds that may rest on a clef the page did not read there
+  blind: -1,                                          // bits for sitting on a head nobody could price
+  margin: 3, floor: 12,                               // the refusal
+  whole: 0.6,                                         // the share of the most any page could say, that is believed as it stands
+  maxCells: 80e6,                                    // above this the path is not traced: the caller keeps its old answer
+  clefs: Object.freeze(['bass', 'treble', 'tenor', 'alto']),
+});
+
+const NONE = -999;
+const LOW = -1e9;
+
+// What each head could be: as the page read it, then in each clef.
+function readings(heads, clefs) {
+  const size = heads.length;
+  const alts = [Int16Array.from(heads, (h) => h.midi ?? h.matchMidi ?? NONE)];
+  for (const clef of clefs) {
+    alts.push(Int16Array.from(heads, (h) => (h.clef === clef ? NONE : pitchOf(h.step, clef, h.key ?? NO_KEY)?.midi ?? NONE)));
+  }
+  const fresh = Uint8Array.from(heads, (h, i) => (i === 0 || h.staff !== heads[i - 1].staff || h.page !== heads[i - 1].page ? 1 : 0));
+  return { size, alts, fresh };
+}
+
+// traceback codes
+const STEP = 1; const SWITCH = 2; const INSERT = 3; const SKIP = 4; const JUMP = 5; const BEGIN = 6; const FOUND = 7;
+
+// The best path of pitches `P` through `page` (from `readings`). Returns { bits } or, traced, { bits, segs }: the
+// stretches between jumps in the order played, each a list of { j: played, i: head, c: clef state, d: semitones off }.
+function bestPath({ size: S, alts, fresh }, P, o, trace = false) {
+  const C = alts.length; const n = P.length; const wide = S * (C + 1);
+  const count = new Float64Array(256);
+  for (const p of P) count[p] += 1;
+  const often = (p) => (count[p] + 0.5) / (n + 20);
+  const jump = Math.log2(S) + o.jump; const other = Math.log2(o.other);
+  const lanes = () => Array.from({ length: C }, () => new Float64Array(S + 1).fill(LOW));
+  let was = lanes(); let now = lanes();
+  let top = new Float64Array(S + 1).fill(LOW); let topNow = new Float64Array(S + 1); // the best lane at each head
+  let topLane = new Uint8Array(S + 1); let topLaneNow = new Uint8Array(S + 1);
+  let gap = new Float64Array(S + 1).fill(LOW); let gapNow = new Float64Array(S + 1).fill(LOW);
+  let away = 0; // the best that can be had by this note with no head held
+  const codes = trace ? new Uint8Array(n * wide) : null; // code | lane << 3
+  const left = trace ? new Int32Array(n + 1).fill(-1) : null; // where `away` was last improved
+  for (let j = 0; j < n; j++) {
+    const p = P[j]; const f = often(p);
+    const exact = Math.log2(o.exact / f); const near = Math.max(other, Math.log2(o.near / f)); const octave = Math.max(other, Math.log2(o.octave / f));
+    const enter = Math.max(away - jump, 0); const enterCode = away - jump >= 0 ? JUMP : BEGIN;
+    let best = LOW; let bestAt = -1;
+    topNow.fill(LOW);
+    for (let c = 0; c < C; c++) {
+      const want = alts[c]; const a = was[c]; const b = now[c]; b[0] = LOW;
+      const clef = c ? o.clefNew : 0;
+      for (let i = 1; i <= S; i++) {
+        const h = want[i - 1];
+        if (h === NONE && c !== 0) { b[i] = LOW; continue; }
+        const d = p - h;
+        const s = h === NONE ? o.blind : d === 0 ? exact : d === 1 || d === -1 ? near : d === 12 || d === -12 ? octave : other;
+        let v = a[i - 1] + s; let code = STEP; let lane = c;
+        const turned = top[i - 1] - (fresh[i - 1] ? o.clefNew : o.clefIn) + s;
+        if (turned > v) { v = turned; code = SWITCH; lane = topLane[i - 1]; }
+        if (h !== NONE && enter + s - clef > v) { v = enter + s - clef; code = enterCode; lane = c; }
+        const found = gap[i - 1] + s - clef; if (found > v) { v = found; code = FOUND; lane = c; }
+        const extra = a[i] - (d === 0 ? o.again : o.insert); if (extra > v) { v = extra; code = INSERT; lane = c; }
+        const over = b[i - 1] - o.skip; if (over > v) { v = over; code = SKIP; lane = c; }
+        b[i] = v;
+        if (v > topNow[i]) { topNow[i] = v; topLaneNow[i] = c; }
+        if (v > best) { best = v; bestAt = (i - 1) * (C + 1) + c; }
+        if (codes) codes[j * wide + (i - 1) * (C + 1) + c] = code | (lane << 3);
+      }
+    }
+    gapNow[0] = LOW;
+    for (let i = 1; i <= S; i++) {
+      let v = topNow[i] - o.gapOpen; let code = STEP;
+      const stay = gap[i] - o.gapNote; if (stay > v) { v = stay; code = INSERT; }
+      const on = gapNow[i - 1] - o.gapHead; if (on > v) { v = on; code = SKIP; }
+      gapNow[i] = v;
+      if (codes) codes[j * wide + (i - 1) * (C + 1) + C] = code | (topLaneNow[i] << 3);
+    }
+    if (best > away) { away = best; if (left) left[j + 1] = bestAt; }
+    [was, now] = [now, was]; [top, topNow] = [topNow, top]; [topLane, topLaneNow] = [topLaneNow, topLane]; [gap, gapNow] = [gapNow, gap];
+  }
+  if (!trace) return { bits: away };
+  const segs = []; let seg = null; let free = true; let at = -1; let j = n;
+  while (j > 0) {
+    if (free) {
+      if (left[j] < 0) { j -= 1; continue; }
+      at = left[j]; free = false; seg = []; segs.push(seg);
+      continue;
+    }
+    const i = Math.floor(at / (C + 1)); const c = at % (C + 1);
+    const packed = codes[(j - 1) * wide + at]; const code = packed & 7; const lane = packed >> 3;
+    if (c === C) { // the lost thread
+      if (code === STEP) at = i * (C + 1) + lane; else if (code === INSERT) j -= 1; else at -= C + 1;
+      continue;
+    }
+    if (code === INSERT) { j -= 1; continue; }
+    if (code === SKIP) { at -= C + 1; continue; }
+    seg.push({ j: j - 1, i, c, d: alts[c][i] === NONE ? null : P[j - 1] - alts[c][i] });
+    j -= 1;
+    if (code === BEGIN) break;
+    if (code === JUMP) { free = true; continue; }
+    at = (i - 1) * (C + 1) + (code === FOUND ? C : lane);
+  }
+  return { bits: away, segs: segs.reverse().map((s) => s.reverse()) };
+}
+
+// Takes made of these notes that are not this music. The shuffles are the same every time.
+function notThis(P) {
+  const back = P.slice().reverse();
+  const mix = (list, size) => {
+    const blocks = [];
+    for (let i = 0; i < list.length; i += size) blocks.push(list.slice(i, i + size));
+    let seed = 7;
+    for (let i = blocks.length - 1; i > 0; i--) {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      const k = Math.floor((seed / 4294967296) * (i + 1));
+      [blocks[i], blocks[k]] = [blocks[k], blocks[i]];
+    }
+    return blocks.flat();
+  };
+  // phrases of the music out of order are not the music; a take of a few phrases is too short to scramble by the phrase
+  const phrases = [8, 16].filter((size) => P.length >= 8 * size).map((size) => mix(P, size));
+  return [back, mix(P, 2), mix(P, 4), mix(back, 4), ...phrases, ...[-5, -3, -2, 2, 3, 5].map((by) => P.map((p) => p + by))];
+}
+
+// The pitch the path took every head of a stretch for. A head it passed over is read as the marked head before it on the
+// same printed stave was (else the one after), so a stretch in another clef is in that clef throughout.
+function pitchesOf(seg, heads, { alts, fresh }) {
+  const from = seg[0].i; const to = seg[seg.length - 1].i;
+  const lane = new Array(to - from + 1).fill(null);
+  for (const { i, c } of seg) lane[i - from] = c;
+  for (let i = from + 1; i <= to; i++) if (lane[i - from] === null && !fresh[i]) lane[i - from] = lane[i - from - 1];
+  for (let i = to - 1; i >= from; i--) if (lane[i - from] === null && !fresh[i + 1]) lane[i - from] = lane[i + 1 - from];
+  return lane.map((c, k) => {
+    const read = heads[from + k].midi ?? heads[from + k].matchMidi ?? null;
+    const other = c ? alts[c][from + k] : NONE;
+    return other === NONE ? read : other;
+  });
+}
+
+/**
+ * The take against the page.
+ *
+ * Returns null where nothing can be asked (no head with a position, too few notes, or a page times a take too large
+ * to trace). Otherwise `{ bits, rival, need, accepted, octave, segs }`:
+ *   bits     how much better the page explains the take than chance does
+ *   rival    the same for the best of the takes that are not this music
+ *   need     what bits has to reach: rival + max(floor, margin * sqrt(notes))
+ *   segs     [{ from, to, midis, marks: [{ headIndex, index, off, read }] }], one per stretch between jumps, in the order
+ *            played. `midis` is the pitch the path took each head from..to for; `off` how many semitones the sound was
+ *            from it (null: unpriced), `read` whether it is the pitch the page read.
+ */
+export function matchTake(heads, played, options = {}) {
+  const o = { ...MATCH, ...options };
+  const all = heads ?? [];
+  // the chord voice is the second string of a double stop, sorted into the take by when it closed: not a line of music
+  const line = (played ?? []).map((note, index) => ({ note, index }))
+    .filter(({ note }) => Number.isFinite(note?.midi) && !note.chord)
+    .sort((x, y) => x.note.start - y.note.start || x.index - y.index);
+  if (all.length < 2 || line.length < 4) return null;
+  const page = readings(all, o.clefs);
+  if (page.alts.every((a) => a.every((m) => m === NONE))) return null;
+  if (line.length * all.length * (o.clefs.length + 2) > o.maxCells) return null;
+  const proof = { ...o, jump: o.proofJump };
+  const clamp = (m) => Math.max(0, Math.min(255, Math.round(m)));
+  const P0 = line.map(({ note }) => clamp(note.midi));
+  const judge = (P, bits) => {
+    const rival = Math.max(0, ...notThis(P).map((other) => bestPath(page, other.map(clamp), proof).bits));
+    return { bits, rival, need: rival + Math.max(o.floor, o.margin * Math.sqrt(P.length)) };
+  };
+  let octave = 0; let P = P0; let verdict = judge(P0, bestPath(page, P0, proof).bits);
+  // A take an octave or two from the page is still this page, if it fits twice as well there as where it was played.
+  // Asked only where it was refused as played.
+  if (verdict.bits < verdict.need) {
+    let best = verdict.bits * 2 + o.floor;
+    for (const by of [12, -12, 24, -24]) {
+      const moved = P0.map((p) => clamp(p + by));
+      const bits = bestPath(page, moved, proof).bits;
+      if (bits > best) { best = bits; octave = by; P = moved; }
+    }
+    if (octave) verdict = judge(P, best);
+  }
+  const often = new Map(); // the best any page could do for these notes
+  for (const p of P) often.set(p, (often.get(p) ?? 0) + 1);
+  const perfect = P.reduce((sum, p) => sum + Math.log2(o.exact / ((often.get(p) + 0.5) / (P.length + 20))), 0);
+  // MUSIC THAT IS ITS OWN REVERSE. A scale up and down, an arpeggio, is the same music backwards and nearly the same
+  // moved by a fourth, so it can never beat what is made of it. It does not have to where the page explains it outright.
+  if (verdict.bits >= Math.max(2 * o.floor, o.whole * perfect)) verdict.need = Math.min(verdict.need, verdict.bits);
+  const answer = { ...verdict, perfect, accepted: false, octave, notes: P.length, otherClef: null, segs: [] };
+  if (verdict.bits < verdict.need) return answer;
+  const { segs } = bestPath(page, P, o.repeats === false ? { ...o, jump: 1e9 } : o, true);
+  // A TAKE IN ANOTHER KEY IS THE SAME MUSIC READ IN ANOTHER CLEF: a fifth up from a bass stave is that stave in tenor
+  // clef. So the path may correct the reader here and there and may not overrule it on most of the page. Where the page
+  // read no clef there is nothing to overrule.
+  const said = segs.flat().filter(({ i }) => page.alts[0][i] !== NONE);
+  const otherClef = said.filter(({ c }) => c !== 0).length / (said.length || 1);
+  if (otherClef > o.otherClef) return { ...answer, otherClef };
+  return {
+    ...answer, accepted: true, otherClef,
+    segs: segs.map((seg) => ({
+      from: seg[0].i,
+      to: seg[seg.length - 1].i,
+      midis: pitchesOf(seg, all, page),
+      marks: seg.map(({ j, i, c, d }) => ({
+        headIndex: i, index: line[j].index, off: d, read: c === 0,
+      })),
+    })),
+  };
+}
