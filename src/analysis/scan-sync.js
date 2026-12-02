@@ -207,6 +207,8 @@ export function syncTake({ heads, played, pairing } = {}) {
       // near-miss because the reference is a READING; this module has nothing
       // to add to that and must not launder it into a confidence of its own.
       verdict: mark.verdict ?? null,
+      // What the aligner decided before a verdict was withheld from the player. Only where the pairing says it.
+      ...(mark.matchVerdict ? { matchVerdict: mark.matchVerdict } : {}),
       // Which time through, where anything ever expands a repeat. Today
       // nothing does — see `timesOf`.
       pass: mark.pass ?? 0,
@@ -681,6 +683,77 @@ export function clickTimesOf({ bridge, heads, positions, options } = {}) {
   const times = anchorTimes(spans.map((sp) => (sp ? { start: sp.start, verdict: sp.verdict } : null)), trust === 'all');
   const clicks = estimateTimes({ positions, times, options }).map(({ start, estimated }) => ({ start, estimated }));
   return refinedByAudio(clicks, options);
+}
+
+// Printed columns as the score's axis: a scanned page gives no length that can be trusted, so a column of heads is one
+// step of time and the heads of one chord share a step. A new pass starts a new column.
+function printedColumns(list) {
+  const at = [];
+  let k = -1;
+  let prev = null;
+  for (const entry of list) {
+    const h = entry.head;
+    const p = prev?.head;
+    if (!p || prev.pass !== entry.pass || p.page !== h.page || p.staff !== h.staff
+      || Math.abs(p.x - h.x) > (h.space ?? 0.01) * 0.45 * (h.aspect ?? 1)) { k += 1; prev = entry; }
+    at.push(k);
+  }
+  return at;
+}
+
+// The click times of every head of a page that may be played more than once: the heads of each of the pairing's
+// `passes` written out one after the other in the order they were played, and each written-out head placed as
+// clickTimesOf places it. `bridge` is syncTake's, `heads` the page's, in reading order.
+//
+// Returns one entry per head of `heads`: { start, estimated, times: [{ start, estimated, pass }] }. `times` is every
+// time through, in order; `start` is the first that has a sound of its own, else the first. A head outside every pass
+// has no times and a null start. A pairing without passes is one pass, from its first marked head to its last.
+export function clickTimesOfPasses({ bridge, heads, pairing, options } = {}) {
+  const all = heads ?? [];
+  const out = all.map(() => ({ start: null, estimated: true, times: [] }));
+  if (!bridge?.placed || !bridge.spans.length) return out;
+  const reached = bridge.spans.map((s) => s.headIndex);
+  const passes = pairing?.passes?.length ? pairing.passes : [{ from: Math.min(...reached), to: Math.max(...reached) }];
+  // the pitch the take sounds at: what the path took the head for (another clef than the page's, where the sound said
+  // so), an octave away where the whole take is
+  const shift = pairing?.octaveShift ?? 0;
+  const midiOf = (i, { from, midis }) => {
+    const midi = midis?.[i - from] ?? all[i].midi ?? all[i].matchMidi ?? null;
+    return midi === null ? null : midi - shift;
+  };
+  const list = [];
+  passes.forEach((stretch, pass) => {
+    for (let i = stretch.from; i <= stretch.to; i++) {
+      const midi = midiOf(i, stretch);
+      if (options?.aligner !== 'hybrid' || Number.isFinite(midi)) list.push({ head: all[i], index: i, pass, midi });
+    }
+  });
+  const heard = new Map();
+  for (const span of bridge.spans) {
+    const key = `${span.pass}|${span.headIndex}`;
+    if (!heard.has(key)) heard.set(key, span);
+  }
+  const positions = printedColumns(list);
+  const times = anchorTimes(list.map((e) => {
+    const span = heard.get(`${e.pass}|${e.index}`);
+    return span ? { start: span.start, verdict: span.matchVerdict ?? span.verdict } : null;
+  }), options?.trust === 'all');
+  const placed = estimateTimes({ positions, times, options }).map(({ start, estimated }) => ({ start, estimated }));
+  const notes = list.map((e, k) => {
+    let next = k + 1;
+    while (next < list.length && positions[next] === positions[k]) next += 1;
+    return { midi: e.midi, onsetBeats: positions[k], durBeats: next < list.length ? positions[next] - positions[k] : 1 };
+  });
+  const clicks = refinedByAudio(placed, options && { ...options, notes });
+  list.forEach((e, k) => {
+    if (!Number.isFinite(clicks[k].start)) return;
+    out[e.index].times.push({ start: clicks[k].start, estimated: clicks[k].estimated, pass: e.pass });
+  });
+  for (const entry of out) {
+    const first = entry.times.find((t) => !t.estimated) ?? entry.times[0];
+    if (first) { entry.start = first.start; entry.estimated = first.estimated; }
+  }
+  return out;
 }
 
 // OPTION `aligner: 'hybrid'` (default: the old estimate, unchanged). With the take's audio and the score's notes

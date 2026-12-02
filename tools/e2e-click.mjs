@@ -8,6 +8,8 @@
 //   npm run sync:e2e -- --shipped              only: what on a scanned page takes a press in the app as shipped
 //   npm run sync:e2e -- --reread / --rehear    throw away the cached page readings / heard notes
 //   npm run sync:e2e -- --no-worth             skip the repairs, which are most of the running time
+//   npm run sync:e2e -- --pairing path          the pairing of src/analysis/scan-match.js (default old); --no-repeats: the same without
+//                                              its jumps. Routes *-off are the old pairing with its refusals removed.
 //   npm run sync:e2e -- --json <file>          every number as JSON; --from a.json,b.json prints the tables from saved runs
 //
 // WHAT A TAP IS HERE, and what is the app and what is not
@@ -49,7 +51,7 @@ import { Analyzer } from '../src/audio/analyzer.js';
 import { NoteSegmenter } from '../src/analysis/notes.js';
 import { segmentation, setInstrument } from '../src/analysis/instruments.js';
 import { alignScore } from '../src/analysis/align-score.js';
-import { syncTake, clickTimesOf, clicksFromAlignment } from '../src/analysis/scan-sync.js';
+import { syncTake, clickTimesOf, clickTimesOfPasses, clicksFromAlignment } from '../src/analysis/scan-sync.js';
 import { headsOf, pairNotes } from '../src/ui/scan-view.js';
 import { frameEvidence } from '../src/analysis/gap-path.js';
 import { barAtPoint } from '../src/analysis/bar-map.js';
@@ -63,6 +65,7 @@ const AUDIO = join(homedir(), 'data/musicnet-cello/musicnet');
 const CACHE = join(SHEETS, 'cache');
 const SHELL = process.env.CHROME_SHELL
   ?? `${homedir()}/.cache/puppeteer/chrome-headless-shell/mac_arm-150.0.7871.115/chrome-headless-shell-mac-arm64/chrome-headless-shell`;
+const PAIRING = { match: flag('pairing', 'old'), ...(has('no-repeats') ? { repeats: false } : {}) };
 const CONDS = flag('cond', 'vector,raster,photo-soft,photo,suite').split(',');
 const EARLY = 0.03;
 const TAP = 0.75; // staff spaces: how near a detected head must be to the printed one for a tap on it to mean that head
@@ -374,7 +377,7 @@ function estimate(heads, played, pairing, bridge, aligner, audio, opts = {}) {
 
 // pairNotes as shipped; `gates: false` is the same aligner with the two refusals (FLOOR, COVER_FLOOR) taken off.
 function pair(heads, played, { gates = true } = {}) {
-  if (gates) return pairNotes(heads, played);
+  if (gates) return pairNotes(heads, played, PAIRING);
   const window = heads.map((h, id) => ({ ...h, id, midi: h.midi ?? h.matchMidi ?? null }));
   const { attempts } = alignScore(played, window, { nearMiss: true });
   const seen = new Set(); const marks = [];
@@ -418,7 +421,11 @@ function match(truthHeads, placed, heads) {
 
 function tally(list) {
   const n = list.length; const c = (f) => (100 * list.filter(f).length) / (n || 1);
-  return { n, tappable: c((r) => r.t !== null), right: c((r) => r.ok), w100: c((r) => r.off !== null && Math.abs(r.off) <= 0.1), w250: c((r) => r.off !== null && Math.abs(r.off) <= 0.25) };
+  // every time through: of the sounds these heads have (a repeat is two), the share some time of the head lands on, and of
+  // the heads that were played more than once, the share with every one of their sounds
+  const occ = list.reduce((a, r) => a + (r.occ ?? 0), 0); const occOk = list.reduce((a, r) => a + (r.occOk ?? 0), 0);
+  const multi = list.filter((r) => r.occ > 1);
+  return { n, occ: (100 * occOk) / (occ || 1), both: (100 * multi.filter((r) => r.occOk === r.occ).length) / (multi.length || 1), tappable: c((r) => r.t !== null), right: c((r) => r.ok), w100: c((r) => r.off !== null && Math.abs(r.off) <= 0.1), w250: c((r) => r.off !== null && Math.abs(r.off) <= 0.25) };
 }
 
 function variants(read, truthHeads, placed, d2t) {
@@ -486,6 +493,12 @@ function runVariant(items, truthHeads, played, aligner, audio, { gates = true } 
   const heads = items.map((it) => ({ ...it.head }));
   const pairing = pair(heads, played, { gates });
   const bridge = syncTake({ heads, played, pairing });
+  if (pairing.passes) { // the path's own pairing: a head may have several times
+    const at = aligner === 'marks' ? null
+      : clickTimesOfPasses({ bridge, heads, pairing, options: aligner === 'est-hybrid' ? { aligner: 'hybrid', audio } : undefined });
+    const times = heads.map((h, i) => (at ? at[i].times.map((t) => t.start) : bridge.timesOf(i).map((t) => t.start)));
+    return { pairing, bridge, heads, times, clicks: at ? at.map((a) => a.start) : times.map((t) => t[0] ?? null) };
+  }
   const clicks = aligner === 'marks' ? heads.map((h) => bridge.timeOf(h)?.start ?? null) : estimate(heads, played, pairing, bridge, aligner === 'est-hybrid' ? 'hybrid' : 'old', audio);
   return { pairing, bridge, clicks, heads };
 }
@@ -565,9 +578,17 @@ try {
       for (const route of ['marks', 'est-old', 'est-hybrid']) {
         const v = runVariant(V.read, truthHeads, finitePlayed, route, audio);
         base[route] = v;
-        const list = scoreClicks((ti) => (t2d.has(ti) ? v.clicks[t2d.get(ti)] : null));
+        const every = (list, v2) => {
+          for (const r of list) {
+            const h = truthHeads[r.ti]; const di = t2d.get(r.ti);
+            const ts = di === undefined ? [] : (v2.times?.[di] ?? [v2.clicks[di]]).filter(finite);
+            r.occ = h.occ.length; r.occOk = h.occ.filter((o) => ts.some((t) => t >= o.t - EARLY && t < o.next)).length;
+          }
+          return list;
+        };
+        const list = every(scoreClicks((ti) => (t2d.has(ti) ? v.clicks[t2d.get(ti)] : null)), v);
         row.routes[route] = tally(list);
-        if (route === 'marks') { row.placed = v.pairing.placed; row.why = v.pairing.why ?? null; row.agree = v.pairing.exactAgreement ?? null; row.marksN = v.pairing.marks?.length ?? 0; }
+        if (route === 'marks') { row.placed = v.pairing.placed; row.why = v.pairing.why ?? null; row.agree = v.pairing.exactAgreement ?? null; row.marksN = v.pairing.marks?.length ?? 0; row.bits = v.pairing.bits ?? null; row.need = v.pairing.need ?? null; row.passes = v.pairing.passes?.map(({ from, to }) => [from, to]) ?? null; }
         if (route !== 'marks') {
           const breakdown = (v2, list2) => {
             // each head in the first thing that failed
@@ -590,7 +611,9 @@ try {
           };
           row.loss[route] = breakdown(v, list);
           const vo = runVariant(V.read, truthHeads, finitePlayed, route, audio, { gates: false });
-          row.lossOff[route] = breakdown(vo, scoreClicks((ti) => (t2d.has(ti) ? vo.clicks[t2d.get(ti)] : null)));
+          const offList = scoreClicks((ti) => (t2d.has(ti) ? vo.clicks[t2d.get(ti)] : null));
+          row.lossOff[route] = breakdown(vo, offList);
+          row.routes[`${route}-off`] = tally(every(offList, vo));
         }
       }
       // counterfactuals: what each repair is worth, on the hybrid route and the old one
@@ -764,10 +787,10 @@ for (const split of ['design', 'heldout']) {
     if (!rows.length) continue;
     const sum = (k) => rows.reduce((n, r) => n + (r[k] ?? 0), 0);
     log(`\n${cond}: ${sum('sure')} sure heads${rows[0].heads ? ` of ${sum('heads')} printed; found ${f(100 * sum('found') / sum('heads'))}%, pitch named right ${f(100 * sum('pitchOk') / sum('heads'))}%, right by the clef alone or better ${f(100 * sum('matchOk') / sum('heads'))}%, phantom ${sum('phantoms')}; takes placed ${rows.filter((r) => r.placed).length} of ${rows.length}` : ''}`);
-    log('  route         tappable  right note   within100   within250');
+    log('  route          tappable  right note   within100   within250   all sounds  both times');
     for (const route of Object.keys(rows[0].routes)) {
       const p = pool(rows, (r) => r.routes[route]);
-      log(`  ${route.padEnd(12)} ${f(p.tappable)}     ${f(p.right)}      ${f(p.w100)}      ${f(p.w250)}`);
+      log(`  ${route.padEnd(14)} ${f(p.tappable)}     ${f(p.right)}      ${f(p.w100)}      ${f(p.w250)}${route.startsWith('bar') || cond.startsWith('xml') ? '' : `      ${f(p.occ)}      ${f(p.both)}`}`);
     }
     if (rows[0].barStart) { const b = pool(rows, (r) => r.barStart); log(`  bar box, as a control of its own (${rows.reduce((n, r) => n + r.barStart.n, 0)} boxes): right first note ${f(b.right)}  within 250 ms ${f(b.w250)}  within 1 s ${f(b.w1000)}`); }
     if (rows[0].others) log(`  heads of OTHER movements on these pages: ${sum2(rows, 'n')} found, ${sum2(rows, 'timed')} given a time`);

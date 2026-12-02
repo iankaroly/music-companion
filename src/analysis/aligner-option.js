@@ -28,3 +28,24 @@ export function clickOptionsFor(recording, aligner = loadAligner()) {
   if (!samples?.length) return null;
   return { aligner: 'hybrid', audio: { samples, sampleRate: recording.sampleRate } };
 }
+
+// How a take is found on a scanned page: the note aligner with its agreement floor ('old', the default, unchanged), or
+// one path through the page judged against takes that are not this music ('path', src/analysis/scan-match.js).
+// The same kind of choice as the one above, kept under its own key.
+const PAIRING = 'pairing';
+
+export function loadPairing(storage = globalThis.localStorage) {
+  try {
+    return storage?.getItem(PAIRING) === 'path' ? 'path' : 'old';
+  } catch {
+    return 'old';
+  }
+}
+
+export function savePairing(id, storage = globalThis.localStorage) {
+  const value = id === 'path' ? 'path' : 'old';
+  try {
+    storage?.setItem(PAIRING, value);
+  } catch { /* survivable */ }
+  return value;
+}

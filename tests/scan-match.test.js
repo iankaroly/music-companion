@@ -1,0 +1,139 @@
+import { describe, it, expect } from 'vitest';
+import { matchTake } from '../src/analysis/scan-match.js';
+import { pairNotes } from '../src/ui/scan-view.js';
+import { syncTake, clickTimesOfPasses } from '../src/analysis/scan-sync.js';
+import { loadPairing, savePairing } from '../src/analysis/aligner-option.js';
+import { pitchOf } from '../src/analysis/scan-notes.js';
+import { NO_KEY } from '../src/analysis/scan-key.js';
+
+const rng = (seed) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+// a line of steps on a stave, moving the way written music does
+function line(n, seed) {
+  const r = rng(seed); const out = []; let at = 2;
+  for (let i = 0; i < n; i++) {
+    at += (r() < 0.5 ? -1 : 1) * (r() < 0.6 ? 1 : r() < 0.7 ? 2 : 4);
+    at = Math.max(-5, Math.min(13, at));
+    out.push(at);
+  }
+  return out;
+}
+const sound = (step, clef = 'bass') => pitchOf(step, clef, NO_KEY).midi;
+const page = (steps, clef = () => 'bass') => steps.map((step, i) => {
+  const staff = Math.floor(i / 20);
+  return { page: 0, staff, x: (i % 20) / 20, y: 0.05 * staff, space: 0.005, step, clef: clef(staff), key: null, midi: sound(step, clef(staff)), matchMidi: sound(step, clef(staff)) };
+});
+const play = (midis, from = 0) => midis.map((midi, i) => ({ midi, start: from + i * 0.25, end: from + i * 0.25 + 0.2, cents: 0 }));
+
+const A = line(60, 5); const B = line(60, 99); const OTHER = line(120, 4242);
+const PIECE = [...A, ...B];
+
+// what a photograph does to a page: two heads in five misread by a step or two, and circles that are not notes
+function misread(heads, seed) {
+  const r = rng(seed); const out = [];
+  for (const h of heads) {
+    if (r() < 0.1) out.push({ ...h, x: h.x + 0.02, step: h.step + 5, midi: sound(h.step + 5), matchMidi: sound(h.step + 5) });
+    if (r() < 0.42) { const m = h.midi + (r() < 0.5 ? -2 : 3); out.push({ ...h, midi: m, matchMidi: m }); } else out.push(h);
+  }
+  return out;
+}
+
+describe('the refusal (scan-match)', () => {
+  it('takes a right take on a badly read page that the agreement floor refuses', () => {
+    const heads = misread(page(PIECE), 3);
+    const r = rng(17);
+    // a real segmenter: some notes come back in two pieces, some sounds are nothing that is printed
+    const played = play(PIECE.flatMap((s) => (r() < 0.2 ? [sound(s), sound(s)] : r() < 0.15 ? [sound(s) + 4, sound(s)] : [sound(s)])));
+    expect(pairNotes(heads, played).placed).toBe(false);
+    const found = pairNotes(heads, played, { match: 'path' });
+    expect(found.placed).toBe(true);
+  });
+
+  it('refuses another piece in the same key and range, whole or in part, and the same notes in another order', () => {
+    const heads = page(PIECE);
+    const other = OTHER.map((s) => sound(s));
+    for (const wrong of [other, other.slice(20, 60), PIECE.map((s) => sound(s) + 1), PIECE.slice().sort((a, b) => a - b).map((s) => sound(s))]) {
+      expect(pairNotes(heads, play(wrong), { match: 'path' }).placed).toBe(false);
+    }
+  });
+
+  it('is about the music and not about the length: forty clean notes are enough, four are not', () => {
+    const heads = page(PIECE);
+    expect(matchTake(heads, play(PIECE.slice(30, 70).map((s) => sound(s)))).accepted).toBe(true);
+    expect(matchTake(heads, play(PIECE.slice(30, 34).map((s) => sound(s)))).accepted).toBe(false);
+  });
+
+  it('reads a stave in the clef the sound says, and withholds the verdict there', () => {
+    const heads = page(PIECE, (staff) => (staff === 2 ? 'treble' : 'bass'));
+    const found = pairNotes(heads, play(PIECE.map((s) => sound(s))), { match: 'path' });
+    expect(found.placed).toBe(true);
+    const there = found.marks.filter((m) => m.staff === 2);
+    expect(there.length).toBeGreaterThan(15);
+    expect(there.every((m) => m.verdict === 'unpriced' && m.matchVerdict === 'match')).toBe(true);
+    const midis = found.passes[0].midis;
+    expect(midis[45 - found.passes[0].from]).toBe(sound(PIECE[45]));
+  });
+
+  it('finds a take played an octave from the page and says so', () => {
+    const found = pairNotes(page(PIECE), play(PIECE.map((s) => sound(s) + 12)), { match: 'path' });
+    expect(found.placed).toBe(true);
+    expect(found.octaveShift).toBe(-12);
+    expect(found.marks.every((m) => m.note.midi === sound(m.step) + 12)).toBe(true);
+  });
+});
+
+describe('a section played twice (scan-match)', () => {
+  const heads = page(PIECE);
+  const midis = (steps) => steps.map((s) => sound(s));
+  const played = play([...midis(A), ...midis(A), ...midis(B), ...midis(B)]); // |: A :|: B :|
+
+  it('gives a head played twice both of its times', () => {
+    const pairing = pairNotes(heads, played, { match: 'path' });
+    expect(pairing.passes.map((p) => [p.from, p.to])).toEqual([[0, 59], [0, 119], [60, 119]]);
+    const bridge = syncTake({ heads, played, pairing });
+    expect(bridge.timesOf(10).map((t) => t.start)).toEqual([10 * 0.25, 70 * 0.25]);
+    expect(bridge.timesOf(100).map((t) => t.start)).toEqual([160 * 0.25, 220 * 0.25]);
+    const clicks = clickTimesOfPasses({ bridge, heads, pairing });
+    expect(clicks[10].times.map((t) => t.start)).toEqual([10 * 0.25, 70 * 0.25]);
+    expect(clicks[10]).toMatchObject({ start: 10 * 0.25, estimated: false });
+  });
+
+  it('places an unheard note in each time through', () => {
+    const gone = played.filter((n, i) => i !== 10 && i !== 70);
+    const pairing = pairNotes(heads, gone, { match: 'path' });
+    const clicks = clickTimesOfPasses({ bridge: syncTake({ heads, played: gone, pairing }), heads, pairing });
+    expect(clicks[10].times).toHaveLength(2);
+    expect(clicks[10].times[0].start).toBeCloseTo(2.5, 1);
+    expect(clicks[10].times[1].start).toBeCloseTo(17.5, 1);
+  });
+
+  it('changes nothing where nothing is played twice', () => {
+    const once = play(midis(PIECE));
+    expect(pairNotes(heads, once, { match: 'path' })).toEqual(pairNotes(heads, once, { match: 'path', repeats: false }));
+  });
+
+  it('follows a da capo, and a bar gone over again in the middle', () => {
+    const dc = pairNotes(heads, play([...midis(PIECE), ...midis(A)]), { match: 'path' });
+    expect(dc.passes.map((p) => [p.from, p.to])).toEqual([[0, 119], [0, 59]]);
+    const again = pairNotes(heads, play([...midis(PIECE.slice(0, 50)), ...midis(PIECE.slice(20))]), { match: 'path' });
+    expect(again.passes.map((p) => [p.from, p.to])).toEqual([[0, 49], [20, 119]]);
+  });
+});
+
+describe('the choice', () => {
+  it('is off by default, and off means the old route exactly', () => {
+    const heads = page(PIECE); const played = play(PIECE.slice(0, 50).map((s) => sound(s)));
+    expect(pairNotes(heads, played, { match: 'old' })).toEqual(pairNotes(heads, played));
+    expect(pairNotes(heads, played).passes).toBeUndefined();
+    expect(loadPairing({ getItem: () => null })).toBe('old');
+    expect(loadPairing({ getItem: () => { throw new Error('no'); } })).toBe('old');
+    const kept = {}; const store = { getItem: (k) => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; } };
+    expect(savePairing('path', store)).toBe('path');
+    expect(loadPairing(store)).toBe('path');
+  });
+
+  it('keeps the old answer where the path has nothing to ask', () => {
+    const blind = page(PIECE).map(({ midi, matchMidi, step, ...h }) => ({ ...h, step: null, midi: null, matchMidi: null }));
+    const played = play(PIECE.map((s) => sound(s)));
+    expect(pairNotes(blind, played, { match: 'path' })).toEqual(pairNotes(blind, played));
+  });
+});

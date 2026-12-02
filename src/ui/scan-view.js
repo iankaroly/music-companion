@@ -29,6 +29,8 @@ import { intonationHue } from './chart-utils.js';
 import { findStart } from '../analysis/scan-align.js';
 import { alignScore } from '../analysis/align-score.js';
 import { syncTake } from '../analysis/scan-sync.js';
+import { matchTake } from '../analysis/scan-match.js';
+import { loadPairing } from '../analysis/aligner-option.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { stopWrittenPitch } from '../audio/written-pitch.js';
 
@@ -476,7 +478,14 @@ function agreementOf(tally) {
 // Two routes in, and which one runs is decided by whether the page managed to
 // read its own clef. The order is still the order you played in; what it no
 // longer assumes is that you started at the top of the piece.
-export function pairNotes(heads, played) {
+//
+// `options.match === 'path'` asks scan-match.js instead (the refusal, the marks and repeats; see pairByPath). The
+// default is this route, unchanged.
+export function pairNotes(heads, played, options) {
+  if (options?.match === 'path') {
+    const byPath = pairByPath(heads, played, options);
+    if (byPath) return byPath;
+  }
   // The page read its own clef, so the aligner can be given real notes — or at
   // least real POSITIONS, which is what `matchMidi` is. See headsOf.
   if ((heads ?? []).some((h) => Number.isFinite(h?.midi) || Number.isFinite(h?.matchMidi))) {
@@ -678,6 +687,65 @@ export function pairNotes(heads, played) {
   return pairByShape(heads, played);
 }
 
+// The route by one path through the whole page (scan-match.js): the take is believed where the page explains it better
+// than it explains ten takes that are not this music, and a head played twice gets both of its sounds.
+//
+// Same shape out as the route above, and two things more: every mark carries its `pass` (which time through, 0 first),
+// and `passes` lists the stretches of the page in the order they were played, `{ from, to, midis }` as head indices
+// and the pitch each head was taken for, which is what clickTimesOfPasses unrolls. A page no stretch of which is played twice has the passes of a page read once.
+// null where the path has nothing to say (see matchTake): the caller keeps the old answer.
+//
+// `options.repeats === false` traces the path without its jumps: one way through the page, as printed.
+function pairByPath(heads, played, options) {
+  const found = matchTake(heads, played, options);
+  if (!found) return null;
+  const common = {
+    heads: heads.length,
+    played: played.length,
+    readPitch: true,
+    bits: found.bits,
+    rival: found.rival,
+    need: found.need,
+    octaveShift: found.octave,
+  };
+  if (!found.accepted) {
+    return {
+      ...common,
+      marks: [], passes: [], unmarked: played.length, spare: heads.length, placed: false,
+      why: found.notes < 8 ? 'too few notes to tell whether this is the same music'
+        : 'what was played does not match the notes on these pages',
+    };
+  }
+  const tally = { match: 0, near: 0, octave: 0, wrong: 0, unpriced: 0 };
+  const marks = [];
+  found.segs.forEach((seg, pass) => {
+    for (const { headIndex, index, off, read } of seg.marks) {
+      const head = heads[headIndex];
+      const matchVerdict = off === null ? 'unpriced' : off === 0 ? 'match' : off % 12 === 0 ? 'octave' : Math.abs(off) === 1 ? 'near' : 'wrong';
+      // A head whose pitch is an estimate, or that the path had to read in another clef than the page did, can say
+      // which notehead this is and not what the player did wrong there: the verdict is withheld, as it is above.
+      const estimated = !read || !Number.isFinite(head.midi);
+      tally[matchVerdict] += 1;
+      marks.push({
+        ...head, note: played[index], index, headIndex, pass,
+        verdict: estimated ? 'unpriced' : matchVerdict, estimated, matchVerdict,
+      });
+    }
+  });
+  marks.sort((a, b) => a.index - b.index);
+  const touched = new Set(marks.map((m) => m.headIndex));
+  return {
+    ...common,
+    tally,
+    marks,
+    passes: found.segs.map(({ from, to, midis }) => ({ from, to, midis })),
+    unmarked: Math.max(0, played.length - marks.length),
+    spare: Math.max(0, heads.length - touched.size),
+    placed: true,
+    aligned: true,
+  };
+}
+
 // The route for a page whose clef could not be read — WHICH NO LONGER PLACES A
 // NOTE ON A NOTEHEAD, and this is the most important comment in this file.
 //
@@ -856,7 +924,7 @@ function silentMarkers(layer, heads, indices) {
 export async function showScanScore(container, { payload, layout, notes } = {}) {
   const played = notes ?? [];
   const heads = headsOf(layout);
-  const pairing = pairNotes(heads, played);
+  const pairing = pairNotes(heads, played, { match: loadPairing() });
   // Which notehead sounded when, in recording seconds — see scan-sync.js. It
   // does not align anything: it joins the pairing that has just been made to
   // the seconds the segmenter measured, and it answers null wherever there is
