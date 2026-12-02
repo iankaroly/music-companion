@@ -166,10 +166,13 @@ export function frameEvidence(samples, sampleRate, midis, options = {}) {
       raw[p][f] = s / wsum[p];
     }
   }
+  const tops = []; // each pitch's own loud end and floor, before it is put on a 0..1 scale
+  const bottoms = [];
   const ev = raw.map((arr) => {
     const sorted = Float32Array.from(arr).sort();
     const top = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.98))] || 1;
     const bottom = sorted[Math.floor(sorted.length * 0.2)] || 0;
+    tops.push(top); bottoms.push(bottom);
     const out = new Float32Array(arr.length);
     const span = Math.max(1e-6, top - bottom);
     for (let i = 0; i < arr.length; i++) out[i] = clamp((arr[i] - bottom) / span, 0, 1.5);
@@ -187,13 +190,13 @@ export function frameEvidence(samples, sampleRate, midis, options = {}) {
   }
   const hopSec = (hop * factor) / sampleRate;
   const frameSec = (N * factor) / sampleRate;
-  return { hop: hopSec, frames, frameSeconds: frameSec, centre: (f) => f * hopSec + frameSec / 2, ev, flux, midis, top1, top1row, top2 };
+  return { hop: hopSec, frames, frameSeconds: frameSec, centre: (f) => f * hopSec + frameSec / 2, ev, flux, midis, top1, top1row, top2, tops, bottoms };
 }
 
 // ---------------------------------------------------------------------------
 // events: notes written at one beat are one event
 // ---------------------------------------------------------------------------
-function eventsOf(notes) {
+export function eventsOf(notes) {
   const order = notes.map((n, i) => i).sort((a, b) => notes[a].onsetBeats - notes[b].onsetBeats || a - b);
   const events = [];
   for (const i of order) {
@@ -212,7 +215,7 @@ function eventsOf(notes) {
 // The rise of an event's evidence across frame f: the mean of the three frames from f on minus the mean of the three
 // before it, plus half the broadband flux where the pitch is there at all. One definition, used by the path
 // (a start bonus) and by the anchors (to put the path's clock on the segmenter's).
-function riseAt(F, rows, f) {
+export function riseAt(F, rows, f) {
   const at = (g) => clamp(g, 0, F.frames - 1);
   let before = 0; let after = 0;
   for (let d = 1; d <= 3; d++) {
@@ -365,13 +368,14 @@ function solveGap({ F, events, first, count, tP, tQ, bP, bQ, spb, rowsP = null, 
 // ---------------------------------------------------------------------------
 // notes: [{ midi, onsetBeats, durBeats }]; baseline: [{ start, estimated }] one per note (what clickTimesOf returned).
 // Returns { clicks: [{ start, estimated, hybrid }], stats }.
-export function hybridClicks({ samples, sampleRate, notes, baseline, options = {}, evidence } = {}) {
+export function hybridClicks({ samples, sampleRate, notes, baseline, options = {}, evidence, rows } = {}) {
   const o = { ...GAP_DEFAULTS, ...options };
   const out = baseline.map((b) => ({ start: b.start, estimated: b.estimated, hybrid: false }));
   const stats = { anchors: 0, confirmed: 0, gaps: 0, solved: 0, notesMoved: 0, events: 0 };
   if (!notes.length) return { clicks: out, stats };
   const pitches = [...new Set(notes.map((n) => n.midi))].sort((a, b) => a - b);
-  const row = new Map(pitches.map((p, i) => [p, i]));
+  // `rows`: where each pitch's row is, when the evidence handed in was made for more pitches than these notes use
+  const row = rows ?? new Map(pitches.map((p, i) => [p, i]));
   const F = evidence ?? frameEvidence(samples, sampleRate, pitches, o);
   const events = eventsOf(notes);
   stats.events = events.length;

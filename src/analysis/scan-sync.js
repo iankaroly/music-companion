@@ -53,6 +53,8 @@
 // even where the reader can only ever fill one slot of it, because the day
 // repeats are expanded is not the day to change every caller.
 import { hybridClicks } from './gap-path.js';
+import { jumpClicks } from './jump-path.js';
+import { alignScore } from './align-score.js';
 
 const NEVER = Object.freeze([]);
 
@@ -687,6 +689,7 @@ export function clickTimesOf({ bridge, heads, positions, options } = {}) {
 // ({ midi, onsetBeats, durBeats } per head, in the order of `heads`) the notes the baseline did NOT hear cleanly
 // are placed by a frame-level path between the ones it did (gap-path.js). Same shape out, same order.
 function refinedByAudio(clicks, options) {
+  if (options?.aligner === 'jumps' && options.audio?.samples && options.notes) return jumpedByAudio(clicks, options);
   if (options?.aligner !== 'hybrid' || !options.audio?.samples || !options.notes) return clicks;
   const { clicks: out, stats } = hybridClicks({
     samples: options.audio.samples, sampleRate: options.audio.sampleRate, notes: options.notes,
@@ -694,6 +697,32 @@ function refinedByAudio(clicks, options) {
   });
   options.onStats?.(stats);
   return out.map(({ start, estimated, sure, meanEv, rise, hybrid }) => (hybrid ? { start, estimated, sure, meanEv, rise } : { start, estimated }));
+}
+
+// OPTION `aligner: 'jumps'`: one path over the whole score that may start, stop, go back and skip anywhere (jump-path.js).
+// Besides the audio and the notes it needs what the segmenter heard (`heard`: { midi, start, end }). A note nobody
+// played has start null; a note played more than once carries every time in `times`.
+function jumpedByAudio(clicks, options) {
+  const { clicks: out, stats } = jumpClicks({
+    samples: options.audio.samples, sampleRate: options.audio.sampleRate, notes: options.notes, heard: options.heard ?? [],
+    baseline: clicks, baselineOf: (heard, notes) => estimateOf(heard, notes), options: options.jumps, evidence: options.evidence,
+  });
+  options.onStats?.(stats);
+  return out.map(({ start, estimated, sure, meanEv, rise, hybrid, times }) => ({ start, estimated, times, ...(hybrid ? { sure, meanEv, rise } : {}) }));
+}
+
+// The old estimate, from the segmenter's notes and a piece of score: the pairing and the line, nothing from the audio.
+function estimateOf(heard, notes) {
+  const spans = notes.map(() => null);
+  if (notes.length >= 2 && heard.length >= 2) {
+    const { attempts } = alignScore(heard, notes.map((n, id) => ({ id, midi: n.midi })), { nearMiss: true, estimateOffset: true });
+    for (const a of attempts) {
+      if (!a?.played || !a.score) continue;
+      const k = a.score.id;
+      if (!spans[k] || a.played.start < spans[k].start) spans[k] = { start: a.played.start, verdict: a.verdict };
+    }
+  }
+  return estimateTimes({ positions: notes.map((n) => n.onsetBeats), times: anchorTimes(spans) }).map(({ start, estimated }) => ({ start, estimated }));
 }
 
 // The same, for the MusicXML notation view, where the pairing comes straight
