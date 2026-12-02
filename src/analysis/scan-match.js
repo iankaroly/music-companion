@@ -35,7 +35,8 @@ export const MATCH = Object.freeze({
   otherClef: 0.5,                                     // the share of sounds that may rest on a clef the page did not read there
   blind: -1,                                          // bits for sitting on a head nobody could price
   margin: 2.2, floor: 12,                             // the refusal
-  maxCells: 150e6,                                    // above this the path is not traced: the caller keeps its old answer
+  whole: 0.6,                                         // the share of the most any page could say, that is believed as it stands
+  maxCells: 80e6,                                    // above this the path is not traced: the caller keeps its old answer
   clefs: Object.freeze(['bass', 'treble', 'tenor', 'alto']),
 });
 
@@ -193,19 +194,30 @@ export function matchTake(heads, played, options = {}) {
   const proof = { ...o, jump: o.proofJump };
   const clamp = (m) => Math.max(0, Math.min(255, Math.round(m)));
   const P0 = line.map(({ note }) => clamp(note.midi));
-  // The take an octave or two from the page is still this page, if it fits twice as well there as where it was played.
-  let octave = 0; let P = P0; let bits = bestPath(page, P0, proof).bits;
-  const plain = bits;
-  for (const by of [12, -12, 24, -24]) {
-    const moved = P0.map((p) => clamp(p + by));
-    const b = bestPath(page, moved, proof).bits;
-    if (b > bits && b > plain * 2 + o.floor) { bits = b; octave = by; P = moved; }
+  const judge = (P, bits) => {
+    const rival = Math.max(0, ...notThis(P).map((other) => bestPath(page, other.map(clamp), proof).bits));
+    return { bits, rival, need: rival + Math.max(o.floor, o.margin * Math.sqrt(P.length)) };
+  };
+  let octave = 0; let P = P0; let verdict = judge(P0, bestPath(page, P0, proof).bits);
+  // A take an octave or two from the page is still this page, if it fits twice as well there as where it was played.
+  // Asked only where it was refused as played.
+  if (verdict.bits < verdict.need) {
+    let best = verdict.bits * 2 + o.floor;
+    for (const by of [12, -12, 24, -24]) {
+      const moved = P0.map((p) => clamp(p + by));
+      const bits = bestPath(page, moved, proof).bits;
+      if (bits > best) { best = bits; octave = by; P = moved; }
+    }
+    if (octave) verdict = judge(P, best);
   }
-  let rival = 0;
-  for (const other of notThis(P)) rival = Math.max(rival, bestPath(page, other.map(clamp), proof).bits);
-  const need = rival + Math.max(o.floor, o.margin * Math.sqrt(P.length));
-  const answer = { bits, rival, need, accepted: false, octave, notes: P.length, otherClef: null, segs: [] };
-  if (bits < need) return answer;
+  const often = new Map(); // the best any page could do for these notes
+  for (const p of P) often.set(p, (often.get(p) ?? 0) + 1);
+  const perfect = P.reduce((sum, p) => sum + Math.log2(o.exact / ((often.get(p) + 0.5) / (P.length + 20))), 0);
+  // MUSIC THAT IS ITS OWN REVERSE. A scale up and down, an arpeggio, is the same music backwards and nearly the same
+  // moved by a fourth, so it can never beat what is made of it. It does not have to where the page explains it outright.
+  if (verdict.bits >= Math.max(2 * o.floor, o.whole * perfect)) verdict.need = Math.min(verdict.need, verdict.bits);
+  const answer = { ...verdict, perfect, accepted: false, octave, notes: P.length, otherClef: null, segs: [] };
+  if (verdict.bits < verdict.need) return answer;
   const { segs } = bestPath(page, P, o.repeats === false ? { ...o, jump: 1e9 } : o, true);
   // A TAKE IN ANOTHER KEY IS THE SAME MUSIC READ IN ANOTHER CLEF: a fifth up from a bass stave is that stave in tenor
   // clef. So the path may correct the reader here and there and may not overrule it on most of the page. Where the page

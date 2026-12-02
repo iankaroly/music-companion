@@ -62,6 +62,14 @@ describe('the refusal (scan-match)', () => {
     expect(matchTake(heads, play(PIECE.slice(30, 34).map((s) => sound(s)))).accepted).toBe(false);
   });
 
+  it('takes a scale that is its own reverse, and refuses the scale of another key', () => {
+    const up = Array.from({ length: 15 }, (_, i) => i - 3);
+    const scale = [...up, ...up.slice(0, -1).reverse()];
+    const take = scale.map((s) => sound(s));
+    expect(pairNotes(page(scale), play(take), { match: 'path' }).placed).toBe(true);
+    for (const by of [-1, 1, 6]) expect(pairNotes(page(scale), play(take.map((m) => m + by)), { match: 'path' }).placed).toBe(false);
+  });
+
   it('reads a stave in the clef the sound says, and withholds the verdict there', () => {
     const heads = page(PIECE, (staff) => (staff === 2 ? 'treble' : 'bass'));
     const found = pairNotes(heads, play(PIECE.map((s) => sound(s))), { match: 'path' });

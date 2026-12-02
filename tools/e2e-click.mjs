@@ -425,7 +425,8 @@ function tally(list) {
   // the heads that were played more than once, the share with every one of their sounds
   const occ = list.reduce((a, r) => a + (r.occ ?? 0), 0); const occOk = list.reduce((a, r) => a + (r.occOk ?? 0), 0);
   const multi = list.filter((r) => r.occ > 1);
-  return { n, occ: (100 * occOk) / (occ || 1), both: (100 * multi.filter((r) => r.occOk === r.occ).length) / (multi.length || 1), tappable: c((r) => r.t !== null), right: c((r) => r.ok), w100: c((r) => r.off !== null && Math.abs(r.off) <= 0.1), w250: c((r) => r.off !== null && Math.abs(r.off) <= 0.25) };
+  // per head of the list, so that movements pool by what they hold
+  return { n, sounds: occ / (n || 1), soundsOk: occOk / (n || 1), twice: multi.length / (n || 1), twiceOk: multi.filter((r) => r.occOk === r.occ).length / (n || 1), tappable: c((r) => r.t !== null), right: c((r) => r.ok), w100: c((r) => r.off !== null && Math.abs(r.off) <= 0.1), w250: c((r) => r.off !== null && Math.abs(r.off) <= 0.25) };
 }
 
 function variants(read, truthHeads, placed, d2t) {
@@ -514,6 +515,7 @@ else { log(`hearing the takes (${recs.length})…`); await hearAll(recs); }
 const app = has('from') ? { close: async () => {} } : await openApp();
 try {
   if (has('shipped')) {
+    await app.page.evaluate((p) => { localStorage.setItem('pairing', p); }, PAIRING.match);
     const rec = recs[0];
     const b64 = readFileSync(join(SHEETS, `parts/${rec}-vector.pdf`)).toString('base64');
     const r = await readIn(app.page, { b64, kind: 'vector', heads: [], look: false });
@@ -790,7 +792,7 @@ for (const split of ['design', 'heldout']) {
     log('  route          tappable  right note   within100   within250   all sounds  both times');
     for (const route of Object.keys(rows[0].routes)) {
       const p = pool(rows, (r) => r.routes[route]);
-      log(`  ${route.padEnd(14)} ${f(p.tappable)}     ${f(p.right)}      ${f(p.w100)}      ${f(p.w250)}${route.startsWith('bar') || cond.startsWith('xml') ? '' : `      ${f(p.occ)}      ${f(p.both)}`}`);
+      log(`  ${route.padEnd(14)} ${f(p.tappable)}     ${f(p.right)}      ${f(p.w100)}      ${f(p.w250)}${route.startsWith('bar') || cond.startsWith('xml') ? '' : `      ${f((100 * p.soundsOk) / p.sounds)}      ${f((100 * p.twiceOk) / p.twice)}`}`);
     }
     if (rows[0].barStart) { const b = pool(rows, (r) => r.barStart); log(`  bar box, as a control of its own (${rows.reduce((n, r) => n + r.barStart.n, 0)} boxes): right first note ${f(b.right)}  within 250 ms ${f(b.w250)}  within 1 s ${f(b.w1000)}`); }
     if (rows[0].others) log(`  heads of OTHER movements on these pages: ${sum2(rows, 'n')} found, ${sum2(rows, 'timed')} given a time`);
