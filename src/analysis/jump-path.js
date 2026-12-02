@@ -43,7 +43,10 @@ export const JUMP_DEFAULTS = Object.freeze({
   jump: 80,          // a longer one: under this the wrong notes of one take (mn-wrong-2222) sent it to another copy of the passage
   startAt: 6,        // beginning anywhere but at the first note
   // belief
-  takeQuality: 0.95, runQuality: 0.7, minRun: 6,
+  takeQuality: 1.45, runQuality: 0.7, minRun: 6, shortQuality: 1.2,
+  nearAgain: 6,      // the take is read a second time with short jumps at this price (a short passage over and over), and
+  startAgain: 2,     // beginning anywhere at this one (the second of two copies), ...
+  againGain: 0.2,    // ... and that reading stands where it is believed this much more
   passEm: 0.05, passRise: 0.45, passSteps: 2.5, passRun: 6, // a stretch of notes the path only ran through (`unheard`)
   // times
   lead: 0.06,        // seconds of recording before a run that belong to it
@@ -190,7 +193,10 @@ export function jumpPath({ F, events, heard = [], samples, sampleRate, options =
   for (const v of visits) { sounding += v.to - v.from + 1; if (v.how !== 5) n++; }
   const scale = Math.max(o.scaleMin, Math.min(1, (o.noteFrames * n) / Math.max(1, sounding)));
   if (scale < 0.95) ({ visits, score } = viterbi({ ems, rises, cls, M, T, o, scale }));
-  return { visits, at, tOf, ems, cls, rises, T, score, scale, hop: F.hop * step };
+  // the same evidence read again with other prices
+  const again = (more) => ({ ...path, ...viterbi({ ems, rises, cls, M, T, o: { ...o, ...more }, scale }) });
+  const path = { visits, at, tOf, ems, cls, rises, T, score, scale, hop: F.hop * step, again };
+  return path;
 }
 
 // Runs of the path: what was played from one jump to the next. [{ first, last (events), from, to (seconds), visits }]
@@ -218,8 +224,11 @@ function cut(F, from, to) {
 // WAS THIS RUN PLAYED? A path can always be drawn: any recording has some of the right pitches somewhere. What another
 // piece does not have is every note beginning where the path turns to it (rise), sounding for as long as the path stays on
 // it (few `thin` notes), and being the best pitch of the score to be on (share). 0 to 2; a real run is about 1.45, a run
-// of another piece about 0.8 (tools/free-bench.mjs --control wrong, design).
-function believe(path, runs, o) {
+// of another piece about 0.8 (tools/free-bench.mjs --control wrong, design). A WHOLE TAKE is asked one thing more, of a
+// witness that has nothing to do with the frames: how much of what the segmenter heard is what the path says (`told`, 0 to
+// 1, added). About 0.85 for a real take however short, 0.2 for another piece; by the frames alone one in ten short takes
+// (5-30 notes) was refused at the same strictness (design, 2026-12-02).
+function believe(path, runs, o, heard, pitchesOf) {
   const top = new Float32Array(path.T);
   for (const em of path.ems) for (let t = 0; t < path.T; t++) if (em[t] > top[t]) top[t] = em[t];
   let sum = 0; let all = 0;
@@ -237,10 +246,31 @@ function believe(path, runs, o) {
     sum += run.quality * n; all += n;
     run.count = n;
   }
-  const quality = all ? sum / all : 0;
+  const quality = (all ? sum / all : 0) + told(path, heard, pitchesOf);
   if (quality < o.takeQuality) return { kept: [], quality };
-  const kept = runs.filter((r) => r.quality >= o.runQuality && r.count >= o.minRun);
-  return { kept: kept.length ? kept : runs.length === 1 ? runs : [], quality };
+  const good = runs.filter((r) => r.quality >= o.runQuality);
+  const long = good.filter((r) => r.count >= o.minRun);
+  // a run too short to be believed by itself is, as another playing of what one that is long enough has played
+  const kept = good.filter((r) => r.count >= o.minRun || (r.count >= 3 && r.quality >= o.shortQuality && long.some((x) => x.first <= r.first && r.last <= x.last)));
+  // a bar or two over and over may have no run that long: then the ones there are
+  return { kept: kept.length ? kept : runs.length === 1 ? runs : good.filter((r) => r.count >= 3), quality };
+}
+
+// The share of the heard time (of sounds of 50 ms and more) during which the path is on a note of that pitch. Nothing heard
+// at all says nothing, either way.
+function told(path, heard, pitchesOf) {
+  const spans = path.visits.map((v) => ({ from: path.at(v.from), to: path.at(v.to) + path.hop, pitches: pitchesOf(v.e) }));
+  let all = 0; let on = 0; let k = 0;
+  for (const n of [...heard].sort((a, b) => a.start - b.start)) {
+    const end = n.end ?? n.start;
+    if (!Number.isFinite(n.midi) || !(end - n.start >= 0.05)) continue;
+    all += end - n.start;
+    while (k < spans.length && spans[k].to <= n.start) k++;
+    for (let j = k; j < spans.length && spans[j].from < end; j++) {
+      if (spans[j].pitches.some((p) => Math.abs(p - n.midi) < 0.6)) on += Math.max(0, Math.min(end, spans[j].to) - Math.max(n.start, spans[j].from));
+    }
+  }
+  return all > 0 ? on / all : 0.5;
 }
 
 // Stretches of a run the path only passed THROUGH: several written notes running, each a step or two long, none of them
@@ -343,10 +373,19 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   const F = evidence ?? frameEvidence(samples, sampleRate, pitches, o.gap);
   const events = eventsOf(notes);
   for (const ev of events) ev.pitchRows = [...new Set(ev.notes.map((i) => row.get(notes[i].midi)))];
-  const path = jumpPath({ F, events, heard, samples, sampleRate, options: o });
+  let path = jumpPath({ F, events, heard, samples, sampleRate, options: o });
   if (!path) return { clicks: none(), stats: { runs: [] } };
-  const runs = runsOf(path);
-  const { kept, quality } = believe(path, runs, o);
+  const pitchesOf = (e) => events[e].pitchRows.map((r) => F.midis[r]);
+  let runs = runsOf(path);
+  let { kept, quality } = believe(path, runs, o, heard, pitchesOf);
+  // A passage practised over and over: where the jumps are short the path may rather run through a dozen notes nobody played
+  // than pay for one, and the same at the beginning. Read again with both cheap; a take that is not believed as it stands is not asked twice.
+  if (kept.length && o.nearAgain < o.near) {
+    const other = path.again({ near: o.nearAgain, startAt: Math.min(o.startAt, o.startAgain) });
+    const its = runsOf(other);
+    const says = believe(other, its, o, heard, pitchesOf);
+    if (says.kept.length && says.quality > quality + o.againGain) { path = other; runs = its; ({ kept, quality } = says); }
+  }
   if (!kept.length) return { clicks: none(), stats: { runs: [], quality, score: path.score } };
   runs.splice(0, runs.length, ...kept);
   const whole = runs.length === 1 && runs[0].first <= o.slack && runs[0].last >= events.length - 1 - o.slack;

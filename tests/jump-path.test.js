@@ -122,6 +122,72 @@ describe('one path with jumps (jump-path.js)', () => {
   });
 });
 
+// What is practised most: a bar or two over and over, few pitches, notes written again at the same pitch.
+describe('short phrases and little material', () => {
+  const scale = [48, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72];
+  const walk = (n, seed) => {
+    let x = seed; let at = 7;
+    return Array.from({ length: n }, () => {
+      x = (x * 1103515245 + 12345) % 2147483648;
+      const by = [-3, -2, -1, 1, 2, 4][Math.floor((x / 2147483648) * 6)];
+      at += at + by < 0 || at + by > 14 ? -by : by;
+      return scale[at];
+    });
+  };
+  // played evenly at 0.3 s a note, a breath of 0.4 s before every return
+  const perform = (midis, order) => {
+    let t = 0.5;
+    return order.map((i, k) => {
+      if (k && i <= order[k - 1]) t += 0.4;
+      const n = { i, midi: midis[i], start: t, end: t + 0.27 };
+      t += 0.3;
+      return n;
+    });
+  };
+  const clicksOf = (midis, played) => solve(played, { notes: midis.map((midi, k) => ({ midi, onsetBeats: k, durBeats: 1 })), options: { jumps: {} } });
+
+  for (const [len, times] of [[6, 3], [8, 2], [8, 4], [12, 2], [16, 3]]) {
+    it(`a phrase of ${len} notes played ${times} times: both the playings and the rest of the tune`, () => {
+      let all = 0; let hit = 0; let pressed = 0; let presses = 0; let ghosts = 0;
+      const seeds = [7, 11, 23, 42, 77, 101, 999, 1234];
+      for (const seed of seeds) {
+        const midis = walk(60, seed);
+        const played = perform(midis, Array.from({ length: times }, () => range(20, 20 + len)).flat());
+        const clicks = clicksOf(midis, played);
+        for (const p of played) { all++; if (near(clicks[p.i].times, p.start)) hit++; }
+        for (const i of range(20, 20 + len)) { presses++; if (clicks[i].start !== null && played.some((p) => p.i === i && Math.abs(p.start - clicks[i].start) < 0.15)) pressed++; }
+        ghosts += clicks.filter((c, i) => c.start !== null && (i < 20 || i >= 20 + len)).length;
+      }
+      expect(pressed / presses).toBeGreaterThanOrEqual(0.98); // a press goes to a playing
+      expect(hit / all).toBeGreaterThanOrEqual(0.95);         // every playing is there (the note at a breath may be taken for the one before it)
+      expect(ghosts).toBeLessThanOrEqual(seeds.length);       // 60 - len notes a tune nobody played
+    });
+  }
+
+  it('the middle of a tune whose beginning has the same pitches', () => {
+    const midis = [60, 60, 67, 67, 69, 69, 67, 65, 65, 64, 64, 62, 62, 60, 67, 67, 65, 65, 64, 64, 62, 67, 67, 65, 65, 64, 64, 62, 60, 60, 67, 67, 69, 69, 67, 65, 65, 64, 64, 62, 62, 60];
+    const played = perform(midis, range(14, 28));
+    const clicks = clicksOf(midis, played);
+    for (const p of played) expect(near(clicks[p.i].times, p.start)).toBe(true);
+    for (const i of [...range(0, 14), ...range(28, 42)]) expect(clicks[i].start).toBeNull();
+  });
+
+  it('few pitches, played whole: no note is refused', () => {
+    const buns = [64, 62, 60, 64, 62, 60, 60, 60, 60, 60, 62, 62, 62, 62, 64, 62, 60];
+    const alberti = Array.from({ length: 8 }, () => [48, 55, 52, 55]).flat();
+    for (const midis of [buns, alberti, Array(24).fill(60), Array.from({ length: 32 }, (_, k) => 60 + 2 * (k % 2))]) {
+      expect(clicksOf(midis, perform(midis, range(0, midis.length)).map((p, k) => ({ ...p, start: 0.5 + k * 0.3, end: 0.77 + k * 0.3 }))).filter((c) => c.start === null)).toEqual([]);
+    }
+  });
+
+  it('a short take is believed on what was heard too: another piece in the same key is still nothing', () => {
+    const midis = walk(60, 42);
+    const other = walk(200, 4321).slice(150, 170).map((m) => m + 1);
+    const clicks = clicksOf(midis, perform(other, range(0, 20)));
+    expect(clicks.filter((c) => c.start !== null)).toEqual([]);
+  });
+});
+
 describe('the option, in scan-sync.js and the app', () => {
   it('without it nothing changes, and without audio it is the old estimate', () => {
     const heads = NOTES.map((n, i) => ({ page: 0, x: i, y: 0, midi: n.midi }));
