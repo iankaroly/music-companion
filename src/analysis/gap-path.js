@@ -33,6 +33,8 @@ export const GAP_DEFAULTS = Object.freeze({
   hopSeconds: 0.0116,
   a4: 440,             // the reference the score's pitches are read against
   tuning: 0,           // cents added to it; 'recording' = measured from the take's own audio (recordingTuning)
+  lowFrameSeconds: 0,  // a longer frame (s) for the pitches below `lowBelowHz`; 0 = one frame for every pitch
+  lowBelowHz: 130,     // at 93 ms the Hann lobe is 2 / 0.093 = 21 Hz from centre to zero: below 130 Hz neither the 1st nor the 2nd partial of two neighbouring semitones is that far apart
   harmonics: 8,
   halfCents: 25,       // a harmonic peak is searched within this many cents of where the pitch puts it
   whiten: 80,          // bins either side that the spectrum is divided by (timbre and the room, not the note)
@@ -56,13 +58,19 @@ export const GAP_DEFAULTS = Object.freeze({
 });
 
 // NAMED SETS OF NUMBERS, asked for with `options.preset`; anything else in `options` still wins over the set.
-// 'short': the 93 ms frame and the take's own tuning. A short frame's evidence rises faster across a true start, so
-// an anchor is asked for a bigger rise than at 186 ms. Measured on the design sets (handover, "SHORT FRAME"): every
-// instrument, slow music too, so there is no switch by speed. A frame chosen per passage was built and was worse.
+// 'short': a 93 ms frame for pitches from 130 Hz up and 186 ms for those below, and the take's own tuning. A short
+// frame's evidence rises faster across a true start, so an anchor is asked for a bigger rise than at 186 ms.
+// Better on most design sets and worse on some (rhythm07 and head by RIGHT0, head, mid and restart by @100: handover,
+// "SHORT FRAME"), so it is off unless asked for. Choosing the frame per PASSAGE, by speed, was built and was worse.
+// The tuning is for a take away from A440; on the design sets, which are near it, it buys nothing measurable.
 export const GAP_PRESETS = Object.freeze({
-  short: Object.freeze({ frameSeconds: 0.093, confirmRise: 0.5, tuning: 'recording' }),
+  short: Object.freeze({ frameSeconds: 0.093, lowFrameSeconds: 0.186, confirmRise: 0.5, tuning: 'recording' }),
 });
-const settings = (options = {}) => ({ ...GAP_DEFAULTS, ...(GAP_PRESETS[options.preset] ?? {}), ...options });
+const settings = (options) => {
+  // null, and a key whose value is undefined (an `a4` nobody knows), mean "the default"
+  const given = Object.fromEntries(Object.entries(options ?? {}).filter(([, v]) => v !== undefined));
+  return { ...GAP_DEFAULTS, ...(GAP_PRESETS[given.preset] ?? {}), ...given };
+};
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 
@@ -176,8 +184,10 @@ export function recordingTuning(samples, sampleRate, midis, { a4 = 440, targetRa
 // score from the next. The sweep on the DESIGN recordings (frame 93 / 186 / 372 ms) put the CLICK@100 within a point
 // of each other and CLICK@50 4 points higher at 186 ms; the start of an event is not read off one frame's value but
 // off where the evidence RISES across several, so the length blurs the edge without moving its middle.
-// 2026-12-02: the free bench, with RIGHT0 (a constant delay taken off) and twelve instruments, says otherwise: 93 ms
-// with the recording's tuning is better at every constant delay on every set (GAP_PRESETS.short, off by default).
+// 2026-12-02, free bench (RIGHT0, @50z, twelve instruments): with 93 ms (GAP_PRESETS.short) the starts lie closer
+// together around their delay on most sets, urmp and expressive most of all, for all but the low pitches; it is NOT
+// better everywhere, and as the app uses the clicks (no delay taken off) @50 is 1-3 points lower on the MusicNet sets
+// at their own speed (whose labels are 25-40 ms early).
 //
 // Evidence for each pitch in `midis`, every frame: { hop (s), frames, centre(f) (s), ev[pitch][frame], flux[frame] },
 // each pitch normalised to its own 98th percentile over the take, so a pitch the instrument plays quietly and one
@@ -187,61 +197,73 @@ export function frameEvidence(samples, sampleRate, midis, options = {}) {
   const { x, factor, rate } = decimated(samples, sampleRate, o.targetRate);
   const m = x.length;
   const N = frameLength(o.frameSeconds, rate);
-  const Z = N * 2; // zero padded: bins every rate / Z
   const hop = Math.max(1, Math.round(o.hopSeconds * rate));
   const frames = Math.max(0, Math.floor((m - N) / hop) + 1);
-  const win = hann(N);
-  const fft = makeFft(Z);
-  const re = new Float64Array(Z);
-  const im = new Float64Array(Z);
-  const bins = Z / 2;
-  const binHz = rate / Z;
-  const csum = new Float64Array(bins + 1);
-  const mag = new Float32Array(bins);
-  const white = new Float32Array(bins);
-  const prev = new Float32Array(bins);
   const ps = midis.length;
   const cents = o.tuning === 'recording' ? recordingTuning(samples, sampleRate, midis, o).cents : o.tuning;
   const reference = o.a4 * 2 ** (cents / 1200);
   const raw = Array.from({ length: ps }, () => new Float32Array(frames));
   const flux = new Float32Array(frames);
-  const plan = midis.map((mi) => {
-    const f0 = hz(mi, reference);
-    const list = [];
-    for (let h = 1; h <= o.harmonics; h++) {
-      const f = f0 * h;
-      if (f > 0.45 * rate) break;
-      const lo = Math.max(1, Math.floor((f * 2 ** (-o.halfCents / 1200)) / binHz));
-      const hi = Math.min(bins - 2, Math.ceil((f * 2 ** (o.halfCents / 1200)) / binHz));
-      if (hi < lo) continue;
-      list.push({ lo, hi, w: 1 / Math.sqrt(h) });
+  // One pass over the take with frames of `len` samples, filling the rows `rows`. The frames of every length are
+  // centred at the same instants (those of the N-sample frame), so a longer one only looks further on both sides.
+  const pass = (len, rows, withFlux) => {
+    const Z = len * 2; // zero padded: bins every rate / Z
+    const win = hann(len);
+    const fft = makeFft(Z);
+    const re = new Float64Array(Z);
+    const im = new Float64Array(Z);
+    const bins = Z / 2;
+    const binHz = rate / Z;
+    const csum = new Float64Array(bins + 1);
+    const mag = new Float32Array(bins);
+    const white = new Float32Array(bins);
+    const prev = new Float32Array(bins);
+    const plan = rows.map((p) => {
+      const f0 = hz(midis[p], reference);
+      const list = [];
+      for (let h = 1; h <= o.harmonics; h++) {
+        const f = f0 * h;
+        if (f > 0.45 * rate) break;
+        const lo = Math.max(1, Math.floor((f * 2 ** (-o.halfCents / 1200)) / binHz));
+        const hi = Math.min(bins - 2, Math.ceil((f * 2 ** (o.halfCents / 1200)) / binHz));
+        if (hi < lo) continue;
+        list.push({ lo, hi, w: 1 / Math.sqrt(h) });
+      }
+      return list;
+    });
+    const wsum = plan.map((l) => l.reduce((a, b) => a + b.w, 0) || 1);
+    const before = (len - N) / 2;
+    for (let f = 0; f < frames; f++) {
+      const at = f * hop - before;
+      for (let i = 0; i < len; i++) { const k = at + i; re[i] = k >= 0 && k < m ? x[k] * win[i] : 0; im[i] = 0; }
+      for (let i = len; i < Z; i++) { re[i] = 0; im[i] = 0; }
+      fft(re, im);
+      csum[0] = 0;
+      for (let k = 0; k < bins; k++) { mag[k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]); csum[k + 1] = csum[k] + mag[k]; }
+      const wb = o.whiten;
+      let fl = 0;
+      for (let k = 0; k < bins; k++) {
+        const a = Math.max(0, k - wb); const b = Math.min(bins, k + wb + 1);
+        const bg = (csum[b] - csum[a]) / (b - a) + 1e-9;
+        white[k] = Math.sqrt(Math.min(mag[k] / bg, 25));
+      }
+      if (withFlux) {
+        if (f > 0) for (let k = 0; k < bins; k++) { const d = white[k] - prev[k]; if (d > 0) fl += d; }
+        flux[f] = fl;
+        prev.set(white);
+      }
+      for (let q = 0; q < rows.length; q++) {
+        let s = 0;
+        for (const { lo, hi, w } of plan[q]) { let best = 0; for (let k = lo; k <= hi; k++) if (white[k] > best) best = white[k]; s += w * best; }
+        raw[rows[q]][f] = s / wsum[q];
+      }
     }
-    return list;
-  });
-  const wsum = plan.map((l) => l.reduce((a, b) => a + b.w, 0) || 1);
-  for (let f = 0; f < frames; f++) {
-    const at = f * hop;
-    for (let i = 0; i < N; i++) { re[i] = x[at + i] * win[i]; im[i] = 0; }
-    for (let i = N; i < Z; i++) { re[i] = 0; im[i] = 0; }
-    fft(re, im);
-    csum[0] = 0;
-    for (let k = 0; k < bins; k++) { mag[k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]); csum[k + 1] = csum[k] + mag[k]; }
-    const wb = o.whiten;
-    let fl = 0;
-    for (let k = 0; k < bins; k++) {
-      const a = Math.max(0, k - wb); const b = Math.min(bins, k + wb + 1);
-      const bg = (csum[b] - csum[a]) / (b - a) + 1e-9;
-      white[k] = Math.sqrt(Math.min(mag[k] / bg, 25));
-    }
-    if (f > 0) for (let k = 0; k < bins; k++) { const d = white[k] - prev[k]; if (d > 0) fl += d; }
-    flux[f] = fl;
-    prev.set(white);
-    for (let p = 0; p < ps; p++) {
-      let s = 0;
-      for (const { lo, hi, w } of plan[p]) { let best = 0; for (let k = lo; k <= hi; k++) if (white[k] > best) best = white[k]; s += w * best; }
-      raw[p][f] = s / wsum[p];
-    }
-  }
+  };
+  const L = o.lowFrameSeconds > 0 ? frameLength(o.lowFrameSeconds, rate) : N;
+  const isLow = midis.map((mi) => L > N && hz(mi, reference) < o.lowBelowHz);
+  const rowsWhere = (low) => midis.map((_, p) => p).filter((p) => isLow[p] === low);
+  pass(N, rowsWhere(false), true);
+  if (isLow.includes(true)) pass(L, rowsWhere(true), false);
   const ev = raw.map((arr) => {
     const sorted = Float32Array.from(arr).sort();
     const top = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.98))] || 1;

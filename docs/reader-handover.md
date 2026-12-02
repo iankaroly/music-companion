@@ -6728,20 +6728,33 @@ a usable uncertainty flag and is not wired to the UI. Known weakness: a note rep
 before it (tests/gap-path.test.js). On hard accompanied material the gate keeps 7% of events as anchors, so there it
 is mostly a frame-level path, not a hybrid.
 
-## SHORT FRAME (gap-path.js `preset: 'short'`, off by default) — 93 ms comb frame, the recording's own tuning
+## SHORT FRAME (gap-path.js `preset: 'short'`, off by default) — 93 ms comb frame (186 ms under 130 Hz), the recording's own tuning
 
-`hybrid: { preset: 'short' }` (bench: `--opts '{"preset":"short"}'`) = `frameSeconds` 0.093, `tuning: 'recording'`, `confirmRise` 0.5.
-The tuning is a circular mean of the spectral peaks at the score's pitches (`recordingTuning`, audio only): within 1-3 cents of
-the reference at the median on MusicNet, Bach and urmp, 6 on expressive; the worst of 92 takes is 12 off (references on a 6 cent grid). `frameEvidence` also takes
-`a4`; nothing in the app passes the player's own A to it yet (a whole-semitone A such as 415 needs that).
-MEASURED, design, full length, RIGHT0 before -> after: mn-plain 77.5 -> 79.9, x1.5 84.2 -> 85.5, x2 87.8 -> 90.4, x2-norhythm
-85.4 -> 88.4, x2-norhythm-mistakes 81.7 -> 85.7, urmp 79.2 -> 90.9 (all twelve instruments up), expressive-written 75.2 -> 89.3,
-Bach @100 92.7 -> 93.0. Leak 0 of 185195. CPU of `frameEvidence` halves (1.2 -> 0.6 s per minute of audio, one core).
-WORSE BY THE TABLE: rhythm07 RIGHT0 70.5 -> 67.0 (@50z 58.2 -> 65.3), head RIGHT0 -2.3 and @100 -1.1, skip RIGHT0 -0.5, mid @50z
--2.9 and @100 -1.2, rhythm03 @50z -2.2, restart @100 -0.4, rubato @100 -0.5. The signed median moves 4-10 ms later on those, and a set's RIGHT0 is read at
-its own median; with ONE common delay taken off both runs RIGHT is up on every set (+0.8 to +15.9, rhythm07 +3.3 to +3.6; window = the note's own length); @50 so read is down on head -1.3 and mid -0.9. The
-@100 drops are real and small. REAL FAST: mn-plain under 100 ms WORSE (77.7 -> 73.9, 238 notes), urmp under
-100 ms better (91.8 -> 93.2, RIGHT 58.5 -> 86.0), Bach the same: "very fast works" still cannot be said.
+`hybrid: { preset: 'short' }` (bench: `--opts '{"preset":"short"}'`) = `frameSeconds` 0.093, `lowFrameSeconds` 0.186 for the pitches
+under `lowBelowHz` 130, `tuning: 'recording'`, `confirmRise` 0.5. `frameEvidence` also takes `a4`; nothing in the app passes the
+player's own A to it yet (a whole-semitone A such as 415 needs that).
+MEASURED, design, full length, RIGHT0 / @50z / @100, change from the 186 ms hybrid: x2 +2.3 / +2.0 / +0.1, x2-norhythm +2.9 / +2.1 / +0.6,
+x2-norhythm-mistakes +4.0 / +2.3 / +0.5, x1.5 +1.3 / +2.2 / +0.7, mn-plain +1.8 / +1.1 / +0.6, urmp 79.2 -> 90.3 (+11.1) / +6.2 / +0.8 (all twelve
+instruments up by RIGHT0), expressive-written +14.1 / +10.1 / +1.3, Bach @100 +0.3. Leak 0 of 185195. Control wrong, RIGHT: mn-plain 0.8, urmp 0.4.
+THE GAIN IS TIGHTER PLACING, NOT MORE NOTES FOUND. At each run's own best constant delay (approximate RIGHT) it is +0.9 urmp,
++0.5 x2, +1.5 x2-norhythm-mistakes, -0.6 restart, -0.2 norhythm and skip, -0.1 mix and silence; @50 there is up on every set but mid (0.0) (urmp
++5.5, expressive +11.4, x2 +1.9); @100 there is down on head -1.3, restart -0.5, mid and rhythm03 -0.1. At zero delay, which is what the app uses, raw @50
+is LOWER on the MusicNet sets at their own speed (mn-plain 51.1 -> 49.8, head 44.2 -> 41.2, restart 44.2 -> 42.6), raw RIGHT up or equal but restart
+84.6 -> 84.1, skip 83.7 -> 83.4 (MusicNet labels are 25-40 ms early). It is NOT better at every constant delay, nor on every set.
+WORSE BY THE TABLE: rhythm07 RIGHT0 70.5 -> 67.2 (@50z 58.2 -> 65.3, @100 +1.3), head RIGHT0 -2.3 and @100 -0.9, mid @50z -2.8 and @100 -0.7,
+restart @100 -0.3. rhythm07 is a lumpy median; head and restart are down at any delay. Recording 2220 (cello) is unstable: @100 head
+56.5 -> 23.5 (85 notes, the click a steady 220 ms late), rhythm03 63.8 -> 55.5, norhythm 52.5 -> 44.7, skip 50.4 -> 44.3, mix 57.6 -> 50.8,
+mistakes 62.7 -> 57.1, restart 38.9 -> 34.8, but x1.5, x2 and x2-norhythm-mistakes +0.5 to +5. "A player who ignores the written rhythm, on that take" is not shown to work.
+LOW NOTES. 93 ms ALONE loses low notes whose upper partials are weak (synthetic, 3 partials, top pitch right of 32: E1 31 -> 19, G1 32 -> 28, A1
+32 -> 25, C2 32 -> 29) and urmp under MIDI 47 (@100 92.8 -> 87.6 under MIDI 40, n 97; 90.1 -> 87.6 from 40 to 46, n 395; tuba 97.3 -> 95.0). With the
+long frame under 130 Hz: synthetic E1 31 and 32 of 32 elsewhere, urmp 91.8 and 92.9, tuba 97.7. No real double bass and no voice measured. The cutoff is the pitch below
+which 93 ms cannot separate the 1st or 2nd partial of two neighbouring semitones; 90, 130 and 180 Hz were tried on design (180: mix @100 -0.9).
+TUNING. Within 1-3 cents of the reference at the median on MusicNet, Bach and urmp, 6 on expressive; the worst of 92 takes is 12 off (references on
+a 6 cent grid). Takes on design sit near A440, so it BUYS NOTHING MEASURABLE there (urmp and plain +0.2, expressive-violin -0.8) and can report -1 to
+-3 cents on a synthetic in-tune take. It is in the preset for takes away from A440, which are not on the bench.
+VERY FAST. REAL FAST under 100 ms, @100: mn-plain 77.7 -> 73.9 (238 notes; all in recording 2241), urmp 91.8 -> 93.2 (207 notes), Bach same, pooled 82.1 -> 81.6.
+Notes under 60 ms at x2 not more found. "Very fast works" still cannot be said. CPU of `frameEvidence`: 0.87 -> 0.45 s per minute of audio without low
+notes (2244), 0.83 -> 1.15 with them (2220), busy machine.
 TRIED AND NOT KEPT: the short frame only where the events come closer than 0.15 / 0.25 / 0.4 s (twice the time, urmp +0.6 /
 +1.5 / +5.6 instead of +11.7); only in the gaps, or only at the anchors (gaps alone gets most of it at more than twice the time); the mean of both frames;
 46 ms (no better); whitening 40 bins (no better); `confirmRise` 0.3 (worse), 0.6 and 0.7 (urmp and x2 a little better, restart and

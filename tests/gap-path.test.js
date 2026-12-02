@@ -136,6 +136,26 @@ describe('the short frame and the tuning of the recording (preset: short)', () =
     expect(recordingTuning(new Float32Array(10), RATE, midis).cents).toBe(0);
   });
 
+  it('an accompaniment off the score, tuned otherwise and louder, does not vote on the tuning', () => {
+    const line = [57, 60, 64]; const midis = line;
+    const x = new Float32Array(RATE * 15);
+    for (let i = 0; i < x.length; i++) {
+      const t = i / RATE;
+      x[i] = 0.1 * Math.sin(2 * Math.PI * hz(line[Math.floor(t * 2) % 3] + 0.2) * t);
+      x[i] += 0.4 * Math.sin(2 * Math.PI * hz(78.6) * t); // 60 cents above a pitch the score does not have
+    }
+    expect(Math.abs(recordingTuning(x, RATE, midis).cents - 20)).toBeLessThan(3);
+  });
+
+  it('options null, and a key that is undefined, mean the default', () => {
+    const plain = frameEvidence(AUDIO, RATE, [57, 60]);
+    for (const o of [null, { a4: undefined }, { tuning: undefined }, { frameSeconds: undefined }]) {
+      expect(frameEvidence(AUDIO, RATE, [57, 60], o).ev).toEqual(plain.ev);
+    }
+    const ask = (options) => hybridClicks({ samples: AUDIO, sampleRate: RATE, notes: NOTES, baseline: baseline(), options }).clicks;
+    expect(ask(null)).toEqual(ask(undefined));
+  });
+
   it('a take sharp of A440 is heard as the same take in tune would be', () => {
     const audio = tuned(40);
     const midis = [57, 59, 60, 62, 64, 65, 66, 67, 69];
@@ -149,6 +169,37 @@ describe('the short frame and the tuning of the recording (preset: short)', () =
     const f = 40;
     // and a player's own reference pitch reaches the comb too
     expect(frameEvidence(audio, RATE, [57], { a4: 440 * 2 ** (40 / 1200) }).ev[0][f]).toBeCloseTo(frameEvidence(audio, RATE, [57], { tuning: 40 }).ev[0][f], 6);
+  });
+
+  // E1 to G#1, with no partial above the third: the bottom of a double bass
+  it('tells neighbouring low semitones apart, which the short frame alone does not', () => {
+    const base = 28; const steps = Array.from({ length: 32 }, (_, k) => (k * 3) % 5);
+    const x = new Float32Array(RATE * 16);
+    steps.forEach((d, k) => {
+      for (let i = Math.floor(k * 0.5 * RATE); i < (k + 1) * 0.5 * RATE; i++) {
+        const t = i / RATE - k * 0.5;
+        for (let h = 1; h <= 3; h++) x[i] += (0.1 * Math.sin(2 * Math.PI * hz(base + d) * h * t + h) * Math.min(1, t / 0.005) * Math.exp(-t)) / h;
+      }
+    });
+    let seed = 1; // a little noise, as a room has
+    for (let i = 0; i < x.length; i++) { seed = (seed * 16807) % 2147483647; x[i] += 0.002 * (seed / 1073741824 - 1); }
+    const right = (o) => {
+      const F = frameEvidence(x, RATE, [0, 1, 2, 3, 4].map((d) => base + d), o);
+      return steps.filter((d, k) => F.top1row[Math.round((k * 0.5 + 0.25 - F.frameSeconds / 2) / F.hop)] === d).length;
+    };
+    expect(right({ preset: 'short', lowFrameSeconds: 0 })).toBeLessThan(26);
+    expect(right({ preset: 'short' })).toBeGreaterThanOrEqual(29);
+    expect(right({ preset: 'short' })).toBeGreaterThanOrEqual(right({}) - 1); // what the 186 ms frame gets
+  });
+
+  it('gives a pitch from 130 Hz up the same evidence with and without the long frame for the low ones', () => {
+    const one = (o) => frameEvidence(AUDIO, RATE, [40, 57, 60], { frameSeconds: 0.093, ...o });
+    const a = one({}); const b = one({ lowFrameSeconds: 0.186 });
+    expect(b.ev[1]).toEqual(a.ev[1]);
+    expect(b.ev[2]).toEqual(a.ev[2]);
+    expect(b.flux).toEqual(a.flux);
+    expect(b.ev[0]).not.toEqual(a.ev[0]);
+    expect(b.frames).toBe(a.frames);
   });
 
   // 14 notes a second between the two anchors: each note is shorter than half the 186 ms frame
@@ -171,7 +222,7 @@ describe('the short frame and the tuning of the recording (preset: short)', () =
   });
 
   it('what the preset changes is written in one place and an explicit number still wins', () => {
-    expect(GAP_PRESETS.short).toEqual({ frameSeconds: 0.093, confirmRise: 0.5, tuning: 'recording' });
+    expect(GAP_PRESETS.short).toEqual({ frameSeconds: 0.093, lowFrameSeconds: 0.186, confirmRise: 0.5, tuning: 'recording' });
     expect(frameEvidence(AUDIO, RATE, [57], { preset: 'short' }).frameSeconds).toBeCloseTo(0.093, 3);
     expect(frameEvidence(AUDIO, RATE, [57], { preset: 'short', frameSeconds: 0.186 }).frameSeconds).toBeCloseTo(0.186, 3);
     expect(GAP_DEFAULTS.frameSeconds).toBe(0.186);
