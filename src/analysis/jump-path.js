@@ -1,169 +1,196 @@
-// ONE PATH WITH JUMPS: a take that starts anywhere, stops anywhere, pauses, goes back, skips ahead.
-export const JUMP_DEFAULTS = Object.freeze({
-  step: 2,
-  theta: 0.5, chordTop: 1, evWeight: 1, evTop: 1,
-  heardWeight: 0.2, heardMiss: 0.1,
-  quietDb: 40, quiet: 0.3,
-  advance: 1.3, durLog: 0, localLog: 0, localSpan: 1, noteFrames: 9, scaleMin: 0.2, heardOn: 0.1, onset: 3, skip: 2.5, rest: 0.6,
-  jump: 60, near: 20, nearSpan: 96, startAt: 6, lead: 0.06, slack: 2, gap: {}, anchorNear: 0, anchorFar: 0.4, anchorAt: 0.05, nominal: true,
-  takeQuality: 1, runQuality: 0.7, minRun: 6, passEm: 0.05, passRise: 0.45, passSteps: 2.5, passRun: 6,
-  strayLow: 0.5, strayHigh: 0.9, trustMin: 0.4, strayNear: 0.12,
-});
+// ONE PATH WITH JUMPS: a take that begins anywhere, stops anywhere, pauses, goes back, skips ahead.
+//
+// WHY. The pairing and the hybrid (gap-path.js) both take for granted that the recording is the score from its first note
+// to its last. A minute of a four-minute piece is then stretched over all four, and a note played twice has one time.
+//
+// HOW (plain JS, no model, no training; 0.1 s per minute of audio on a laptop on top of the evidence):
+//   1. ONE VITERBI PATH over the whole take, in steps of two evidence frames (23 ms). Its states are "note e sounds",
+//      "stopped at note e" (silence, noise, a sound that is not the score) and "not on the score at all". It may stay, go on
+//      to the next note, step over one, stop and carry on, or JUMP: a short one (back or forward, `near`) or a long one
+//      (`jump`). It may begin and end at any note. Pitch order decides: no note is charged for how long it lasts.
+//   2. What moves it: the frame evidence of the note's pitches, what the segmenter heard (a weak vote: the frames are the
+//      better witness), and above all whether that evidence RISES where the path turns to a note. Going on to a note that
+//      does not begin costs more than it pays, which is what stops the path from running through notes nobody played.
+//   3. BELIEF. A path can be drawn through any recording. `believe` throws out a run, or the whole take, that has not the
+//      shape of something played (another piece, a resonance after the last note).
+//   4. TIMES. Each run (from one jump to the next) is a piece of score and a piece of recording that belong together, and is
+//      handed to the pairing, the estimate and the gap path exactly as if it were a take of its own. The path's own times
+//      come along as a second place to look (`nominal`), as a veto on an anchor that is somewhere else (`anchorFar`), and,
+//      where the take has shown that it does not keep the written rhythm (`strayOf`), as how long a note is expected to last.
+//   A note no run has gets null; a note in two runs gets both times.
+//
+// WHAT IT NEVER READS: a label, a recording id, a tempo.
 import { eventsOf, riseAt, frameEvidence, hybridClicks } from './gap-path.js';
 
-export function jumpPath(args) {
-  const first = jumpPathOnce(args);
-  const o = { ...JUMP_DEFAULTS, ...args.options };
-  if (!first || !o.noteFrames) return first;
-  let steps = 0; let n = 0;
-  for (const v of first.visits) { steps += v.to - v.from + 1; if (v.how !== 5) n++; }
-  const scale = Math.max(o.scaleMin, Math.min(1, (o.noteFrames * n) / Math.max(1, steps)));
-  return scale > 0.95 ? first : jumpPathOnce({ ...args, options: { ...args.options, scale } });
-}
+export const JUMP_DEFAULTS = Object.freeze({
+  // the path
+  step: 2,           // evidence frames per step ...
+  cells: 5e7,        // ... more where the take times the score would need more bytes than this (one per note and step)
+  theta: 0.5,        // the evidence at which a step speaks neither for nor against a note
+  heardWeight: 0.2,  // the segmenter heard this note at this step
+  heardMiss: 0.1,    // ... or another one
+  heardOn: 0.1,      // ... or this note beginning here
+  quietDb: 40,       // a step this far under the take's loud end is silence: no note sounds in it
+  quiet: 0.3,
+  noteFrames: 9,     // evidence counts per NOTE: a take whose notes are longer than this many steps has it scaled down, or one
+  scaleMin: 0.2,     // three-second note could pay for a jump
+  advance: 1.3,      // going on to a note costs this ...
+  onset: 3,          // ... and pays this times how much its evidence rises here (0 to 1)
+  skip: 2.5,         // stepping over one note
+  rest: 0.6,         // stopping
+  near: 20,          // a jump of at most `nearSpan` notes: about six well-heard notes' worth
+  nearSpan: 96,
+  jump: 60,          // a longer one
+  startAt: 6,        // beginning anywhere but at the first note
+  // belief
+  takeQuality: 1, runQuality: 0.7, minRun: 6,
+  passEm: 0.05, passRise: 0.45, passSteps: 2.5, passRun: 6, // a stretch of notes the path only ran through (`unheard`)
+  // times
+  lead: 0.06,        // seconds of recording before a run that belong to it
+  slack: 2,          // a single run within this many notes of both ends is the whole piece
+  nominal: true,
+  anchorFar: 0.4,    // an anchor this far (s) from the path is not one
+  anchorAt: 0.05,    // where in time a stamp sits against the path's step
+  strayLow: 0.5, strayHigh: 0.9, // `strayOf` from "keeps the rhythm" to "does not"
+  trustMin: 0.4,     // how much the written length still says then (1 = all)
+  strayNear: 0.12,   // ... and a heard note this near (s) to the path is then an anchor, whatever the beat line says
+  gap: {},           // options of gap-path.js
+});
 
-function jumpPathOnce({ F, events, heard = [], samples, sampleRate, options = {} }) {
-  const o = { ...JUMP_DEFAULTS, ...options };
-  const M = events.length;
-  const T = Math.floor(F.frames / o.step);
-  if (!M || T < 2) return null;
-  const at = (t) => F.centre(t * o.step + (o.step - 1) / 2);
-  const tOf = (sec) => Math.round(((sec - F.frameSeconds / 2) / F.hop - (o.step - 1) / 2) / o.step);
-  // a pitch that never sounds in this take has its own noise stretched to 0..1: put it back down
+// How much each step says for each distinct pitch set of the score (`ems`) and how much it begins there (`rises`).
+function evidenceOf({ F, events, heard, samples, sampleRate, o, step, T, at, tOf }) {
+  // a pitch that never sounds in this take has its own noise stretched to 0..1 (frameEvidence): put it back down
   const med = [...F.tops].sort((a, b) => a - b)[F.tops.length >> 1];
   const gain = F.tops.map((x, p) => Math.min(1, Math.max(0, x - F.bottoms[p]) / Math.max(1e-6, 0.7 * (med - F.bottoms[p]))));
-  // what the segmenter heard at each step
   const any = new Uint8Array(T);
   const by = new Map();
   for (const n of heard) {
     const m = Math.round(n.midi);
-    if (!by.has(m)) by.set(m, new Uint8Array(T));
+    if (!by.has(m)) by.set(m, { on: new Uint8Array(T), begins: new Uint8Array(T) });
     const a = Math.max(0, tOf(n.start)); const b = Math.min(T - 1, tOf(n.end ?? n.start));
-    for (let t = a; t <= b; t++) { any[t] = 1; by.get(m)[t] = 1; }
+    for (let t = a; t <= b; t++) { any[t] = 1; by.get(m).on[t] = 1; }
+    const s = tOf(n.start);
+    for (let t = s - 1; t <= s + 1; t++) if (t >= 0 && t < T) by.get(m).begins[t] = 1;
   }
-  // loudness
-  const db = new Float32Array(T).fill(0);
-  let quietAt = -Infinity;
+  const silent = new Uint8Array(T);
   if (samples) {
+    const db = new Float32Array(T);
     const half = Math.round(0.03 * sampleRate);
     for (let t = 0; t < T; t++) {
       const c = Math.round(at(t) * sampleRate); let s = 0; let k = 0;
       for (let i = Math.max(0, c - half); i < Math.min(samples.length, c + half); i += 2) { s += samples[i] * samples[i]; k++; }
       db[t] = 10 * Math.log10(s / Math.max(1, k) + 1e-12);
     }
-    quietAt = Float32Array.from(db).sort()[Math.floor(T * 0.9)] - o.quietDb;
+    const loud = Float32Array.from(db).sort()[Math.floor(T * 0.9)];
+    for (let t = 0; t < T; t++) if (db[t] < loud - o.quietDb) silent[t] = 1;
   }
-  // how long this recording's notes last, against what is written: one number for the take (no tempo map), so that a slow
-  // movement charges more for running through its notes than a fast one does
-  const mid = (xs) => (xs.length ? xs.sort((a, b) => a - b)[xs.length >> 1] : null);
-  const starts = heard.map((n) => n.start).sort((a, b) => a - b);
-  const heardIoi = mid(starts.slice(1).map((x, k) => x - starts[k]).filter((x) => x > 0.02));
-  const beatIoi = mid(events.map((x) => x.ioi).filter((x) => x > 0));
-  const spb = heardIoi && beatIoi ? heardIoi / beatIoi : 0;
-  // EVIDENCE PER NOTE, not per second: a take of three-second notes must not be able to buy a jump with one of them
-  const scale = o.scale ?? 1;
   const classes = new Map();
-  const cls = new Int32Array(M);
+  const cls = new Int32Array(events.length);
   const ems = []; const rises = [];
-  events.forEach((ev, e) => {
-    const key = ev.pitchRows.join(',');
+  events.forEach((event, e) => {
+    const rows = event.pitchRows;
+    const key = rows.join(',');
     if (!classes.has(key)) {
       classes.set(key, ems.length);
-      const em = new Float32Array(T); const rs = new Float32Array(T);
-      const hs = [...new Set(ev.pitchRows)].map((r) => by.get(F.midis[r])).filter(Boolean);
-      const hits = new Uint8Array(T);
-      for (const n of heard) if (ev.pitchRows.some((r) => F.midis[r] === Math.round(n.midi))) { const t = tOf(n.start); for (let d = -1; d <= 1; d++) if (t + d >= 0 && t + d < T) hits[t + d] = 1; }
+      const em = new Float32Array(T); const rise = new Float32Array(T);
+      const sounds = rows.map((r) => by.get(F.midis[r])).filter(Boolean);
       for (let t = 0; t < T; t++) {
-        let s = 0; let top = 0;
-        for (const r of ev.pitchRows) {
+        // the best of a chord's pitches: a chord is bowed or rolled, and its low notes are gone long before its top one
+        let top = 0; let up = 0;
+        for (const r of rows) {
           let x = 0;
-          for (let d = 0; d < o.step; d++) x += Math.min(o.evTop, F.ev[r][t * o.step + d]) * gain[r];
-          x /= o.step; s += x; if (x > top) top = x;
+          for (let d = 0; d < step; d++) x += Math.min(1, F.ev[r][t * step + d]) * gain[r];
+          if (x / step > top) top = x / step;
         }
-        s = (1 - o.chordTop) * (s / ev.pitchRows.length) + o.chordTop * top - o.theta;
-        let h = 0;
-        if (hs.some((x) => x[t])) h = o.heardWeight; else if (any[t]) h = -o.heardMiss;
-        em[t] = scale * (db[t] < quietAt && samples ? -o.quiet : o.evWeight * s + h);
-        rs[t] = Math.min(1, Math.max(...Array.from({ length: o.step }, (_, d) => riseAt(F, ev.pitchRows, t * o.step + d))));
-        if (db[t] < quietAt && samples) rs[t] = 0;
-        if (o.heardOn && hits[t]) rs[t] += o.heardOn;
+        for (let d = 0; d < step; d++) up = Math.max(up, riseAt(F, rows, t * step + d));
+        const said = sounds.some((x) => x.on[t]) ? o.heardWeight : any[t] ? -o.heardMiss : 0;
+        em[t] = silent[t] ? -o.quiet : top - o.theta + said;
+        rise[t] = (silent[t] ? 0 : Math.min(1, up)) + (sounds.some((x) => x.begins[t]) ? o.heardOn : 0);
       }
-      ems.push(em); rises.push(rs);
+      ems.push(em); rises.push(rise);
     }
     cls[e] = classes.get(key);
   });
-  const leave = new Float32Array(M);
-  for (let e = 0; e < M; e++) leave[e] = o.advance + o.durLog * Math.log(1 + (events[e].ioi * spb) / (F.hop * o.step));
-  let V = new Float32Array(M).fill(-1e9); let R = new Float32Array(M).fill(-1e9);
+  return { ems, rises, cls };
+}
+
+// The path through the evidence: [{ e, from, to, how }], event e sounding over steps [from, to]; how = how the path came to
+// it (1-4 from a note before, 5 from a stop at the same note, 6 and 7 by a jump, 8 the first).
+function viterbi({ ems, rises, cls, M, T, o, scale }) {
+  let V = new Float32Array(M).fill(-1e9); let R = new Float32Array(M).fill(-1e9); // sounding; stopped
   let V2 = new Float32Array(M); let R2 = new Float32Array(M);
-  // per cell: low nibble = where V came from, bit 4 = R came from V. The only source of a jump is the best place on the
-  // score one step before, so one number per step is kept for it, not one per cell.
-  // ... and how often notes begin HERE, by the segmenter's count over a couple of seconds: passing five written notes while
-  // one sound is held is not playing them
-  const local = new Float32Array(T);
-  if (o.localLog) {
-    const half = Math.max(1, Math.round(o.localSpan / (F.hop * o.step)));
-    const cum = new Float32Array(T + 1);
-    for (const x of starts) { const t = tOf(x); if (t >= 0 && t < T) cum[t + 1]++; }
-    for (let t = 0; t < T; t++) cum[t + 1] += cum[t];
-    for (let t = 0; t < T; t++) {
-      const a = Math.max(0, t - half); const b = Math.min(T, t + half + 1);
-      local[t] = o.localLog * Math.log(1 + (b - a) / Math.max(1, cum[b] - cum[a]));
-    }
-  }
+  // Per cell: low bits = where V came from, bit 4 = R came from V. The only source of a jump is the best place on the score
+  // one step before, so one number per step is kept for that, not one per cell.
   const bp = new Uint8Array(M * T);
-  const bestAt = new Int32Array(T).fill(-1); // best state after step t: event * 2 + (1 if resting)
-  const jFrom = new Int32Array(T).fill(-1);  // floating at step t came from this state at t - 1; -1 = was floating already
-  let J = -1e9;
-  let bestV = -1e9;
+  const bestAt = new Int32Array(T).fill(-1); // the best state after step t: event * 2, + 1 if stopped there
+  const left = new Int32Array(T).fill(-1);   // "not on the score" at step t was come to from this state; -1 = was there already
+  let J = -1e9; // not on the score
+  let best = -1e9;
   for (let t = 0; t < T; t++) {
-    const src = t > 0 ? bestAt[t - 1] >> 1 : -1;
-    const bv = bestV; const J0 = J;
-    bestV = -1e9;
+    const from = t > 0 ? bestAt[t - 1] >> 1 : -1;
+    const was = best; const J0 = J;
+    best = -1e9;
     for (let e = 0; e < M; e++) {
-      const c = cls[e]; const on = o.onset * rises[c][t]; const up = on - leave[e > 0 ? e - 1 : 0] - local[t]; const jp = on - o.advance;
-      let v = (e === 0 ? 0 : -o.startAt) + jp; let b = 8;
+      const c = cls[e];
+      const on = o.onset * rises[c][t] - o.advance;
+      let v = (e === 0 ? 0 : -o.startAt) + on; let b = 8;
       if (t > 0) {
         let x = V[e]; if (x > v) { v = x; b = 0; }
-        x = R[e] + jp; if (x > v) { v = x; b = 5; }
-        if (e > 0) { x = V[e - 1] + up; if (x > v) { v = x; b = 1; } x = R[e - 1] + up; if (x > v) { v = x; b = 2; } }
-        if (e > 1) { x = V[e - 2] + up - o.skip; if (x > v) { v = x; b = 3; } x = R[e - 2] + up - o.skip; if (x > v) { v = x; b = 4; } }
-        if (Math.abs(e - src) <= o.nearSpan) { x = bv - o.near + jp; if (x > v) { v = x; b = 7; } }
-        x = J0 - o.jump / 2 + jp; if (x > v) { v = x; b = 6; }
+        x = R[e] + on; if (x > v) { v = x; b = 5; }
+        if (e > 0) { x = V[e - 1] + on; if (x > v) { v = x; b = 1; } x = R[e - 1] + on; if (x > v) { v = x; b = 2; } }
+        if (e > 1) { x = V[e - 2] + on - o.skip; if (x > v) { v = x; b = 3; } x = R[e - 2] + on - o.skip; if (x > v) { v = x; b = 4; } }
+        if (Math.abs(e - from) <= o.nearSpan) { x = was - o.near + on; if (x > v) { v = x; b = 7; } }
+        x = J0 - o.jump / 2 + on; if (x > v) { v = x; b = 6; }
       }
-      const val = v + ems[c][t];
-      V2[e] = val;
-      const fromV = t > 0 ? V[e] - o.rest : -1e9;
-      if (t > 0 && R[e] >= fromV) R2[e] = R[e]; else { R2[e] = fromV; b |= 16; }
+      const stop = t > 0 ? V[e] - o.rest : -1e9;
+      V2[e] = v + scale * ems[c][t];
+      if (t > 0 && R[e] >= stop) R2[e] = R[e]; else { R2[e] = stop; b |= 16; }
       bp[t * M + e] = b;
-      if (val > bestV) { bestV = val; bestAt[t] = 2 * e; }
-      if (R2[e] > bestV) { bestV = R2[e]; bestAt[t] = 2 * e + 1; }
+      if (V2[e] > best) { best = V2[e]; bestAt[t] = 2 * e; }
+      if (R2[e] > best) { best = R2[e]; bestAt[t] = 2 * e + 1; }
     }
-    if (t > 0 && bv - o.jump / 2 > J0) { J = bv - o.jump / 2; jFrom[t] = bestAt[t - 1]; }
+    if (t > 0 && was - o.jump / 2 > J0) { J = was - o.jump / 2; left[t] = bestAt[t - 1]; }
     [V, V2] = [V2, V]; [R, R2] = [R2, R];
   }
-  const visits = []; // { e, from, to, how }: event e sounds over steps [from, to]
-  let t = T - 1;
-  let state = 'S'; let e = -1;
-  if (bestV > 0) { e = bestAt[t] >> 1; state = bestAt[t] & 1 ? 'R' : 'V'; }
-  let end = t;
-  const land = (s) => { e = s >> 1; state = s & 1 ? 'R' : 'V'; };
-  while (t >= 0 && state !== 'S') {
-    if (state === 'J') { const f = jFrom[t]; t--; if (f >= 0) { land(f); end = t; } continue; }
+  const visits = [];
+  let t = T - 1; let end = t; let e = -1;
+  let state = 'none';
+  const land = (s) => { e = s >> 1; state = s & 1 ? 'stopped' : 'sounds'; };
+  if (best > 0) land(bestAt[t]);
+  while (t >= 0 && state !== 'none') {
+    if (state === 'away') { const s = left[t]; t--; if (s >= 0) { land(s); end = t; } continue; }
     const code = bp[t * M + e];
-    if (state === 'R') { if (code & 16) { state = 'V'; end = t - 1; } t--; continue; }
+    if (state === 'stopped') { if (code & 16) { state = 'sounds'; end = t - 1; } t--; continue; }
     const b = code & 15;
     if (b === 0) { t--; continue; }
     visits.push({ e, from: t, to: end, how: b });
-    end = t - 1; t--;
+    t--; end = t;
     if (b === 1) e -= 1;
-    else if (b === 2) { e -= 1; state = 'R'; } else if (b === 3) e -= 2;
-    else if (b === 4) { e -= 2; state = 'R'; } else if (b === 5) state = 'R';
-    else if (b === 6) state = 'J';
+    else if (b === 2) { e -= 1; state = 'stopped'; } else if (b === 3) e -= 2;
+    else if (b === 4) { e -= 2; state = 'stopped'; } else if (b === 5) state = 'stopped';
+    else if (b === 6) state = 'away';
     else if (b === 7) land(bestAt[t]);
-    else state = 'S';
+    else state = 'none';
   }
   visits.reverse();
-  return { visits, at, tOf, ems, cls, rises, T, score: bestV, hop: F.hop * o.step };
+  return { visits, score: best };
+}
+
+export function jumpPath({ F, events, heard = [], samples, sampleRate, options = {} }) {
+  const o = { ...JUMP_DEFAULTS, ...options };
+  const M = events.length;
+  const step = Math.max(o.step, Math.ceil((F.frames * M) / o.cells));
+  const T = Math.floor(F.frames / step);
+  if (!M || T < 2) return null;
+  const at = (t) => F.centre(t * step + (step - 1) / 2);
+  const tOf = (sec) => Math.round(((sec - F.frameSeconds / 2) / F.hop - (step - 1) / 2) / step);
+  const { ems, rises, cls } = evidenceOf({ F, events, heard, samples, sampleRate, o, step, T, at, tOf });
+  let { visits, score } = viterbi({ ems, rises, cls, M, T, o, scale: 1 });
+  let sounding = 0; let n = 0;
+  for (const v of visits) { sounding += v.to - v.from + 1; if (v.how !== 5) n++; }
+  const scale = Math.max(o.scaleMin, Math.min(1, (o.noteFrames * n) / Math.max(1, sounding)));
+  if (scale < 0.95) ({ visits, score } = viterbi({ ems, rises, cls, M, T, o, scale }));
+  return { visits, at, tOf, ems, cls, rises, T, score, scale, hop: F.hop * step };
 }
 
 // Runs of the path: what was played from one jump to the next. [{ first, last (events), from, to (seconds), visits }]
@@ -329,7 +356,7 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   const free = stray === null ? 0 : Math.max(0, Math.min(1, (stray - o.strayLow) / (o.strayHigh - o.strayLow)));
   const how = {
     ...o,
-    anchorNear: free > 0.5 ? o.strayNear : o.anchorNear,
+    anchorNear: free > 0.5 ? o.strayNear : 0,
     gap: { ...o.gap, trust: 1 - (1 - o.trustMin) * free },
   };
   const found = notes.map(() => []);
