@@ -29,11 +29,12 @@ import { intonationHue } from './chart-utils.js';
 import { findStart } from '../analysis/scan-align.js';
 import { alignScore } from '../analysis/align-score.js';
 import { syncTake } from '../analysis/scan-sync.js';
-import { scanClicks } from '../analysis/scan-clicks.js';
+import { clicksSoon } from './scan-times.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { stopWrittenPitch } from '../audio/written-pitch.js';
+import { warmAudio } from '../audio/context.js';
 import {
-  NOT_FOUND, NO_RECORDING, createNoteKeys, headLabel, nearestHead, pressReach, sayAt,
+  FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, headLabel, nearestHead, pressReach, sayAt,
 } from './note-press.js';
 
 // Every notehead the page reader found, in reading order, carrying the page it
@@ -883,15 +884,9 @@ export async function showScanScore(container, { payload, layout, notes, play = 
   // refusal is not a review either.
   const refused = !pairing.marks.length;
 
-  // Where a press on each head goes. Worked out once and after the page is on
-  // the screen: it fits a line round every head (MEASURED 224 ms for 600 heads
-  // on this laptop, several times that on a phone), and nothing needs it until
-  // the first press or the first dotted ring.
-  let clicksMade = null;
-  const clicksNow = () => {
-    clicksMade ??= scanClicks({ heads, bridge });
-    return clicksMade;
-  };
+  // Where a press on each head goes: null until it is in (scan-times.js).
+  let clicks = null;
+  let early = null;      // the press that came in before it was
 
   const pages = await openPaper(payload);
   const wrap = document.createElement('div');
@@ -1036,11 +1031,9 @@ export async function showScanScore(container, { payload, layout, notes, play = 
 
   // A PLACE THAT IS A GUESS WEARS THE SAME SMALL DOTTED RING AS ON NOTATION
   // (score-view.js): a head with no clean sound of its own, put where the notes
-  // either side of it say. Off the main path — see clicksNow.
-  let guessing = false;
+  // either side of it say.
   function markGuesses(nodesNow) {
-    if (!guessing) return;
-    const clicks = clicksNow();
+    if (!clicks) return;
     for (const node of nodesNow) {
       const click = clicks[Number(node.dataset.head)];
       if (!click?.estimated || node.dataset.estimated) continue;
@@ -1137,10 +1130,9 @@ export async function showScanScore(container, { payload, layout, notes, play = 
     const box = holders[index].getBoundingClientRect();
     const here = headsOn[index];
     if (!box.width || !here.length) return null;
-    const clicks = clicksNow();
     const reach = pressReach(pointerType, (heads[here[0]].space ?? 0) * box.height);
     return nearestHead(
-      here.map((at) => ({ ...spot(at, box), timed: clicks[at] !== null })),
+      here.map((at) => ({ ...spot(at, box), timed: !!clicks?.[at] })),
       e.clientX - box.left,
       e.clientY - box.top,
       reach,
@@ -1158,10 +1150,17 @@ export async function showScanScore(container, { payload, layout, notes, play = 
   }
 
   function pressHead(at) {
-    const click = clicksNow()[at];
     const index = heads[at].page ?? 0;
     const box = holders[index].getBoundingClientRect();
     const { x, y } = spot(at, box);
+    if (!clicks) {
+      // The sound has to be unlocked by the finger, and the finger is here now.
+      warmAudio();
+      early = at;
+      sayAt(holders[index], FINDING, x, y);
+      return false;
+    }
+    const click = clicks[at];
     // NO TIME IS NOT THE NEAREST TIME. Nothing is played and it says why.
     if (!click) { sayAt(holders[index], NOT_FOUND, x, y); return false; }
     flash(at);
@@ -1196,12 +1195,12 @@ export async function showScanScore(container, { payload, layout, notes, play = 
     if (heads.length) {
       keys = createNoteKeys({
         indices: () => headsOn.flat(),
-        label: (at) => headLabel(heads[at], clicksNow()[at]),
+        label: (at) => headLabel(heads[at], clicks?.[at]),
         press: pressHead,
         // On this page's first note that plays: the reader finds heads in a
         // title too, and those are first.
         start: (at) => (heads[at]?.page === shown ? at
-          : headsOn[shown].find((i) => clicksNow()[i]) ?? headsOn[shown][0] ?? null),
+          : headsOn[shown].find((i) => clicks?.[i]) ?? headsOn[shown][0] ?? null),
         place: (at, button) => {
           const index = heads[at].page ?? 0;
           if (index !== shown) showPage(index);
@@ -1241,12 +1240,14 @@ export async function showScanScore(container, { payload, layout, notes, play = 
   }
 
   let gone = false;
-  if (play && bridge.placed) {
-    setTimeout(() => {
+  if (play) {
+    clicksSoon({ heads, bridge }).then((found) => {
       if (gone) return;
-      guessing = true;
+      clicks = found;
       markGuesses([...nodes, ...quietNodes]);
-    }, 60);
+      if (early !== null) pressHead(early);
+      early = null;
+    }).catch(() => { /* a page with rings on it, as it was */ });
   }
 
   return {
@@ -1256,7 +1257,7 @@ export async function showScanScore(container, { payload, layout, notes, play = 
     heads,
     // Where a press on each head goes, or null: what the page will do, asked
     // rather than inferred from what it drew.
-    get clicks() { return clicksNow(); },
+    get clicks() { return clicks; },
     press: pressHead,
     // The part, page by page. `showPage` is how a check turns one and how
     // anything else ever will; `page` is the one being looked at.

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { pairNotes } from '../src/ui/scan-view.js';
 import { syncTake } from '../src/analysis/scan-sync.js';
-import { columnsOf, scanClicks } from '../src/analysis/scan-clicks.js';
+import { clicksOfPack, columnsOf, packClicks, scanClicks } from '../src/analysis/scan-clicks.js';
 import { bachTake, bachPlayed, wrongPieceTake } from '../src/fixtures/take-fixture.js';
 
 const clicksFor = (heads, played) => {
@@ -87,21 +87,54 @@ describe('where a press on a printed note goes', () => {
     const clicks = scanClicks({ heads, bridge });
     for (let i = 0; i < 6; i += 1) expect(clicks[i].start).toBeCloseTo(i * 0.4, 5);
     expect(clicks.slice(0, 6).some((c) => c.estimated)).toBe(true);
-    // …as does one the page priced through its clef alone, where that is what was played
-    const bare = made(starts);
-    for (const s of bare.bridge.spans) {
-      s.verdict = 'unpriced';
-      s.played = { midi: s.headIndex === 3 ? 61 : 60 };
-      s.head.matchMidi = 60;
-    }
-    const barely = scanClicks(bare);
-    expect(barely[2].start).toBeCloseTo(0.8, 5);
-    expect(Math.abs(barely[3].start - 1.2)).toBeGreaterThan(0.1);
+    // …as do heads the page priced through its clef alone, where that is what was played, and not where it was not
+    const priced = (midi) => {
+      const bare = made(starts);
+      for (const s of bare.bridge.spans) {
+        s.verdict = 'unpriced';
+        s.played = { midi };
+        s.head.matchMidi = 60;
+      }
+      return scanClicks(bare);
+    };
+    expect(priced(60)[2].start).toBeCloseTo(0.8, 5);
+    expect(Math.abs(priced(61)[2].start - 0.8)).toBeGreaterThan(0.1);
     // …and one whose pitch was NOT exact goes where the line puts it, as on notation.
     const other = made(starts);
     for (const s of other.bridge.spans) if (s.headIndex < 6) s.verdict = 'near';
     const moved = scanClicks(other);
     expect(Math.abs(moved[2].start - 0.8)).toBeGreaterThan(0.1);
+  });
+
+  // Some heads keep their sound and the ones between follow the line, a step away from them: walked left to right that
+  // was a zigzag through the take (415 backward steps over six real movements, 70 without the rule).
+  it('never goes back in time along the row', () => {
+    const starts = Array.from({ length: 40 }, (_, i) => (i < 9 ? (i === 2 || i === 4 ? null : i * 0.4)
+      : i < 12 ? null : (i - 3) * 0.4));
+    const { heads, bridge } = made(starts);
+    const clicks = scanClicks({ heads, bridge });
+    const times = clicks.map((c) => c?.start);
+    const walk = times.filter(Number.isFinite);
+    expect(walk.length).toBeGreaterThan(35);
+    for (let i = 1; i < walk.length; i += 1) expect(walk[i]).toBeGreaterThanOrEqual(walk[i - 1]);
+    // the ones with no sound go between the sounds either side of them, and the sounds are not moved
+    expect(times[1]).toBeCloseTo(0.4, 5);
+    expect(times[2]).toBeGreaterThan(0.4);
+    expect(times[2]).toBeLessThan(1.2);
+    expect(times[3]).toBeCloseTo(1.2, 5);
+  });
+
+  it('never moves a head that is shown as certain to make the order', () => {
+    const starts = Array.from({ length: 30 }, (_, i) => i * 0.5);
+    const { heads, bridge } = made(starts);
+    expect(scanClicks({ heads, bridge }).map((c) => c.start)).toEqual(starts);
+  });
+
+  // What the worker is handed is plain data, and it gives the same answer.
+  it('gives the same answer from a copy that has been through a message', () => {
+    const { heads, played } = bachTake();
+    const { bridge, clicks } = clicksFor(heads, played);
+    expect(clicksOfPack(JSON.parse(JSON.stringify(packClicks({ heads, bridge }))))).toEqual(clicks);
   });
 
   it('counts a chord as one step of time', () => {

@@ -7,6 +7,7 @@
 //   npm run sync:e2e -- --look <dir>           PNGs of the page the app read, with the heads found and missed drawn on it
 //   npm run sync:e2e -- --shipped              only: presses on printed notes in the app as shipped, what sounds and what is
 //                                              said (tools/e2e-press.mjs); --cond vector,photo  --shots <dir>  --port 5201
+//                                              --events <n>: how many notes the take plays (150)
 //   npm run sync:e2e -- --reread / --rehear    throw away the cached page readings / heard notes
 //   npm run sync:e2e -- --no-worth             skip the repairs, which are most of the running time
 //   npm run sync:e2e -- --json <file>          every number as JSON; --from a.json,b.json prints the tables from saved runs
@@ -477,7 +478,7 @@ try {
       const b64 = readFileSync(join(SHEETS, `parts/${rec}-${kind === 'raster' ? 'raster' : 'vector'}.pdf`)).toString('base64');
       const read = await readIn(app.page, { b64, kind, look: false, heads: truthHeads.map((h) => ({ p: h.p, x: h.fx, y: h.fy, dx: h.spx, dy: h.sp })) });
       log(`\nTHE APP AS SHIPPED, ${rec} ${kind}: presses on printed notes, a take played from the truth`);
-      const res = await pressCheck(app.page, { kind, read, truthHeads, shots: flag('shots', null), log });
+      const res = await pressCheck(app.page, { kind, read, truthHeads, shots: flag('shots', null), log, events: Number(flag('events', 150)) });
       for (const [k, v] of Object.entries(res)) { if (Array.isArray(v)) { const n = v.filter((r) => !r.ok).length; if (n) bad.push(`${kind} ${k}: ${n} of ${v.length}`); } else if (!v.ok) bad.push(`${kind} ${k}: ${(v.failed ?? ['failed']).join(', ')}`); }
       if (has('json')) writeFileSync(`${flag('json')}.${kind}.json`, JSON.stringify(res, null, 1));
     }

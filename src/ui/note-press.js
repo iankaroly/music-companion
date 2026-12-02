@@ -14,14 +14,18 @@ import { midiToName } from '../analysis/note-utils.js';
 
 const FINGER = 22;   // half of the 44 px target; a notehead on a phone is two millimetres across
 const MOUSE = 12;    // a pointer is exact, and the space between two notes should not be a third one
-// Where a tap already means something else (the reader's page-turn thirds and the strip that brings the bars up):
-// the press must be ON the notehead to take the tap away from the turn.
-const EXACT = 10;
+// The reader, where every tap that is not a press is a page turn or the bars, gives a note less room (reader-press.js).
+// BESIDE: the middle of the page, 24 px across, the least a finger can be asked to hit. EXACT: the turn zones and the
+// strip that brings the bars up, where a press must be on the notehead itself. MEASURED at phone size with every note of
+// the page played (2217-2222, first pages): at 10 px the notes took 0.32-0.50 of the right-hand turn zone over the paper
+// and at 22 px 0.63-0.72 of the middle third; at these two, 0.12-0.21 and 0.35-0.52.
+const BESIDE = 12;
+const EXACT = 5;
 
 /** How far from a notehead's centre a press still means it, in CSS px. */
-export function pressReach(pointerType, spacePx = 0, { exact = false } = {}) {
+export function pressReach(pointerType, spacePx = 0, { exact = false, beside = false } = {}) {
   if (exact) return Math.max(EXACT, spacePx * 0.9);
-  return Math.max(pointerType === 'mouse' ? MOUSE : FINGER, spacePx * 1.1);
+  return Math.max(pointerType === 'mouse' ? MOUSE : beside ? BESIDE : FINGER, spacePx * 1.1);
 }
 
 /**
@@ -49,15 +53,17 @@ export function nearestHead(points, x, y, reach) {
 
 export const NOT_FOUND = 'Not found in this take';
 export const NO_RECORDING = 'No recording to play here';
+export const FINDING = 'Finding the notes…';
 
 const clock = (seconds) => {
   const t = Math.round(seconds * 10) / 10;
   return `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
 };
 
-/** What a notehead is, aloud. */
+/** What a notehead is, aloud. `click` undefined: the times are not in yet. */
 export function headLabel(head, click) {
   const name = Number.isFinite(head?.midi) ? midiToName(head.midi) : 'note';
+  if (click === undefined) return name;
   if (!click) return `${name}, not found in this take`;
   return click.estimated
     ? `${name}, about ${clock(click.start)}, position in the recording estimated`

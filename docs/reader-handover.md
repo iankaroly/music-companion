@@ -324,13 +324,25 @@ stays off.
 
 - **One hit test, not a target per ring.** Nearest head within a finger (22 px, mouse 12); a head with no time is never
   handed to the neighbour that has one: it says "Not found in this take" and plays nothing.
-- **In the reader the page turn keeps its zones.** In the outer thirds and the top strip a press must be within 10 px of a
-  head that HAS a time; anything else turns or raises the bars as before. Only while the take's marks are showing, never
-  while recording, on a locked page or with a tool in hand.
+- **In the reader the page turn keeps its zones** (`src/ui/reader-press.js`). In the outer thirds and the top strip a press
+  must be within 5 px (0.9 of a staff space on a large page) of a head that HAS a time; anything else turns or raises the
+  bars. In the middle 12 px; a head with no time says so AND the bars come up. Magnified, a finger's 22 px everywhere. Only
+  while the take's marks are showing, never while recording, on a locked page or with a tool in hand. THE COST, on a phone
+  with every note of the page played (2217-2222): 0.12-0.21 of the right-hand turn zone over the paper, 0.14-0.16 of the top
+  strip and 0.35-0.52 of the middle third play a note instead. It was 0.32-0.50 and 0.63-0.72 at 10 and 22 px. A finger
+  that misses a 10 px target in a turn zone turns the page: magnify to press there.
 - **`clickTimesOf` demotes on printed columns, and a phantom head moves them.** A take played exactly as printed had its
   first twelve notes sent one note early (2217). A head whose sound matched its pitch exactly keeps its sound and is
-  marked as a guess. Design, refusals off, share of sure heads right: 58.9 -> 60.3 (vector), 53.4 -> 54.6 (photo). NOT
+  marked as a guess. ALONE THAT BROKE THE ORDER: 846 backward steps walking the six design movements (both page kinds),
+  where `clickTimesOf` makes 137. So guesses are put back between the sounds either side (5 steps left, at solid heads).
+  Design, refusals off, share of sure heads right, withheld counted wrong: vector 58.9 -> 59.9, photo 53.4 -> 55.1. NOT
   better: every heard head keeps its sound (57.0, 51.5); the ones near the line keep it (56.4-57.2, 50.3-51.9).
+- **A dotted time is right less than half the time** on those real takes: 49.0% of 1554 vector, 43.5% of 1733 photo. Solid
+  ones 72.9% on both. A perfect made take is refused whole on 2222 (both) and 2219 (photo), and on 2218 photo 16 solid heads
+  of 156 are wrong: the pairing, not the press.
+- **The times come from a worker** (`src/ui/scan-times.js`), shared by the review and the reader. In the page they held the
+  main thread for 1.5 s (2217, 1125 heads, every note played) and 9.4 s at Chrome's 6x slowdown; now 5 ms. A press before
+  they are in says "Finding the notes…" and is kept; a turn zone just turns.
 - **The light on a photograph was never painted.** `soundingMark` was not in the dry layer's stamp, so the reader worked out
   which note was lit and drew it only when something else spoilt the layer. And a note in the lower band of a cut page
   turned back to the upper one.

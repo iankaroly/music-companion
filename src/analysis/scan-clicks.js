@@ -18,13 +18,20 @@
 // its neighbours make, and on notation that line is the score's beats. Here it is printed COLUMNS, and one phantom head
 // in a row moves everything after it by a step: a take played exactly as printed had its first twelve notes (2217)
 // sent one note early by it. So a head whose sound agreed with its pitch exactly keeps that sound and is marked as a
-// guess, because the line still disagrees. MEASURED, share of sure printed heads right, design, the old way then this:
-// vector 58.9 -> 60.3, photo 53.4 -> 54.6 (2980 heads each). Letting EVERY heard head keep its sound was worse than
-// either (57.0, 51.5), and so was keeping the ones near the line (56.4-57.2, 50.3-51.9).
+// guess, because the line still disagrees.
 //
-// MEASURED on the design movements (Suite 3, 2217-2222, the two refusals of pairNotes taken off because they refuse
-// every one of these takes): a heard head is right 73% of the time, an estimated one that was never heard 64% alone
-// in its gap and 13-33% in runs of three or more (about 50 heads). The estimates are marked as such on the page.
+// …AND THEN THE TIMES ARE PUT BACK IN ORDER. Half the heads keeping their sound while the rest follow the line sent a
+// walk along a row backwards: 415 (vector) and 431 (photo) backward steps over the six design movements, where
+// clickTimesOf alone makes 71 and 66 (5 in all are left, at solid heads). The heads that were heard are in order already (the aligner walks forward), so a
+// guess outside the sounds either side of it goes between them by columns, and no guess is earlier than the one before.
+//
+// MEASURED, share of sure printed heads right on the design movements (Suite 3, 2217-2222, the two refusals of pairNotes
+// taken off because they refuse every one of these takes; a withheld time counts as wrong), clickTimesOf -> exact pitch
+// -> in order as well: vector 58.9 -> 60.2 -> 59.9, photo 53.4 -> 54.3 -> 55.1 (2986 and 2980 heads). Chosen by looking
+// at these numbers; no unseen split was run. Letting EVERY heard head keep its sound was worse, 57.0 and 51.5.
+//
+// SO A TIME HERE IS NOT A PROMISE. A head shown solid is right 73% of the time on real takes; a dotted one (a guess:
+// demoted, or never heard) LESS THAN HALF the time, 49.0% vector and 43.5% photo.
 
 import { clickTimesOf } from './scan-sync.js';
 
@@ -80,31 +87,99 @@ function skippedHeads(columns, heard) {
 // whatever the aligner made of it (scan-view.js:alignByPitch), so that one is asked again here.
 function exact(span, head) {
   if (span?.verdict === 'match') return true;
-  return span?.verdict === 'unpriced' && Number.isFinite(head?.matchMidi) && span.played?.midi === head.matchMidi;
+  return span?.verdict === 'unpriced' && Number.isFinite(head?.matchMidi) && span.midi === head.matchMidi;
+}
+
+// Which of the anchors stand in one forward order: the longest run of them whose times never go back.
+function inOneOrder(anchors, timeAt) {
+  const tails = [];
+  const before = new Map();
+  for (const k of anchors) {
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (timeAt(tails[m]) <= timeAt(k)) lo = m + 1; else hi = m;
+    }
+    before.set(k, lo ? tails[lo - 1] : null);
+    tails[lo] = k;
+  }
+  const out = new Set();
+  for (let k = tails.at(-1) ?? null; k !== null; k = before.get(k)) out.add(k);
+  return out;
+}
+
+// Puts the guesses back in order round the heads that were heard. A solid time is never moved.
+function keepOrder(rows, columns) {
+  const anchors = [...inOneOrder(
+    rows.flatMap((r, k) => (r && (r.own || !r.estimated) ? [k] : [])),
+    (k) => rows[k].start,
+  )].sort((a, b) => a - b);
+  const standing = new Set(anchors);
+  let passed = -1;      // the last anchor at or before this head
+  let soFar = -Infinity;
+  for (const [k, row] of rows.entries()) {
+    if (standing.has(k)) { passed += 1; soFar = Math.max(soFar, row.start); continue; }
+    if (!row?.estimated) continue;
+    const a = anchors[passed];
+    const b = anchors[passed + 1];
+    const from = a === undefined ? -Infinity : rows[a].start;
+    const to = b === undefined ? Infinity : rows[b].start;
+    if (row.start < from || row.start > to) {
+      if (a === undefined) row.start = to;
+      else if (b === undefined) row.start = from;
+      else {
+        const across = columns[b] - columns[a];
+        row.start = from + (across > 0 ? (columns[k] - columns[a]) / across : 0) * (to - from);
+      }
+    }
+    row.start = Math.max(soFar, row.start);
+    soFar = row.start;
+  }
 }
 
 /**
+ * The question as plain data: what a worker can be handed, and what tells two askings of the same take apart.
  * @param {object[]} heads  headsOf(layout)
  * @param {object} bridge   syncTake(...)
- * @returns {Array<{start:number, estimated:boolean}|null>} one per head
  */
-export function scanClicks({ heads, bridge } = {}) {
-  const all = heads ?? [];
-  const out = all.map(() => null);
-  if (!bridge?.placed || !bridge.spans.length) return out;
-  const landed = bridge.spans.map((s) => s.headIndex);
-  const lo = landed.reduce((a, b) => Math.min(a, b));
-  const hi = landed.reduce((a, b) => Math.max(a, b));
-  const part = all.slice(lo, hi + 1);
-  const columns = columnsOf(all).slice(lo, hi + 1);
-  const spans = part.map((_, k) => bridge.timesOf(lo + k)?.[0] ?? null);
-  const heard = spans.map((span) => span?.start ?? null);
-  const skipped = skippedHeads(columns, heard);
-  const clicks = clickTimesOf({ bridge, heads: part, positions: columns });
-  for (const [k, click] of clicks.entries()) {
-    if (!Number.isFinite(click?.start) || skipped.has(k)) continue;
-    const sounded = click.estimated && exact(spans[k], part[k]);
-    out[lo + k] = { start: sounded ? spans[k].start : click.start, estimated: !!click.estimated };
+export function packClicks({ heads, bridge } = {}) {
+  return {
+    heads: (heads ?? []).map(({ page, staff, x, space, aspect, matchMidi }) => ({ page, staff, x, space, aspect, matchMidi })),
+    spans: bridge?.placed
+      ? bridge.spans.map((s) => ({ headIndex: s.headIndex, start: s.start, verdict: s.verdict ?? null, midi: s.played?.midi ?? null }))
+      : [],
+  };
+}
+
+/** @returns {Array<{start:number, estimated:boolean}|null>} one per head */
+export function clicksOfPack({ heads, spans }) {
+  const out = heads.map(() => null);
+  if (!spans.length) return out;
+  // The first time each head sounded: the spans are in playing order.
+  const first = new Map();
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const s of spans) {
+    if (!first.has(s.headIndex)) first.set(s.headIndex, s);
+    lo = Math.min(lo, s.headIndex);
+    hi = Math.max(hi, s.headIndex);
   }
+  const part = heads.slice(lo, hi + 1);
+  const columns = columnsOf(heads).slice(lo, hi + 1);
+  const heard = part.map((_, k) => first.get(lo + k) ?? null);
+  const skipped = skippedHeads(columns, heard.map((s) => s?.start ?? null));
+  const at = new Map(part.map((head, k) => [head, k]));
+  const clicks = clickTimesOf({ bridge: { timeOf: (head) => heard[at.get(head)] }, heads: part, positions: columns });
+  const rows = clicks.map((click, k) => {
+    if (!Number.isFinite(click?.start) || skipped.has(k)) return null;
+    const own = !!click.estimated && exact(heard[k], part[k]);
+    return { start: own ? heard[k].start : click.start, estimated: !!click.estimated, own };
+  });
+  keepOrder(rows, columns);
+  for (const [k, row] of rows.entries()) if (row) out[lo + k] = { start: row.start, estimated: row.estimated };
   return out;
 }
+
+/** The answer, here and now. A page asks through ui/scan-times.js, which does not hold up the hand. */
+export const scanClicks = (take) => clicksOfPack(packClicks(take));

@@ -34,10 +34,14 @@ import { bandsOfPage } from './bands.js';
 import { headsOf, pairNotes } from './scan-view.js';
 import { parseScore } from '../analysis/musicxml.js';
 import { syncTake } from '../analysis/scan-sync.js';
-import { scanClicks } from '../analysis/scan-clicks.js';
+import { clicksSoon } from './scan-times.js';
+import { warmAudio } from '../audio/context.js';
 import {
-  NOT_FOUND, NO_RECORDING, createNoteKeys, headLabel, nearestHead, pressReach, sayAt,
+  FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, headLabel, sayAt,
 } from './note-press.js';
+import {
+  headPressed, ringStamp, saysSo, sliceShowing, takesTheTap, turnFor,
+} from './reader-press.js';
 import { shapeFrom } from '../analysis/shape-snap.js';
 import { pageTurn } from './pedal.js';
 import { intonationHue } from './chart-utils.js';
@@ -1387,12 +1391,12 @@ let dryKey = null;       // what it is a picture OF
 // Everything about the page that would make the dry layer wrong.
 function dryStamp(scale, shown) {
   return `${strokes.length}|${scale}|${shown.join(',')}|${[...hidden].join(',')}`
-    + `|${zoom}|${panX}|${panY}|${painted ? 1 : 0}|${take ? 1 : 0}|${linksOf().length}`
+    + `|${zoom}|${panX}|${panY}|${take ? 1 : 0}|${linksOf().length}`
     + `|${half ? `${half.from}-${half.to}` : ''}`
-    // THE LIT NOTE IS PART OF THE PICTURE. The rings live on the dry layer, so
-    // without this the light that follows the playback was worked out on every
-    // note and painted on none of them until something else spoilt the layer.
-    + `|${painted ? soundingMark : 0}`;
+    // The rings live on the dry layer, so without the lit note in here the light
+    // that follows the playback was worked out on every note and painted on none
+    // of them until something else spoilt the layer.
+    + `|${ringStamp({ painted, lit: soundingMark })}`;
 }
 
 // Which of the pages on screen a mark belongs to, by its first point. Asked
@@ -6142,8 +6146,8 @@ function build() {
       if (e.clientY < window.innerHeight * TOP_REACH && !locked) {
         // Up here is the bar, either way round — showing it if it is away, and
         // getting out of the way of a tap meant for it if it is already down.
-        if (!chrome && !noteUnder(e)?.timed) { setChrome(true); tapFrom = null; return; }
-      } else if (!chrome && !noteUnder(e)?.timed) {
+        if (!chrome && !takesTheTap(noteUnder(e))) { setChrome(true); tapFrom = null; return; }
+      } else if (!chrome && !takesTheTap(noteUnder(e))) {
         const third = window.innerWidth / 3;
         if (e.clientX < third) { previousPage(); tapFrom = null; return; }
         if (e.clientX > window.innerWidth - third) { nextPage(); tapFrom = null; return; }
@@ -7465,7 +7469,7 @@ export function paperPairing() {
     byStart: state.marks.map((m) => [m.start ?? null, m.headIndex]),
     headIndices: state.marks.map((m) => m.headIndex),
     // head index -> where a press on it goes (null: nowhere), and where each head is on the glass.
-    clicks: clicksOf(state),
+    clicks: state.clicks ?? null,
     screen: state.heads.map((h) => pageToScreen(h.page, h.x, h.y)),
     screenOf: pageToScreen,
     lit: soundingMark >= 0 && state.marks[soundingMark]
@@ -7508,7 +7512,7 @@ function drawScanMarks(ctx) {
 // The times are worked out off the paint — this runs inside it — and the layer
 // is drawn again when they are in.
 function drawGuesses(ctx, state, style) {
-  if (!state.clicks) { clicksSoon(state); return; }
+  if (!state.clicks) { clicksSoonOf(state); return; }
   ctx.save();
   ctx.strokeStyle = style.getPropertyValue('--muted').trim() || '#888';
   for (const [at, click] of state.clicks.entries()) {
@@ -7528,23 +7532,19 @@ function drawGuesses(ctx, state, style) {
 }
 
 // Where a press on each head goes (scan-clicks.js), kept on the pairing it was
-// worked out from so it is thrown away with it.
-function clicksOf(state) {
-  state.clicks ??= state.bridge
-    ? scanClicks({ heads: state.heads, bridge: state.bridge })
-    : state.heads.map(() => null);
-  return state.clicks;
-}
-
-function clicksSoon(state) {
+// worked out from so it is thrown away with it. Not here until the answer is in.
+function clicksSoonOf(state) {
   if (state.clicksAsked) return;
   state.clicksAsked = true;
-  setTimeout(() => {
+  clicksSoon({ heads: state.heads, bridge: state.bridge }).then((clicks) => {
     if (scanPair !== state) return;
-    clicksOf(state);
+    state.clicks = clicks;
     dropDryInk();
     redraw();
-  }, 60);
+    // The press that came in while the times were still being found.
+    if (Number.isInteger(state.wanted) && notesPressable()) pressHead(state.wanted);
+    state.wanted = null;
+  }).catch(() => { state.clicksAsked = false; });
 }
 
 // --- pressing a note on a scanned page -----------------------------------------
@@ -7554,46 +7554,46 @@ function clicksSoon(state) {
 // is a part again, with nothing on it to press — and never while one is being
 // recorded, or on a locked page, or with a pen in hand.
 //
-// Where a tap already means something (the outer thirds, the strip that brings
-// the bars up) it has to land ON a note that has a place in the recording to
-// take the tap from the turn. A note with none turns the page there, as it
-// always did. In the middle the reach is a finger's, and a note with no place
-// says so.
+// Where a tap already means something it has to land ON a note that has a place
+// in the recording to take the tap from the turn; in the middle a note with no
+// place says so, and the bars come up as they did. How near, and which wins: reader-press.js.
 function notesPressable() {
   return isPaper() && painted && !!layout && !!take?.notes?.length
     && !takingNow && !locked && !tool && !correcting && !half && !pendingLink;
-}
-
-function tapIsSpokenFor(x, y) {
-  if (zoom !== 1) return false;      // magnified, you are looking at the notes
-  const third = window.innerWidth / 3;
-  return y < window.innerHeight * TOP_REACH || x < third || x > window.innerWidth - third;
 }
 
 function noteUnder(e) {
   if (!notesPressable()) return null;
   const state = scanPairing();
   if (!state.heads.length) return null;
-  const clicks = clicksOf(state);
-  const exact = tapIsSpokenFor(e.clientX, e.clientY);
   const points = [];
   let space = 0;
   for (const [at, head] of state.heads.entries()) {
     const place = pageToScreen(head.page, head.x, head.y);
     if (!place) continue;
     space = Math.max(space, head.space * place.unit);
-    points.push({ at, x: place.x, y: place.y, timed: clicks[at] !== null });
+    // Until the times are in no note has one, and a turn stays a turn.
+    points.push({ at, x: place.x, y: place.y, timed: !!state.clicks?.[at] });
   }
-  const hit = nearestHead(points, e.clientX, e.clientY, pressReach(e.pointerType, space, { exact }));
-  return hit ? { ...hit, exact } : null;
+  return headPressed(points, e.clientX, e.clientY, {
+    pointerType: e.pointerType, space, width: window.innerWidth, height: window.innerHeight, zoom, topReach: TOP_REACH,
+  });
 }
 
 function pressHead(at) {
   const state = scanPairing();
   const head = state.heads[at];
-  const click = clicksOf(state)[at];
   const place = head ? pageToScreen(head.page, head.x, head.y) : null;
   if (!place) return;
+  if (!state.clicks) {
+    // The sound has to be unlocked by the finger, and the finger is here now.
+    warmAudio();
+    state.wanted = at;
+    clicksSoonOf(state);
+    sayAt(root, FINDING, place.x, place.y);
+    return;
+  }
+  const click = state.clicks[at];
   if (!click) { sayAt(root, NOT_FOUND, place.x, place.y); return; }
   ping(place, Math.max(8, head.space * place.unit * 1.3));
   if (playTakeFrom(click.start) === false) sayAt(root, NO_RECORDING, place.x, place.y);
@@ -7616,12 +7616,8 @@ function ping(place, r) {
 // true when the tap has been spent on a note.
 function pressNote(e) {
   const hit = noteUnder(e);
-  if (!hit || (hit.exact && !hit.timed)) return false;
-  pressHead(hit.at);
-  // Where the take is nowhere on these pages the sentence is said and the tap
-  // still does what it would have done: a page of notes that all answer "not
-  // found" must not also have swallowed the way to the controls.
-  return hit.timed || scanPairing().marks.length > 0;
+  if (takesTheTap(hit) || saysSo(hit)) pressHead(hit.at);
+  return takesTheTap(hit);
 }
 
 let noteKeys = null;
@@ -7643,27 +7639,21 @@ function buildNoteKeys() {
     indices: () => (notesPressable() ? heads().map((_, at) => at) : []),
     start: (at) => {
       if (onScreen(at)) return at;
-      const clicks = clicksOf(scanPairing());
-      const plays = heads().findIndex((_, i) => clicks[i] && onScreen(i));
+      const { clicks } = scanPairing();
+      const plays = heads().findIndex((_, i) => clicks?.[i] && onScreen(i));
       return plays >= 0 ? plays : heads().findIndex((_, i) => onScreen(i));
     },
-    label: (at) => headLabel(heads()[at], clicksOf(scanPairing())[at]),
+    label: (at) => headLabel(heads()[at], scanPairing().clicks?.[at]),
     press: pressHead,
     place: (at, button) => {
       if (stand(at, button)) return;
       const head = heads()[at];
-      const there = sliceShowing(head);
+      const there = sliceShowing(slices, head);
       if (there >= 0) showPage(there).then(() => stand(at, button)).catch(() => {});
     },
   });
   noteKeys.button.hidden = true;
   root.append(noteKeys.button);
-}
-
-// The screenful a place on the paper is shown on. A page may be cut into several.
-function sliceShowing({ page, y }) {
-  const on = slices.findIndex((s) => s?.page === page && y >= s.rect.y && y <= s.rect.y + s.rect.h);
-  return on >= 0 ? on : slices.findIndex((s) => s?.page === page);
 }
 
 function drawOneMark(ctx, head, place, style, colours, lit = false) {
@@ -7765,13 +7755,10 @@ function followOnPaper(note, t) {
   // The page the note is on comes to the front, so a part plays through
   // without a finger on it — the same promise the engraved side makes.
   const mark = next >= 0 ? marks[next] : null;
-  // …and only where it is not already on the glass. This asked for the FIRST
-  // screenful of the note's page, so on a page cut in two a note in the lower
-  // half sent the reader back to the upper one, and with two pages up a note on
-  // the right-hand one turned to it.
-  if (mark && !pageToScreen(mark.page, mark.x, mark.y)) {
-    const screenful = sliceShowing(mark);
-    if (screenful >= 0 && screenful !== pageIndex) showPage(screenful);
+  // …and only where it is not already on the glass.
+  if (mark) {
+    const there = turnFor(slices, mark, { onGlass: !!pageToScreen(mark.page, mark.x, mark.y), showing: pageIndex });
+    if (there >= 0) showPage(there);
   }
   redraw();
 }

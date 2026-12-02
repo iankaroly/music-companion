@@ -50,8 +50,9 @@ async function saveAsScore(page, { layout, crops }) {
 }
 
 // Puts the take on it and opens the review.
-async function openTake(page, { id, heard, all }) {
-  return page.evaluate(async ({ id, heard, all }) => {
+async function openTake(page, { id, heard, all, slow = 0 }) {
+  return page.evaluate(async ({ id, heard, all, slow }) => {
+    if (slow) { const { postMessage } = Worker.prototype; Worker.prototype.postMessage = function (...a) { setTimeout(() => postMessage.apply(this, a), slow); }; }
     document.querySelector('#welcome')?.remove();
     document.querySelector('#welcome-card')?.remove();
     const { synthRecording } = await import('/src/fixtures/take-fixture.js');
@@ -75,12 +76,15 @@ async function openTake(page, { id, heard, all }) {
     tab.onScoreTabShown();
     await score.renderScoreTab();
     await new Promise((r) => setTimeout(r, 900));
+    // the times come from a worker (ui/scan-times.js): the dotted marks say they are in
+    const rings = document.querySelectorAll('#score-stage .scan-note').length;
+    for (let i = 0; rings && !slow && i < 100 && !document.querySelector('#score-stage [data-estimated]'); i++) await new Promise((r) => setTimeout(r, 100));
     return {
       rings: document.querySelectorAll('#score-stage .scan-note').length,
       guesses: document.querySelectorAll('#score-stage [data-estimated]').length,
       pages: document.querySelectorAll('#score-stage .scan-page').length,
     };
-  }, { id, heard, all });
+  }, { id, heard, all, slow });
 }
 
 const quiet = (page) => page.evaluate(async () => {
@@ -150,9 +154,9 @@ const tell = (log, name, rows) => {
 };
 
 // --- the whole check, one page kind -----------------------------------------
-export async function pressCheck(page, { kind, read, truthHeads, shots, log, counts = { timed: 14, missed: 4, after: 6 } }) {
+export async function pressCheck(page, { kind, read, truthHeads, shots, log, counts = { timed: 14, missed: 4, after: 6 }, events = 150 }) {
   if (shots) mkdirSync(shots, { recursive: true });
-  const take = takeFromTruth(truthHeads);
+  const take = takeFromTruth(truthHeads, { events });
   const targetsOf = (firstPage) => {
     const onPage = truthHeads.map((h, i) => ({ h, i })).filter(({ h }) => h.p === firstPage && h.sure);
     const row = ({ h, i }, kindOf) => ({ kind: kindOf, event: h.event, p: h.p, x: read.placed[i][0], y: read.placed[i][1], start: take.when.get(h.event) });
@@ -211,6 +215,25 @@ export async function pressCheck(page, { kind, read, truthHeads, shots, log, cou
     results[`${size}-reader-keys`] = await keysCheck(page, 'reader', log);
     results[`${size}-reader-safe`] = await readerGestures(page, size, shown, log);
   }
+  // A PRESS BEFORE THE TIMES ARE IN (a long part on a slow phone): it says so, and is kept.
+  await page.setViewport(SIZES.phone);
+  await page.reload({ waitUntil: 'load' });
+  await wait(1500);
+  await openTake(page, { id, heard: take.heard, all: take.all, slow: 6000 });
+  const soon = { ok: true };
+  {
+    const t = targetsOf(0).find((q) => q.kind === 'timed');
+    await quiet(page);
+    await pressAt(page, 'phone', await bringUp(page, 'review', t));
+    const now = await heardNow(page);
+    for (let i = 0; i < 100 && (await heardNow(page)).at === null; i++) await wait(100);
+    const then = await heardNow(page);
+    Object.assign(soon, { said: now.said, playedAtOnce: now.sources, then: then.at, want: t.start });
+    soon.ok = /finding/i.test(now.said) && now.sources === 0 && then.sources > 0 && inside(then.at, t.start);
+    await quiet(page);
+  }
+  log(`  ${'a press before the times'.padEnd(28)} ${soon.ok ? 'ok' : 'FAILED'} ${JSON.stringify(soon)}`);
+  results['early-review'] = soon;
   // A TAKE THAT IS NOT ON THE PAGE, which is most of them today: nothing plays, every press says so, and the reader's own
   // taps do what they always did.
   await page.setViewport(SIZES.phone);
@@ -429,6 +452,53 @@ async function readerGestures(page, size, shown, log) {
     await pressAt(page, size, left);
     need('and back', (await pageNow()) === was, await pageNow());
     need('turning is silent', await silent());
+  }
+  // RANDOM TAPS, not aimed at the blanks: what share of the turn zone over the paper still turns, and of the middle still
+  // brings the bars up. (The aimed checks either side of this one look only where there is no note.)
+  const spots = await page.evaluate(() => {
+    const c = [...document.querySelectorAll('#reader-sheet canvas')].find((n) => n.getBoundingClientRect().width > 0);
+    const b = c.getBoundingClientRect();
+    let seed = 11; const roll = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 16) / 65536; };
+    const y0 = Math.max(b.top, innerHeight / 3) + 4; const y1 = Math.min(b.bottom, innerHeight) - 8;
+    const at = (x0, x1) => ({ x: x0 + roll() * (x1 - x0), y: y0 + roll() * (y1 - y0) });
+    return { right: Array.from({ length: 24 }, () => at(innerWidth * 2 / 3 + 2, Math.min(innerWidth, b.right) - 2)),
+      middle: Array.from({ length: 24 }, () => at(innerWidth / 3 + 2, innerWidth * 2 / 3 - 2)) };
+  });
+  const tally = { turned: 0, played: 0, neither: 0 };
+  for (const at of pages > 1 ? spots.right : []) {
+    await home();
+    const was = await pageNow();
+    await pressAt(page, size, at);
+    const got = await heardNow(page);
+    tally[(await pageNow()) !== was ? 'turned' : got.sources ? 'played' : 'neither'] += 1;
+  }
+  if (pages > 1) need('random taps in the right zone', tally.turned >= 16 && tally.neither === 0, tally);
+  const mids = { bars: 0, played: 0, neither: 0, alsoSaid: 0 };
+  for (const at of spots.middle) {
+    await home();
+    await pressAt(page, size, at);
+    const got = await heardNow(page);
+    mids[(await readerState(page)).bare === false ? 'bars' : got.sources ? 'played' : 'neither'] += 1;
+    if (got.said) mids.alsoSaid += 1;
+  }
+  need('random taps in the middle', mids.bars >= 8 && mids.neither === 0, mids);
+  // THE LIGHT: the ring that is lit is drawn, and moves with the sound
+  if (note) {
+    await home();
+    const inked = () => page.evaluate(() => {
+      const c = document.querySelector('#reader-ink');
+      if (!c) return null;
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let h = 0; for (let i = 3; i < d.length; i += 4) h = (Math.imul(h, 31) + d[i] + d[i - 1] + d[i - 2]) | 0;
+      return h;
+    });
+    await page.evaluate(async (t) => { (await import('/src/ui/report.js')).playTakeFrom(t); }, note.start);
+    await wait(350);
+    const one = await inked();
+    await wait(900);
+    const two = await inked();
+    need('the lit note moves on the page', one !== null && one !== two, { one, two });
+    await quiet(page);
   }
   // the bars still come up from a blank place in the middle, and go away again
   await home();
