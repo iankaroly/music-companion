@@ -184,7 +184,8 @@ export function summarize(rows, { floorMs = 0 } = {}) {
   const errs = played.filter((r) => r.err !== null).map((r) => r.err * 1000);
   const errsC = played.filter((r) => r.err !== null).map((r) => (r.errC ?? r.err) * 1000).sort((a, b) => a - b);
   const abs = errs.map(Math.abs).sort((a, b) => a - b);
-  const med = quant([...errs].sort((a, b) => a - b), 0.5) / 1000;
+  const signed = quant([...errs].sort((a, b) => a - b), 0.5) / 1000;
+  const med = Math.abs(signed) <= 0.1 ? signed : 0; // more than that is not a delay, it is being somewhere else (the `wrong` and `shift` controls)
   const right0 = played.filter((r) => r.click !== null && r.win?.some(([a, b]) => r.click - med >= a - EARLY && r.click - med < b)).length;
   const near0 = played.filter((r) => r.click !== null && r.win?.some(([a]) => Math.abs(r.click - med - a) <= 0.05)).length;
   const bins = (key, names) => Object.fromEntries(names.map((b) => {

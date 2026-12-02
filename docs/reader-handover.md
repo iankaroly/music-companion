@@ -6727,3 +6727,23 @@ labels at the median, like the stamps (+50): not tuned away here, it is the labe
 a usable uncertainty flag and is not wired to the UI. Known weakness: a note repeating the pitch of the anchor
 before it (tests/gap-path.test.js). On hard accompanied material the gate keeps 7% of events as anchors, so there it
 is mostly a frame-level path, not a hybrid.
+
+## FREE BENCH (tools/free-bench.mjs) — what its numbers mean since the 2026-12-02 repair
+
+`--quick` now hands the aligner the WHOLE score and the first 90 s of audio. The old `--quick` (score cut with the truth)
+is `--quick --excerpt-known`, labelled in the header and the JSON; every number published before (design plain 93.6, held-out
+93.9, exam 87.4, and `sync:click --quick`, which still cuts) is one of those. `--control leak` replaces the truth with random
+times and fails if one click changes: 0 of 58142 with the whole score, 5757 of 7414 with the cut one.
+MEASURED (hybrid, design, RIGHT %, same 90 s of audio): mn-plain 93.6 with the cut score, 60.7 with the whole score; full
+length 92.9. So a whole take is fine and A TAKE THAT STOPS PARTWAY IS NOT: the aligner spreads the rest of the score over the
+audio and never refuses a note that was not played (`refused` 0.0). mn-head and mn-mid are the sets for it.
+RIGHT is a one-sided window and goes up with a constant delay (urmp: +20 ms takes hybrid from 73.8 to 87.6). Compare aligners
+by RIGHT0 (the set's own signed median taken off every click), with @50z. Hybrid against old, RIGHT0, full length design:
+mn-plain 77.5 / 70.8, mn-norhythm 76.0 / 67.4, mn-x2-norhythm-mistakes 81.7 / 69.7, urmp 79.2 / 85.2 (hybrid is WORSE there),
+expressive-violin-written 75.2 / 76.4. RIGHTc moves the labels by each set's measured label offset (label-offsets.json:
+MusicNet design +40 ms, exam +25, x2 +20 / +15, urmp 0 / -5, expressive -15).
+Suspect labels are out of every denominator and printed beside it WITH them. The audit loses its power on short notes: it calls
+69% of the URMP notes under 100 ms suspect, and those labels were corrected by hand, so leaving them out flatters fast playing.
+Read both lines of REAL FAST. Bach prints @100 and @250 only. Design holds 112 unsuspect single notes really played under 60
+ms (mn-plain 48, mostly ornaments of 2241; Bach 46 on a 32 ms label grid; urmp 18), no set reaches the floor of 100, and @100
+spans more than one such note. "Very fast" is not measured on real audio by the design split; the x2 sets are sped-up recordings.

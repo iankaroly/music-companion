@@ -271,7 +271,7 @@ async function main() {
     seconds: has('quick') ? Number(value('quick') ?? 90) : null, cache: value('cache') ?? null, srcHash: sourceHash(),
   };
   const jobsFor = (mode) => items.map((it, k) => {
-    return { ...base, mode, path: it.path, wav: it.wav, wrongWav: mode === 'wrong' ? wrongWavFor(items, k) : null, labelOffset: (offsetOf(it) ?? 0) / 1000, size: it.size };
+    return { ...base, mode, path: it.path, wav: it.wav, wrongWav: mode === 'wrong' ? wrongWavFor(items, k) : null, labelOffset: mode.startsWith('oracle') ? 0 : (offsetOf(it) ?? 0) / 1000, size: it.size };
   }).filter((j) => mode !== 'wrong' || j.wrongWav).sort((a, b) => b.size - a.size);
   const workers = Number(value('workers') ?? 14);
   const command = `node tools/free-bench.mjs ${argv.map((a) => (/[^\w./:=,-]/.test(a) ? `'${a}'` : a)).join(' ')}`;
