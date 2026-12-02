@@ -14,7 +14,7 @@
 // the pitch is measured in the middle of each label (YIN median). A label no score note matches is dropped from the truth
 // and counted (`extra`); a score note no label matches has no truth row (a skipped note) and is counted (`missing`).
 // DEADPAN takes have no labels at all and are not used as truth; take 08 has no labels in any style.
-import { DATA, join, existsSync, readdirSync, readFileSync, readZip, zipText, neutralRhythm, scoreNotesOf, pairByPitch, hzToMidi, median, readWav, auditLabels, attachAudit, writeItem, writeSplitSection, verdict, hash, r3 } from './common.mjs';
+import { DATA, join, existsSync, readdirSync, readFileSync, readZip, zipText, neutralRhythm, scoreNotesOf, pairByPitch, hzToMidi, median, readWav, auditLabels, attachAudit, extrasOf, writeItem, writeSplitSection, verdict, hash, r3 } from './common.mjs';
 import { parseXml } from '../../src/analysis/xml.js';
 import { yin } from '../../src/audio/yin.js';
 const DIR = join(DATA, 'expressive-violin');
@@ -76,7 +76,7 @@ for (const f of readdirSync(DIR).filter((x) => /^\d\d_(normal|exaggerated)_2\.cs
   const rowsA = best.p.pairs.map(([pi, si]) => ({ midi: sn[si].midi, start: lab[pi].start, end: lab[pi].end }));
   const audit = auditLabels(wavPath, rowsA); const why = verdict(audit.summary); if (fit > 0.35) why.push(`labels do not fit any score (edit cost ${fit} per label)`);
   for (const [set, notes] of [['expressive-violin', neutralRhythm(sn)], ['expressive-violin-written', sn]]) {
-    const item = { id: `ev-${nn}-${style.toLowerCase()}`, set, split, instrument: 'violin', wav: wavPath, a4: audit.a4, scoreNotes: notes, truth: truth.map((t) => ({ ...t })), labelQuality: 'corrected', labelNote: 'Tony (pYIN+HMM) onsets/offsets, manually corrected by the dataset author; paired to the printed score by pitch order', license: 'CC-BY-4.0', licenseUse: 'ok', piece: best.name, performer: 'expressive-violin-01', unlabelled: best.p.missing.map((j) => sn[j].id), scoreNote: `score from ${best.name}.mscz, ${set.endsWith('written') ? 'written' : 'NEUTRAL (one beat per onset)'} rhythm`, pairing: { labels: lab.length, score: sn.length, paired: truth.length, extra: best.p.extra.length, missing: best.p.missing.length, fit } };
+    const item = { id: `ev-${nn}-${style.toLowerCase()}`, set, split, instrument: 'violin', wav: wavPath, a4: audit.a4, scoreNotes: notes, truth: truth.map((t) => ({ ...t })), labelQuality: 'corrected', labelNote: 'Tony (pYIN+HMM) onsets/offsets, manually corrected by the dataset author; paired to the printed score by pitch order', license: 'CC-BY-4.0', licenseUse: 'ok', piece: best.name, performer: 'expressive-violin-01', work, extras: extrasOf(lab, best.p.extra), unlabelled: best.p.missing.map((j) => sn[j].id), scoreNote: `score from ${best.name}.mscz, ${set.endsWith('written') ? 'written' : 'NEUTRAL (one beat per onset)'} rhythm`, pairing: { labels: lab.length, score: sn.length, paired: truth.length, extra: best.p.extra.length, missing: best.p.missing.length, fit } };
     attachAudit(item, item.truth, audit); item.bucket = writeItem(item, why);
     if (set === 'expressive-violin') { const s = audit.summary; log.push([item.id, item.bucket, best.name, `labels ${lab.length} score ${sn.length} paired ${truth.length} extra ${best.p.extra.length} missing ${best.p.missing.length} mispitch ${truth.filter((t) => t.mispitch).length} fit ${fit}`, JSON.stringify(s), why.join('; ')].join(' | ')); lines.push(`- ${item.id}: ${split}${why.length ? ' -> QUARANTINE' : ''} (${best.name})`); }
   }

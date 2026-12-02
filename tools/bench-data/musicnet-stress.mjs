@@ -18,9 +18,16 @@
 //   mn-skip        SPLICED: 6-20 beats are left out
 //   mn-silence     SPLICED: the player stops for 2-6 s and carries on from the same note
 //   mn-mix         SPLICED: all four, one after another
+//   mn-head/mid    PARTIAL TAKE: one minute from the start / from 40% in, against the WHOLE score
+//   mn-x2-norhythm, mn-x2-rhythm07   SYNTHETIC: the mn-x2 audio against a score with its rhythm removed / scrambled
+//   mn-wrong       10% of the events are a wrong note (the score says another pitch than was played)
+//   mn-extra       8% of the events are not in the score (the player put notes in; `extras` ends the windows before them)
+//   mn-missed      8% more events in the score than were played (the player left notes out; they have no truth)
+//   mn-mistakes    5% wrong, 4% extra, 4% missed              mn-x2-norhythm-mistakes   all of it, SYNTHETIC
+// The mistake sets change the SCORE, never the audio: the sound and the labels stay real. Single notes only, never a chord.
 // A splice is cut 25 ms before a label onset that has no other onset in the 100 ms before it, 10 ms crossfade, pauses are
 // -66 dBFS noise. The cut is exact; the label under it is still MusicNet's (+/-50 ms).
-import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -29,6 +36,10 @@ import { REC, paths, loadRecording, readScore, readTruth } from '../click-accura
 import { timeStretch } from '../../src/audio/stretch.js';
 
 const BENCH = join(homedir(), 'data/sync-bench');
+// One rule per recording, whichever dataset it comes from (common.mjs writeItem): anything but `ok` goes to held-licence/. MusicNet
+// credits these two to Oliver Colbentson, and their audio is sample for sample the Bach Violin Dataset's Colbentson 1006 mov1
+// and mov6 (cross-correlation 0.92, every other movement under 0.04), which is CC BY-NC 3.0.
+const HELD = { 2186: 'audio = Colbentson BWV 1006 mov1, CC BY-NC 3.0', 2191: 'audio = Colbentson BWV 1006 mov6, CC BY-NC 3.0' };
 const SR_FADE = 0.01;
 const LEAD = 0.025;
 
@@ -59,6 +70,26 @@ export function removeRhythm(notes) {
   const beats = [...new Set(notes.map((n) => key(n.onsetBeats)))].sort((a, b) => a - b);
   const rank = new Map(beats.map((b, i) => [b, i]));
   return notes.map((n) => ({ ...n, onsetBeats: rank.get(key(n.onsetBeats)), durBeats: 1 }));
+}
+
+// Returns { notes, dropped: ids taken out of the score, wrong, missed: ids }. A note that was never played goes halfway to the
+// next event, with a pitch within a fourth of its neighbour.
+export function makeMistakes(notes, { wrong = 0, extra = 0, missed = 0 }, rand) {
+  const at = new Map();
+  for (const n of notes) at.set(key(n.onsetBeats), (at.get(key(n.onsetBeats)) ?? 0) + 1);
+  const beats = [...at.keys()].sort((a, b) => a - b);
+  const nextBeat = new Map(beats.map((b, i) => [b, beats[i + 1]]));
+  const out = []; const log = { dropped: [], wrong: [], missed: [] };
+  for (const n of notes) {
+    const b = key(n.onsetBeats); const solo = at.get(b) === 1; const r = rand.next();
+    const step = () => (rand.next() < 0.5 ? -1 : 1) * (1 + Math.floor(rand.next() * 5));
+    if (solo && r < extra) { log.dropped.push(n.id); continue; }
+    if (solo && r < extra + wrong) { out.push({ ...n, midi: n.midi + (rand.next() < 0.5 ? -1 : 1) * (rand.next() < 0.5 ? 1 : 2) }); log.wrong.push(n.id); continue; }
+    out.push(n);
+    const gap = nextBeat.get(b) === undefined ? 0 : (nextBeat.get(b) - b) / 1e6;
+    if (solo && gap > 0.02 && r < extra + wrong + missed) { const id = `x${n.id}`; out.push({ id, midi: n.midi + step(), onsetBeats: n.onsetBeats + gap / 2, durBeats: gap / 2 }); log.missed.push(id); }
+  }
+  return { notes: out.sort((p, q) => p.onsetBeats - q.onsetBeats || p.midi - q.midi), ...log };
 }
 
 // ---------------------------------------------------------------------------
@@ -209,22 +240,31 @@ function build(id, force) {
   const score = clean.map((n) => ({ id: `n${n.row}`, midi: n.midi, onsetBeats: n.onsetBeats, durBeats: n.durBeats }));
   const truth = clean.map((n) => ({ scoreId: `n${n.row}`, start: times[n.row].start, end: times[n.row].end, occurrence: 0 }));
   const split = rec.split === 'design' ? 'design' : 'exam';
+  const held = HELD[id];
+  const bucket = held ? 'held-licence' : split;
   const save = (set, { scoreNotes = score, rowsOut = truth, wav = paths(id).wav, synthetic = null, extra = {} }) => {
-    const dir = join(BENCH, split, set);
+    const dir = join(BENCH, bucket, set);
     mkdirSync(dir, { recursive: true });
     const name = `${set}-${id}`;
+    for (const b of ['design', 'exam', 'held-licence']) if (b !== bucket) rmSync(join(BENCH, b, set, `${name}.json`), { force: true });
     const item = {
-      id: name, set, split, instrument: rec.instrument, group: rec.group, source: `musicnet-${id}`, wav, a4: 440,
+      id: name, set, split, instrument: rec.instrument, group: rec.group, source: `musicnet-${id}`, work: `musicnet-${id}`, wav, a4: 440,
       scoreNotes, truth: rowsOut.map((t) => ({ ...t, start: round(t.start), end: round(t.end) })).sort((a, b) => a.start - b.start),
       labelQuality: 'auto', labelNote: `MusicNet: score aligned to the audio by dynamic time warping and checked by musicians, good to about +/-50 ms.${synthetic ? ` ${synthetic}` : ''}`,
-      synthetic, license: 'CC-BY 4.0 (MusicNet)', licenseUse: 'ok', ...extra,
+      synthetic, license: held ? `MusicNet says CC-BY 4.0; ${held}` : 'CC-BY 4.0 (MusicNet)', licenseUse: held ? 'noncommercial' : 'ok', ...extra,
     };
     writeFileSync(join(dir, `${name}.json`), JSON.stringify(item));
   };
   const audioFile = (set) => { const dir = join(BENCH, 'audio', set); mkdirSync(dir, { recursive: true }); return join(dir, `${id}.wav`); };
   const withAudio = (set, make, synthetic) => {
-    const wav = audioFile(set); const json = join(BENCH, split, set, `${set}-${id}.json`);
-    if (!force && existsSync(wav) && existsSync(json)) return;
+    const wav = audioFile(set); const json = join(BENCH, bucket, set, `${set}-${id}.json`);
+    const old = [json, join(BENCH, split, set, `${set}-${id}.json`)].find((f) => existsSync(f));
+    // The audio is already there: only the manifest's own fields (licence, work) are written again, the truth is kept.
+    if (!force && existsSync(wav) && old) {
+      const it = JSON.parse(readFileSync(old, 'utf8'));
+      save(set, { wav, synthetic, rowsOut: it.truth, extra: { ...(it.edits ? { edits: it.edits } : {}), ...(it.unlabelled ? { unlabelled: it.unlabelled } : {}) } });
+      return;
+    }
     const { audio, rowsOut, extra } = make(rng(`${id}|${set}`));
     writeWav(wav, audio, sr);
     const edge = audio.length / sr;
@@ -246,6 +286,35 @@ function build(id, force) {
   const first = new Map();
   for (const n of clean) { const t = times[n.row].start; const k = key(n.onsetBeats); if (!first.has(k) || t < first.get(k)) first.set(k, t); }
   const events = [...first].sort((a, b) => a[0] - b[0]).map(([b, t]) => ({ beat: b / 1e6, t }));
+  // partial takes: cut at moments with no other onset in the 100 ms before them; the score stays whole
+  let latest = -Infinity;
+  const clear = events.filter((e) => { const fine = e.t - latest > 0.1; latest = Math.max(latest, e.t); return fine; });
+  for (const [set, part, length] of [['mn-head', 0, 60], ['mn-mid', 0.4, 60]]) {
+    withAudio(set, () => {
+      const first0 = part ? clear.find((e) => e.t >= part * seconds) : null;
+      const a = first0 ? Math.max(0, first0.t - LEAD) : 0;
+      const stop = clear.find((e) => e.t >= a + length); const b = stop ? stop.t - LEAD : seconds;
+      const rowsOut = truth.filter((t) => t.start >= a && t.start < b).map((t) => ({ ...t, start: t.start - a, end: Math.min(t.end, b) - a }));
+      return { audio: samples.slice(Math.round(a * sr), Math.round(b * sr)), rowsOut, extra: { unlabelled: truth.filter((t) => t.start < a && t.end > a).map((t) => t.scoreId) } };
+    }, null);
+  }
+  // mistakes, and the speed-up against a changed score
+  const x2 = JSON.parse(readFileSync(join(BENCH, bucket, 'mn-x2', `mn-x2-${id}.json`), 'utf8'));
+  const mistakes = (set, amount, { rows: base = truth, wav = paths(id).wav, strip = false, what = '' } = {}) => {
+    const m = makeMistakes(score, amount, rng(`${id}|${set}`)); const gone = new Set(m.dropped);
+    save(set, {
+      wav, scoreNotes: strip ? removeRhythm(m.notes) : m.notes, rowsOut: base.filter((t) => !gone.has(t.scoreId)), synthetic: what || null,
+      extra: { extras: base.filter((t) => gone.has(t.scoreId)).map((t) => ({ start: round(t.start), end: round(t.end) })), mistakes: { wrong: m.wrong.length, extra: m.dropped.length, missed: m.missed.length, of: score.length } },
+    });
+  };
+  mistakes('mn-wrong', { wrong: 0.1 });
+  mistakes('mn-extra', { extra: 0.08 });
+  mistakes('mn-missed', { missed: 0.08 });
+  mistakes('mn-mistakes', { wrong: 0.05, extra: 0.04, missed: 0.04 });
+  const fast = { wav: audioFile('mn-x2'), rowsOut: x2.truth };
+  save('mn-x2-norhythm', { ...fast, scoreNotes: removeRhythm(score), synthetic: `${x2.synthetic} The SCORE's rhythm is removed.` });
+  save('mn-x2-rhythm07', { ...fast, scoreNotes: scrambleRhythm(score, 0.7, rng(`${id}|mn-rhythm07`)), synthetic: `${x2.synthetic} The SCORE's rhythm is scrambled (log-sd 0.7).` });
+  mistakes('mn-x2-norhythm-mistakes', { wrong: 0.05, extra: 0.04, missed: 0.04 }, { rows: x2.truth, wav: audioFile('mn-x2'), strip: true, what: `${x2.synthetic} The SCORE's rhythm is removed and 13% of its notes are mistakes.` });
   for (const kind of ['repeat', 'restart', 'skip', 'silence', 'mix']) {
     withAudio(`mn-${kind}`, (rand) => {
       const { list, log } = planEdits(kind, events, seconds, rand);
@@ -267,11 +336,17 @@ function writeSplits() {
 Split by recording, the same as tools/click-accuracy.mjs; every mn-* set of a recording is in the recording's split.
 
 - design: ${names((r) => r.split === 'design')}
-- exam: ${names((r) => r.split !== 'design')}
+- exam: ${names((r) => r.split !== 'design' && !HELD[r.id])}
+- held-licence: ${names((r) => HELD[r.id])}
 
 By piece: no piece is in both. By performer: cello Suite 3 (design) and Suite 4 (exam) come from the same source
 (MusicNet metadata says European Archive and names no player), so treat them as one cellist; violin exam (Colbentston, Garner), flute and accompanied cello share no player with design.
 The flute and accompanied-cello exam groups have no counterpart in design.
+2186 and 2191 are held for licence (\`held-licence/\`, in neither split) since 2026-12-02: their audio is the Bach Violin Dataset's
+Colbentson BWV 1006 mov1 and mov6, CC BY-NC 3.0. Published exam numbers before that include them.
+2289 is the same recording as bv-john-garner_bwv1002_mov3; only the mn-* items are in exam.
+Not in any wav of mn-*, so an x2 set is never a real fast player: mn-x1.5, mn-x2, mn-x2-*, mn-rubato, mn-accel are SYNTHETIC.
+mn-head and mn-mid are the partial takes: one minute of audio against the whole score.
 Exam mn-plain is NOT a fresh exam for the hybrid aligner: these recordings' per-recording numbers have been looked at
 since it was built (docs/reader-handover.md), so treat them as held-out, not as untouched.
 <!-- musicnet-stress end -->

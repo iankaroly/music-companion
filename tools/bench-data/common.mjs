@@ -9,8 +9,10 @@
 //     license, licenseUse, piece, performer, audit:{...} }
 // `audit`/`suspect` on a truth row and the top-level `piece`/`performer`/`audit`/`scoreNote`
 // are ADDITIONS to the contract: a harness may ignore them. `suspect:true` marks a row whose
-// own sound does not support the label; the harness should leave such rows out of the score
+// own sound does not support the label; tools/free-bench.mjs leaves such rows out of the score
 // (they stay in the list because dropping them would read as "the player skipped this note").
+// More additions free-bench reads: `extras` [{start,end}] played but not in the score (they end windows), `unlabelled`
+// [scoreId], `labelFloorMs` (nothing tighter than this is reported), `work` (what the `wrong` control must not repeat).
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
@@ -144,6 +146,7 @@ export function musicXmlNotes(xmlText, partIndex = 0, { expand = false } = {}) {
   out.sort((a, b) => a.onsetBeats - b.onsetBeats || a.midi - b.midi);
   return { notes: out, repeats };
 }
+export const extrasOf = (lab, extra) => extra.map((i) => ({ start: r3(lab[i].start), end: r3(Math.max(lab[i].end, lab[i].start)) }));
 export const scoreNotesOf = (notes, pre = 's') => notes.map((n, i) => ({ id: `${pre}${i}`, midi: n.midi, onsetBeats: Math.round(n.onsetBeats * 10000) / 10000, durBeats: Math.round(n.durBeats * 10000) / 10000 }));
 // The NEUTRAL rhythm: the order of the score's notes is kept, every written length is thrown away. Each distinct
 // onset is one beat after the last and every note lasts one beat; a chord stays a chord.
@@ -254,9 +257,13 @@ export function auditLabels(wavPath, rows, { onsetSpan = 0.2, nulls = true } = {
   // slipped row can still look fine on its own.
   const seq = order.map((r) => out[r.i]);
   seq.forEach((o, q) => { const w = seq.slice(Math.max(0, q - 7), q + 8); o.region = w.filter((z) => !z.pitch).length / w.length > 0.5 || Math.abs(median(w.filter((z) => z.off !== null).map((z) => z.off)) - med) > 0.06; });
-  for (const o of out) o.suspect = !o.pitch || o.beyond || !o.onset || o.region;
+  out.forEach((o, i) => { o.own = !o.pitch || o.beyond || !o.onset || o.region || !!rows[i].collapsed; }); // `collapsed`: the adapter knows the row is wrong
+  // A row that looks fine among suspect ones is usually a chance match inside a passage that slipped (two of the same pitch, a
+  // second apart): suspect when at least half of the 5 rows either side of it are, by their own evidence.
+  seq.forEach((o, q) => { const w = [...seq.slice(Math.max(0, q - 5), q), ...seq.slice(q + 1, q + 6)]; o.slipped = w.filter((z) => z.own).length >= 0.5 * w.length && w.length > 0; });
+  for (const o of out) o.suspect = o.own || o.slipped;
   return { a4, seconds, rows: out, summary: {
-    notes: n, a4, pitchBad: share((o) => !o.pitch), onsetBad: share((o) => !o.onset), badRegion: share((o) => o.region), beyondFile: share((o) => o.beyond), suspect: share((o) => o.suspect),
+    notes: n, a4, pitchBad: share((o) => !o.pitch), onsetBad: share((o) => !o.onset), badRegion: share((o) => o.region), own: share((o) => o.own), beyondFile: share((o) => o.beyond), suspect: share((o) => o.suspect),
     onsetMedianMs: Math.round(med * 1000), onsetMadMs: Math.round(median(offs.map((o) => Math.abs(o - med))) * 1000), onsetWithin50: share((o) => o.off !== null && Math.abs(o.off - med) <= 0.05),
     nullPitchPass: share((o) => o.nullPitch), nullOnsetPass: share((o) => o.nullOnset) } };
 }
@@ -271,11 +278,13 @@ function salExact(S, x, sr, t, f0, n) { // salience at an exact frequency, no +-
 // ---- writing ------------------------------------------------------------------------------
 // An item whose labels are not trustworthy goes to quarantine/, never to design/ or exam/. The limits are the
 // same for every set and were set by hand before any aligner was run on any item; the null rates only show the audit has power.
-export const LIMITS = { pitchBad: 0.25, suspect: 0.4 };
+// `own` = rows suspect by their own evidence (what `suspect` meant when the 40% was set). `most`: no item of which most rows are suspect.
+export const LIMITS = { pitchBad: 0.25, own: 0.4, most: 0.5 };
 export function verdict(summary) {
   const why = [];
   if (summary.pitchBad > LIMITS.pitchBad) why.push(`pitch unsupported on ${(summary.pitchBad * 100).toFixed(1)}% of notes (limit ${LIMITS.pitchBad * 100}%)`);
-  if (summary.suspect > LIMITS.suspect) why.push(`suspect rows ${(summary.suspect * 100).toFixed(1)}% (limit ${LIMITS.suspect * 100}%)`);
+  if (summary.own > LIMITS.own) why.push(`rows suspect by their own evidence ${(summary.own * 100).toFixed(1)}% (limit ${LIMITS.own * 100}%)`);
+  if (summary.suspect > LIMITS.most) why.push(`suspect rows with their neighbours ${(summary.suspect * 100).toFixed(1)}% (limit ${LIMITS.most * 100}%)`);
   return why;
 }
 export function writeItem(item, why = []) {

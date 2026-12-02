@@ -12,12 +12,24 @@
 //   3. `err` is the signed distance to the NEAREST occurrence; within 50/100/250 ms is |err|.
 //   4. `occ` is the share of all OCCURRENCES (not notes) hit by any time the aligner gave for that note: an aligner
 //      that returns `times: [..]` beside `start` can reach 100, one that gives a single time cannot.
-//   5. Length and tempo bins always come from a note's FIRST occurrence, so that the denominators are the same for
+//   5. A row the dataset audit marked `suspect` (its own sound does not support the label) only ENDS the window of the note
+//      before it. A note with any suspect playing is left out of every accuracy denominator, whatever the click did (a click
+//      on that playing cannot be judged), and counted as `suspect`; `withSuspect` gives the numbers with them in.
+//   6. An id the manifest lists as `unlabelled` (no label could be paired with it) is neither played nor skipped: left out.
+//   7. Length and tempo bins always come from a note's FIRST occurrence, so that the denominators are the same for
 //      every aligner.
 //
 // THE WINDOW of an occurrence is [start - 30 ms, next note start). The next note is the next start in the RECORDING
 // (not in the score) of another score event; notes of one chord (same onsetBeats, same occurrence) do not end each
 // other's window. The last note of the recording ends at its own end.
+// `extras` = things the player played that are not in the score ({start, end}); they end windows and are never scored.
+// RIGHTc / @50c: the same with every label moved by the dataset's own label offset (`labelOffset`, seconds: how long after
+// the label the sound begins, tools/bench-data/label-offsets.mjs, measured without any aligner). MusicNet labels lie about
+// 40 ms before the sound. That alone does not stop the trick: the window is one-sided, so a constant delay raises RIGHT, and
+// RIGHTc, on nearly every set (urmp, hybrid: +20 ms takes both from 73.8 to 87.6).
+// RIGHT0 / @50z: RIGHT and @50 after the group's own signed median is taken off every click. A constant delay cannot move them:
+// COMPARE ALIGNERS BY RIGHT0; a gain in RIGHT that is not in RIGHT0 is a delay, not a better alignment.
+// `floorMs` (a manifest's labelFloorMs): labels not good enough for the narrow numbers, so anything tighter is null.
 // LENGTH is the sounding length the player gave it: min(end, next note start) - start.
 // STRAY is how far the note's seconds-per-written-beat is from the local tempo (the median over the 6 playings either
 // side of it, itself left out): max(r, 1/r) - 1. A scrambled score strays by construction. `jump`: the next playing is
@@ -70,8 +82,16 @@ export function problemsOf(item, seconds) {
   return out;
 }
 
-// The first `seconds` of the recording with the part of the score it covers: every note played in it, and every note
-// BETWEEN those in the score (a skipped one stays in the score, as it does on the page).
+// The first `seconds` of the truth. The SCORE is not touched: the aligner is not told where the recording stops.
+// A note that starts in the last half second is cut off mid-sound: not scored and not called unplayed.
+export function head(item, seconds) {
+  const truth = item.truth.filter((t) => t.start < seconds - 0.5);
+  const edge = item.truth.filter((t) => t.start >= seconds - 0.5 && t.start < seconds).map((t) => t.scoreId);
+  const extras = item.extras?.filter((t) => t.start < seconds);
+  return { ...item, truth, extras, unlabelled: [...(item.unlabelled ?? []), ...edge] };
+}
+// EXCERPT KNOWN: `head`, and the score is cut to the part it covers as well (every note played in it and every note between
+// those). The cut is read from the truth, so the aligner is told where the recording stops: an easier task, always labelled.
 export function excerpt(item, seconds) {
   const truth = item.truth.filter((t) => t.start < seconds - 0.5);
   const played = new Set(truth.map((t) => t.scoreId));
@@ -81,12 +101,12 @@ export function excerpt(item, seconds) {
 }
 
 // Every occurrence with its window end, length and stray, sorted by time; plus the occurrences of each score note.
-export function occurrencesOf(scoreNotes, truth) {
+export function occurrencesOf(scoreNotes, truth, extras = []) {
   const note = new Map(scoreNotes.map((n) => [n.id, n]));
   const beats = [...new Set(scoreNotes.map((n) => beatKey(n.onsetBeats)))].sort((a, b) => a - b);
   const rank = new Map(beats.map((b, i) => [b, i]));
   const occ = truth.map((t) => ({
-    scoreId: t.scoreId, start: t.start, end: t.end, occurrence: t.occurrence ?? 0, beat: beatKey(note.get(t.scoreId).onsetBeats),
+    scoreId: t.scoreId, start: t.start, end: t.end, occurrence: t.occurrence ?? 0, suspect: !!t.suspect, beat: beatKey(note.get(t.scoreId).onsetBeats),
   })).sort((a, b) => a.start - b.start || a.beat - b.beat);
   occ.forEach((o, k) => {
     o.next = o.end;
@@ -96,6 +116,7 @@ export function occurrencesOf(scoreNotes, truth) {
       if (p.beat === o.beat && p.occurrence === o.occurrence) continue;
       o.next = p.start; break;
     }
+    for (const x of extras) if (x.start > o.start + 1e-3 && x.start < o.next) o.next = x.start;
     o.next = Math.max(o.next, o.start + 1e-3);
     o.length = Math.max(0, Math.min(o.end, o.next) - o.start);
   });
@@ -127,21 +148,24 @@ export function occurrencesOf(scoreNotes, truth) {
 }
 
 // clicks: one { start, times? } or null per score note, in the order of scoreNotes. Returns one row per score note.
-export function scoreItem({ scoreNotes, truth, clicks }) {
-  const { byNote } = occurrencesOf(scoreNotes, truth);
-  const inside = (t, o) => Number.isFinite(t) && t >= o.start - EARLY && t < o.next;
+export function scoreItem({ scoreNotes, truth, clicks, extras = [], unlabelled = [], labelOffset = 0 }) {
+  const { byNote } = occurrencesOf(scoreNotes, truth, extras);
+  const beats = new Map();
+  for (const n of scoreNotes) beats.set(beatKey(n.onsetBeats), (beats.get(beatKey(n.onsetBeats)) ?? 0) + 1);
+  const unl = new Set(unlabelled);
+  const inside = (t, o, off = 0) => Number.isFinite(t) && t >= o.start + off - EARLY && t < o.next + off;
   return scoreNotes.map((n, i) => {
     const occ = byNote.get(n.id);
     const click = Number.isFinite(clicks[i]?.start) ? clicks[i].start : null;
     const times = (clicks[i]?.times ?? [click]).filter(Number.isFinite);
-    if (!occ.length) return { i, id: n.id, skipped: true, click };
-    let err = null;
-    if (click !== null) for (const o of occ) if (err === null || Math.abs(click - o.start) < Math.abs(err)) err = click - o.start;
+    if (!occ.length) return unl.has(n.id) ? { i, id: n.id, unlabelled: true, skipped: true, click } : { i, id: n.id, skipped: true, click };
+    const nearest = (off) => { let e = null; if (click !== null) for (const o of occ) if (e === null || Math.abs(click - o.start - off) < Math.abs(e)) e = click - o.start - off; return e; };
     return {
-      i, id: n.id, midi: n.midi, skipped: false, click, start: occ[0].start, err,
-      right: occ.some((o) => inside(click, o)), first: inside(click, occ[0]),
-      occ: occ.length, occHit: occ.filter((o) => times.some((t) => inside(t, o))).length,
+      i, id: n.id, midi: n.midi, skipped: false, click, start: occ[0].start, err: nearest(0), errC: nearest(labelOffset),
+      right: occ.some((o) => inside(click, o)), rightC: occ.some((o) => inside(click, o, labelOffset)), first: inside(click, occ[0]),
+      win: occ.map((o) => [o.start, o.next]), occ: occ.length, occHit: occ.filter((o) => times.some((t) => inside(t, o))).length,
       len: lengthBin(occ[0].length * 1000), stray: strayBin(occ[0].stray), lengthMs: occ[0].length * 1000,
+      ...(occ.some((o) => o.suspect) ? { suspect: true } : {}), ...(beats.get(beatKey(n.onsetBeats)) > 1 ? { chord: true } : {}),
     };
   });
 }
@@ -149,26 +173,48 @@ export function scoreItem({ scoreNotes, truth, clicks }) {
 const pct = (a, b) => (b ? (100 * a) / b : null);
 const quant = (xs, f) => (xs.length ? xs[Math.min(xs.length - 1, Math.floor(xs.length * f))] : null);
 
-export function summarize(rows) {
-  const played = rows.filter((r) => !r.skipped);
-  const skipped = rows.filter((r) => r.skipped);
+export function summarize(rows, { floorMs = 0 } = {}) {
+  const judged = rows.filter((r) => !r.skipped);
+  const played = judged.filter((r) => !r.suspect);
+  const skipped = rows.filter((r) => r.skipped && !r.unlabelled);
   const n = played.length;
-  const within = (ms) => pct(played.filter((r) => r.err !== null && Math.abs(r.err) <= ms / 1000).length, n);
+  const narrow = floorMs <= 30; // RIGHT has a 30 ms edge
+  const near = (set, ms, key = 'err') => (ms < floorMs ? null : pct(set.filter((r) => r[key] !== null && Math.abs(r[key]) <= ms / 1000).length, set.length));
+  const share = (set, key) => (narrow ? pct(set.filter((r) => r[key]).length, set.length) : null);
   const errs = played.filter((r) => r.err !== null).map((r) => r.err * 1000);
+  const errsC = played.filter((r) => r.err !== null).map((r) => (r.errC ?? r.err) * 1000).sort((a, b) => a - b);
   const abs = errs.map(Math.abs).sort((a, b) => a - b);
+  const med = quant([...errs].sort((a, b) => a - b), 0.5) / 1000;
+  const right0 = played.filter((r) => r.click !== null && r.win?.some(([a, b]) => r.click - med >= a - EARLY && r.click - med < b)).length;
+  const near0 = played.filter((r) => r.click !== null && r.win?.some(([a]) => Math.abs(r.click - med - a) <= 0.05)).length;
   const bins = (key, names) => Object.fromEntries(names.map((b) => {
     const g = played.filter((r) => r[key] === b);
-    return [b, { n: g.length, right: pct(g.filter((r) => r.right).length, g.length), w100: pct(g.filter((r) => r.err !== null && Math.abs(r.err) <= 0.1).length, g.length) }];
+    return [b, { n: g.length, right: share(g, 'right'), w100: near(g, 100) }];
   }));
   return {
-    notes: n, right: pct(played.filter((r) => r.right).length, n), first: pct(played.filter((r) => r.first).length, n),
-    w50: within(50), w100: within(100), w250: within(250),
-    medianMs: quant(abs, 0.5), p90Ms: quant(abs, 0.9), signedMedianMs: quant(errs.sort((a, b) => a - b), 0.5),
+    notes: n, right: share(played, 'right'), rightC: share(played, 'rightC'), right0: narrow ? pct(right0, n) : null, w50Z: floorMs > 50 ? null : pct(near0, n), first: share(played, 'first'),
+    w50: near(played, 50), w50C: near(played, 50, 'errC'), w100: near(played, 100), w250: near(played, 250),
+    medianMs: quant(abs, 0.5), p90Ms: quant(abs, 0.9), signedMedianMs: quant(errs.sort((a, b) => a - b), 0.5), signedMedianCMs: quant(errsC, 0.5),
     // the near misses the 30 ms edge makes: more than 30 ms before the note, less than 250
-    early: pct(played.filter((r) => !r.right && r.err !== null && r.err < -EARLY && r.err >= -0.25).length, n),
+    early: narrow ? pct(played.filter((r) => !r.right && r.err !== null && r.err < -EARLY && r.err >= -0.25).length, n) : null,
     none: pct(played.filter((r) => r.click === null).length, n),
-    occurrences: played.reduce((a, r) => a + r.occ, 0), occ: pct(played.reduce((a, r) => a + r.occHit, 0), played.reduce((a, r) => a + r.occ, 0)),
+    occurrences: played.reduce((a, r) => a + r.occ, 0), occ: narrow ? pct(played.reduce((a, r) => a + r.occHit, 0), played.reduce((a, r) => a + r.occ, 0)) : null,
     skipped: skipped.length, refused: pct(skipped.filter((r) => r.click === null).length, skipped.length),
+    suspect: judged.length - n, unlabelled: rows.filter((r) => r.unlabelled).length,
+    withSuspect: { notes: judged.length, right: share(judged, 'right'), w50: near(judged, 50), w100: near(judged, 100), w250: near(judged, 250) },
     byLength: bins('len', LENGTH_BINS), byStray: bins('stray', STRAY_BINS),
   };
+}
+// REAL FAST: notes a person really played fast (not sped-up audio, not one note of a chord). Length bins are too coarse for
+// the claim, so they are cumulative; under MIN_FAST notes the number is not a measurement and says so.
+export const MIN_FAST = 100;
+export const FAST_LIMITS = [60, 80, 100, 120, 150];
+// `all` is the same with the suspect-label notes in: the label audit loses its power on short notes (it calls 69% of the URMP
+// notes under 100 ms suspect), so dropping them drops most of the fast playing. Read both.
+export function realFast(rows, opts) {
+  const solo = rows.filter((r) => !r.skipped && !r.chord);
+  return FAST_LIMITS.map((ms) => {
+    const g = solo.filter((r) => r.lengthMs < ms); const s = summarize(g, opts); const q = s.withSuspect;
+    return { ms, n: s.notes, right: s.right, rightC: s.rightC, w50C: s.w50C, w100: s.w100, enough: s.notes >= MIN_FAST, all: { n: q.notes, right: q.right, w100: q.w100, enough: q.notes >= MIN_FAST } };
+  });
 }

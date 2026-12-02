@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { occurrencesOf, scoreItem, summarize, excerpt, problemsOf, lengthBin, strayBin } from '../tools/free-bench-score.mjs';
-import { scrambleRhythm, removeRhythm, planEdits, renderEdits, mapper, speedMap, warp, rng } from '../tools/bench-data/musicnet-stress.mjs';
+import { occurrencesOf, scoreItem, summarize, excerpt, head, realFast, problemsOf, lengthBin, strayBin } from '../tools/free-bench-score.mjs';
+import { predictInput, randomTruth, wrongWavFor, workOf } from '../tools/free-bench.mjs';
+import { scrambleRhythm, removeRhythm, makeMistakes, planEdits, renderEdits, mapper, speedMap, warp, rng } from '../tools/bench-data/musicnet-stress.mjs';
 
 // n notes a beat apart, played half a second apart
 const score = (n) => Array.from({ length: n }, (_, i) => ({ id: `n${i}`, midi: 60 + i, onsetBeats: i, durBeats: 1 }));
@@ -142,5 +143,97 @@ describe('stress generators', () => {
     const w = warp(x, () => 1.5);
     const f = mapper(w.from, w.to, sr); const g = speedMap(1.5, sr);
     for (const t of [1, 2, 3, 4, 5]) expect(Math.abs(f(t) - g(t))).toBeLessThan(0.06);
+  });
+});
+
+describe('labels that cannot be trusted', () => {
+  const scoreNotes = score(5);
+  it('a suspect row ends the window before it and leaves the denominator, whatever the click did', () => {
+    const truth = played(5).map((t, i) => (i === 2 ? { ...t, suspect: true } : t)); // starts 1, 1.5, 2, 2.5, 3
+    const rows = scoreItem({ scoreNotes, truth, clicks: at(1, 2.1, 9, 2.5, 3) });
+    expect(rows[1].right).toBe(false); // 2.1 is past the suspect note's start
+    const s = summarize(rows);
+    expect(s).toMatchObject({ notes: 4, right: 75, suspect: 1 });
+    expect(s.withSuspect).toMatchObject({ notes: 5, right: 60 });
+    expect(summarize(scoreItem({ scoreNotes, truth, clicks: at(1, 2.1, 2, 2.5, 3) }))).toMatchObject({ notes: 4, right: 75, suspect: 1 });
+  });
+  it('a note with one suspect playing of two is left out, and is not `unplayed`', () => {
+    const truth = [...played(5), { scoreId: 'n0', start: 4, end: 4.5, occurrence: 1, suspect: true }];
+    expect(summarize(scoreItem({ scoreNotes, truth, clicks: at(1, 1.5, 2, 2.5, 3) }))).toMatchObject({ notes: 4, right: 100, suspect: 1, skipped: 0, occurrences: 4, occ: 100 });
+  });
+  it('an unlabelled note is neither played nor skipped', () => {
+    const truth = played(5).slice(0, 3);
+    const s = summarize(scoreItem({ scoreNotes, truth, clicks: at(1, 1.5, 2, 2.5, null), unlabelled: ['n3'] }));
+    expect(s).toMatchObject({ notes: 3, unlabelled: 1, skipped: 1, refused: 100 });
+  });
+  it('something played that is not in the score ends the window before it', () => {
+    const go = (extras) => scoreItem({ scoreNotes: score(2), truth: played(2), clicks: at(1.3, 1.5), extras })[0].right;
+    expect(go([])).toBe(true);
+    expect(go([{ start: 1.2, end: 1.4 }])).toBe(false);
+  });
+  it('RIGHTc moves every label by the offset: a late click is right, an early one is not', () => {
+    const rows = scoreItem({ scoreNotes: score(3), truth: played(3), clicks: at(1.02, 1.5, 2.53), labelOffset: 0.04 }); // ends at 1.5, 2, 2.5
+    expect(rows.map((r) => [r.right, r.rightC])).toEqual([[true, true], [true, false], [false, true]]);
+    expect(summarize(rows).signedMedianCMs).toBeCloseTo(summarize(rows).signedMedianMs - 40, 6);
+  });
+  it('RIGHT0 does not move when every click is delayed by the same amount; RIGHT does', () => {
+    const go = (d) => summarize(scoreItem({ scoreNotes: score(9), truth: played(9), clicks: played(9).map((t, i) => ({ start: t.start + d + (i % 3 - 1) * 0.04 })) }));
+    expect([go(-0.02).right0, go(0).right0, go(0.05).right0]).toEqual([go(0).right0, go(0).right0, go(0).right0]);
+    expect(go(0).w50Z).toBe(go(0.05).w50Z);
+    expect(go(0.05).right).toBeGreaterThan(go(0).right);
+  });
+  it('a set whose labels are good to 100 ms reports nothing tighter', () => {
+    const s = summarize(scoreItem({ scoreNotes: score(3), truth: played(3), clicks: at(1, 1.5, 2) }), { floorMs: 100 });
+    expect([s.right, s.rightC, s.first, s.w50, s.w50C, s.early, s.occ, s.byLength['>300'].right]).toEqual(Array(8).fill(null));
+    expect([s.w100, s.w250, s.byLength['>300'].w100]).toEqual([100, 100, 100]);
+  });
+  it('real fast counts single, unsuspect notes under the limit and says when there are too few', () => {
+    const truth = played(12, 0.09); const notes = score(12);
+    const r = realFast(scoreItem({ scoreNotes: notes, truth, clicks: truth.map((t) => ({ start: t.start })) }));
+    expect(r.find((x) => x.ms === 80)).toMatchObject({ n: 0 });
+    expect(r.find((x) => x.ms === 100)).toMatchObject({ n: 12, w100: 100, enough: false });
+  });
+});
+
+describe('what the prediction is given', () => {
+  const item = { id: 'x', set: 's', split: 'design', instrument: 'cello', wav: '/x.wav', a4: 443, scoreNotes: score(30), truth: played(30), edits: [1], audit: {} };
+  it('the score of a partial take is whole; only the truth is cut', () => {
+    const cut = head(item, 4); // starts 1, 1.5, ... keeps < 3.5; 3.5 is in the last half second
+    expect(cut.scoreNotes).toHaveLength(30);
+    expect(cut.truth).toHaveLength(5);
+    expect(cut.unlabelled).toEqual(['n5']);
+  });
+  it('no truth, no audit, no edit log, no tuning measured with labels', () => {
+    expect(Object.keys(predictInput(item, 'app')).sort()).toEqual(['a4', 'id', 'instrument', 'scoreNotes']);
+    expect(predictInput(item, 'app').a4).toBe(440);
+    expect(predictInput(item, 'manifest').a4).toBe(443);
+  });
+  it('random truth changes every time and leaves the prediction input alone; the EXCERPT KNOWN cut does not', () => {
+    const other = randomTruth(item, 1);
+    expect(other.truth.filter((t, i) => t.start === item.truth[i].start)).toHaveLength(0);
+    expect(predictInput(head(other, 8), 'app')).toEqual(predictInput(head(item, 8), 'app'));
+    expect(predictInput(excerpt(head(other, 8), 8), 'app')).not.toEqual(predictInput(excerpt(head(item, 8), 8), 'app'));
+  });
+  it('the wrong recording is never another take of the same piece, and there may be none', () => {
+    const items = [['a1', 'A', 's'], ['a2', 'A', 's'], ['b1', 'B', 't'], ['c1', 'C', 's']].map(([wav, work, set]) => ({ wav, work, set }));
+    expect(items.map((_, k) => wrongWavFor(items, k))).toEqual(['c1', 'c1', 'c1', 'a1']);
+    expect(wrongWavFor(items.slice(0, 2), 0)).toBe(undefined);
+    expect(workOf({ source: 'musicnet-1', piece: 'p' })).toBe('musicnet-1');
+  });
+});
+
+describe('mistakes', () => {
+  const notes = [...score(400), { id: 'c', midi: 40, onsetBeats: 7, durBeats: 1 }];
+  it('wrong notes keep their place, extra ones leave the score, missed ones come in with no truth', () => {
+    const m = makeMistakes(notes, { wrong: 0.1, extra: 0.1, missed: 0.1 }, rng('m'));
+    const by = new Map(m.notes.map((n) => [n.id, n]));
+    for (const id of m.wrong) { const d = Math.abs(by.get(id).midi - notes.find((n) => n.id === id).midi); expect(d).toBeGreaterThan(0); expect(d).toBeLessThan(3); }
+    for (const id of m.dropped) expect(by.has(id)).toBe(false);
+    for (const id of m.missed) expect(by.get(id).onsetBeats % 1).toBe(0.5);
+    for (const k of ['wrong', 'dropped', 'missed']) expect(m[k].length).toBeGreaterThan(15);
+    expect(m.notes).toHaveLength(notes.length - m.dropped.length + m.missed.length);
+    for (let i = 1; i < m.notes.length; i++) expect(m.notes[i].onsetBeats).toBeGreaterThanOrEqual(m.notes[i - 1].onsetBeats);
+    for (const k of ['n7', 'c']) expect(by.get(k)).toEqual(notes.find((n) => n.id === k)); // a chord is left alone
+    expect(new Set(m.notes.map((n) => n.id)).size).toBe(m.notes.length);
   });
 });

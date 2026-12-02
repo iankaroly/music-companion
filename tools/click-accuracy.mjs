@@ -786,7 +786,7 @@ async function main() {
   const cmd = `npm run sync:click -- ${argv.join(' ')}`;
   log('CLICK ACCURACY on real recordings (MusicNet, CC-BY 4.0; each recording scored for its TARGET instrument only)');
   log(`reproduce: ${cmd}`);
-  log(`recordings: ${ids.map((id) => `${id}(${REC[id].group})`).join(' ')}   mode: ${NULLMODE ? `NULL ${NULLMODE}` : 'real'}${QUICK ? `   QUICK first ${QUICK_SECONDS} s` : '   full length'}   stretch x${STRETCH}   nearMiss ${NEARMISS}   a4 ${A4}   workers ${workers}`);
+  log(`recordings: ${ids.map((id) => `${id}(${REC[id].group})`).join(' ')}   mode: ${NULLMODE ? `NULL ${NULLMODE}` : 'real'}${QUICK ? `   QUICK first ${QUICK_SECONDS} s, EXCERPT KNOWN (score cut at that moment by the labels; tools/free-bench.mjs --quick gives the whole score)` : '   full length'}   stretch x${STRETCH}   nearMiss ${NEARMISS}   a4 ${A4}   workers ${workers}`);
   log('click time = scan-sync syncTake.timeOf(head).start over alignScore pairing of Analyzer{dual,hop512}+NoteSegmenter(instrument profile) notes; a note with no sound of its own is estimated by the shipped clickTimesOf. Labels: +/-50 ms is the floor of what is knowable.');
   const t0 = Date.now();
   const sub = (name) => join(out, name);
