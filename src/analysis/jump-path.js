@@ -43,7 +43,7 @@ export const JUMP_DEFAULTS = Object.freeze({
   jump: 60,          // a longer one
   startAt: 6,        // beginning anywhere but at the first note
   // belief
-  takeQuality: 1, runQuality: 0.7, minRun: 6,
+  takeQuality: 0.95, runQuality: 0.7, minRun: 6,
   passEm: 0.05, passRise: 0.45, passSteps: 2.5, passRun: 6, // a stretch of notes the path only ran through (`unheard`)
   // times
   lead: 0.06,        // seconds of recording before a run that belong to it
