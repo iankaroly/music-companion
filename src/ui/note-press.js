@@ -17,8 +17,8 @@ const MOUSE = 12;    // a pointer is exact, and the space between two notes shou
 // The reader, where every tap that is not a press is a page turn or the bars, gives a note less room (reader-press.js).
 // BESIDE: the middle of the page, 24 px across, the least a finger can be asked to hit. EXACT: the turn zones and the
 // strip that brings the bars up, where a press must be on the notehead itself. MEASURED at phone size with every note of
-// the page played (2217-2222, first pages): at 10 px the notes took 0.32-0.50 of the right-hand turn zone over the paper
-// and at 22 px 0.63-0.72 of the middle third; at these two, 0.12-0.21 and 0.35-0.52.
+// the page played (2217-2222, first pages), share of the paper that plays a note: right-hand turn zone 0.32-0.52 at 10 px
+// and 0.12-0.21 at 5; middle third 0.86-0.97 at 22 px and 0.48-0.71 at 12.
 const BESIDE = 12;
 const EXACT = 5;
 

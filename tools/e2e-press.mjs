@@ -196,7 +196,8 @@ export async function pressCheck(page, { kind, read, truthHeads, shots, log, cou
     await wait(1800);
     const whole = await page.evaluate(() => [...document.querySelectorAll('#reader-sheet canvas')].filter((n) => n.getBoundingClientRect().width > 0).map((n) => { const b = n.getBoundingClientRect(); return { w: b.width, h: b.height, left: b.left, top: b.top }; }));
     log(`  the reader shows ${JSON.stringify(whole)}`);
-    const shown = await readerTargets(page, targets);
+    const { shown, first } = await toTheNotes(page, targets);
+    if (first) log(`  the notes of the take are on screenful ${first + 1}`);
     // THE AIM IS THE APP'S OWN (screenOf), so it is checked against the picture: is there a notehead's ink where it points?
     const ink = await readerInk(page, shown);
     log(`  ink under the aim            ${ink.dark}/${ink.of}`);
@@ -213,7 +214,7 @@ export async function pressCheck(page, { kind, read, truthHeads, shots, log, cou
       await quiet(page);
     }
     results[`${size}-reader-keys`] = await keysCheck(page, 'reader', log);
-    results[`${size}-reader-safe`] = await readerGestures(page, size, shown, log);
+    results[`${size}-reader-safe`] = await readerGestures(page, size, shown, log, first);
   }
   // A PRESS BEFORE THE TIMES ARE IN (a long part on a slow phone): it says so, and is kept.
   await page.setViewport(SIZES.phone);
@@ -285,6 +286,19 @@ async function readerTargets(page, targets) {
       return spot ? { ...t, u: t.u ?? t.x, v: t.v ?? t.y, x: spot.x, y: spot.y, middle: spot.x > third && spot.x < innerWidth - third && spot.y > innerHeight / 3 } : null;
     }).filter(Boolean);
   }, targets);
+}
+
+// The screenful with most of the take on it: a movement that starts half way down a page is not on the first.
+async function toTheNotes(page, targets) {
+  const count = await page.evaluate(() => Number(/of (\d+)/.exec(document.querySelector('#reader-count')?.textContent ?? '')?.[1] ?? 1));
+  let best = { shown: await readerTargets(page, targets), first: 0 };
+  const plays = (shown) => shown.filter((t) => t.kind === 'timed').length;
+  for (let k = 1; k < count && plays(best.shown) === 0; k++) {
+    await page.evaluate(async (k) => (await import('/src/ui/reader.js')).showPage(k), k);
+    await wait(450);
+    best = { shown: await readerTargets(page, targets), first: k };
+  }
+  return best;
 }
 
 async function readerInk(page, targets) {
@@ -430,12 +444,12 @@ async function reviewGestures(page, size, targets, layoutHeads, log) {
   return out;
 }
 
-async function readerGestures(page, size, shown, log) {
+async function readerGestures(page, size, shown, log, first = 0) {
   const out = { ok: true };
   const need = (name, yes, detail) => { out[name] = detail ?? yes; if (!yes) { out.ok = false; (out.failed ??= []).push(name); } };
   const pages = await page.evaluate(() => Number(/of (\d+)/.exec(document.querySelector('#reader-count')?.textContent ?? '')?.[1] ?? 1));
   const home = async () => {
-    await page.evaluate(async () => { const r = await import('/src/ui/reader.js'); document.querySelector('#reader-reset-zoom')?.click(); await r.showPage(0); });
+    await page.evaluate(async (k) => { const r = await import('/src/ui/reader.js'); document.querySelector('#reader-reset-zoom')?.click(); await r.showPage(k); }, first);
     await wait(450); await barsAway(page, size); await quiet(page);
   };
   const pageNow = async () => (await readerState(page)).page;
@@ -444,7 +458,7 @@ async function readerGestures(page, size, shown, log) {
   await home();
   // blank paper in the right third still turns, and the left third turns back
   const right = await blankAt(page, 'right');
-  if (pages > 1 && right) {
+  if (pages > first + 1 && right) {
     const was = await pageNow();
     await pressAt(page, size, right);
     need('turns forward', (await pageNow()) !== was, `${was} -> ${await pageNow()}`);
@@ -453,35 +467,53 @@ async function readerGestures(page, size, shown, log) {
     need('and back', (await pageNow()) === was, await pageNow());
     need('turning is silent', await silent());
   }
-  // RANDOM TAPS, not aimed at the blanks: what share of the turn zone over the paper still turns, and of the middle still
-  // brings the bars up. (The aimed checks either side of this one look only where there is no note.)
-  const spots = await page.evaluate(() => {
+  // RANDOM TAPS, not aimed at the blanks (the aimed checks either side of this one look only where there is no note). Each
+  // has one right answer, worked out here from where the notes that play are and from the room they are ALLOWED: 12 px in
+  // the middle, 5 px (0.9 of a staff space where that is more) in the turn zone. Nearer plays; anything else turns, or
+  // brings the bars up. The shares are printed: they are what the notes cost.
+  const spots = await page.evaluate(async () => {
+    const { paperPairing } = await import('/src/ui/reader.js');
     const c = [...document.querySelectorAll('#reader-sheet canvas')].find((n) => n.getBoundingClientRect().width > 0);
     const b = c.getBoundingClientRect();
     let seed = 11; const roll = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 16) / 65536; };
     const y0 = Math.max(b.top, innerHeight / 3) + 4; const y1 = Math.min(b.bottom, innerHeight) - 8;
     const at = (x0, x1) => ({ x: x0 + roll() * (x1 - x0), y: y0 + roll() * (y1 - y0) });
-    return { right: Array.from({ length: 24 }, () => at(innerWidth * 2 / 3 + 2, Math.min(innerWidth, b.right) - 2)),
-      middle: Array.from({ length: 24 }, () => at(innerWidth / 3 + 2, innerWidth * 2 / 3 - 2)) };
+    const P = paperPairing();
+    const there = P.screen.flatMap((s, i) => (s ? [{ x: s.x, y: s.y, plays: !!P.clicks?.[i] }] : []));
+    const off = (t, plays) => Math.min(Infinity, ...there.filter((s) => s.plays === plays).map((s) => Math.hypot(s.x - t.x, s.y - t.y)));
+    const near = (t) => ({ ...t, off: off(t, true), offNone: off(t, false) });
+    return { right: Array.from({ length: 24 }, () => near(at(innerWidth * 2 / 3 + 2, Math.min(innerWidth, b.right) - 2))),
+      middle: Array.from({ length: 24 }, () => near(at(innerWidth / 3 + 2, innerWidth * 2 / 3 - 2))) };
   });
-  const tally = { turned: 0, played: 0, neither: 0 };
-  for (const at of pages > 1 ? spots.right : []) {
+  // Desktop paper is large enough for the staff-space rule to apply: the room is not known here to the pixel, so a tap
+  // within the slack either side of it may go either way.
+  const room = SIZES[size].hasTouch ? { right: [4.5, 5.5], middle: [11.5, 12.5] } : { right: [4.5, 12], middle: [11.5, 14] };
+  // A nearer note with no time takes the press from one that has one, and says so.
+  const wants = (zone, { off, offNone }) => (off > room[zone][1] ? 'other' : off < room[zone][0] && off < offNone ? 'played' : 'either');
+  const tally = { turned: 0, played: 0, neither: 0, wrong: 0 };
+  for (const at of pages > first + 1 ? spots.right : []) {
     await home();
     const was = await pageNow();
     await pressAt(page, size, at);
     const got = await heardNow(page);
-    tally[(await pageNow()) !== was ? 'turned' : got.sources ? 'played' : 'neither'] += 1;
+    const did = (await pageNow()) !== was ? 'turned' : got.sources ? 'played' : 'neither';
+    tally[did] += 1;
+    const want = wants('right', at);
+    if (did === 'neither' || (want !== 'either' && (want === 'played') !== (did === 'played'))) tally.wrong += 1;
   }
-  if (pages > 1) need('random taps in the right zone', tally.turned >= 16 && tally.neither === 0, tally);
-  const mids = { bars: 0, played: 0, neither: 0, alsoSaid: 0 };
+  if (pages > first + 1) need('random taps in the right zone', tally.wrong === 0, tally);
+  const mids = { bars: 0, played: 0, neither: 0, wrong: 0, alsoSaid: 0 };
   for (const at of spots.middle) {
     await home();
     await pressAt(page, size, at);
     const got = await heardNow(page);
-    mids[(await readerState(page)).bare === false ? 'bars' : got.sources ? 'played' : 'neither'] += 1;
+    const did = (await readerState(page)).bare === false ? 'bars' : got.sources ? 'played' : 'neither';
+    mids[did] += 1;
+    const want = wants('middle', at);
+    if (did === 'neither' || (want !== 'either' && (want === 'played') !== (did === 'played'))) mids.wrong += 1;
     if (got.said) mids.alsoSaid += 1;
   }
-  need('random taps in the middle', mids.bars >= 8 && mids.neither === 0, mids);
+  need('random taps in the middle', mids.wrong === 0 && mids.bars > 0, mids);
   // THE LIGHT: the ring that is lit is drawn, and moves with the sound
   if (note) {
     await home();
@@ -513,7 +545,7 @@ async function readerGestures(page, size, shown, log) {
   if (SIZES[size].hasTouch && note) {
     const was = await pageNow();
     await touchPath(page, line(note, { x: note.x - 140, y: note.y + 4 }));
-    if (pages > 1) need('a swipe that starts on a note turns', (await pageNow()) !== was, `${was} -> ${await pageNow()}`);
+    if (pages > first + 1) need('a swipe that starts on a note turns', (await pageNow()) !== was, `${was} -> ${await pageNow()}`);
     need('a swipe is silent', await silent());
     await home();
     await touchPath(page, line(note, { x: note.x - 70, y: note.y }), { second: line({ x: note.x + 60, y: note.y }, { x: note.x + 160, y: note.y }) });

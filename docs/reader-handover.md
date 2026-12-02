@@ -328,9 +328,12 @@ stays off.
   must be within 5 px (0.9 of a staff space on a large page) of a head that HAS a time; anything else turns or raises the
   bars. In the middle 12 px; a head with no time says so AND the bars come up. Magnified, a finger's 22 px everywhere. Only
   while the take's marks are showing, never while recording, on a locked page or with a tool in hand. THE COST, on a phone
-  with every note of the page played (2217-2222): 0.12-0.21 of the right-hand turn zone over the paper, 0.14-0.16 of the top
-  strip and 0.35-0.52 of the middle third play a note instead. It was 0.32-0.50 and 0.63-0.72 at 10 and 22 px. A finger
-  that misses a 10 px target in a turn zone turns the page: magnify to press there.
+  with every note of the page played (2217-2222), share that plays a note instead: right-hand turn zone 0.12-0.21 over the
+  paper (0.32-0.52 at 10 px), top strip 0.14-0.16 (0.34-0.40), middle third 0.48-0.71 over the paper (0.86-0.97 at 22 px)
+  and 0.35-0.52 of the whole third with its margins (0.63-0.72). On such a page the sure ways to the bars are the top strip
+  and the margins. A finger that misses a 10 px target in a turn zone turns the page:
+  calculated for a finger off by 3 px (sd) the right note answers 72-75% of the time there, 88-89% at 10 px; off by 5 px,
+  37-38% against 63-67%. The middle loses nothing (88-90% at 12 px as at 22). Magnify to press near the edges.
 - **`clickTimesOf` demotes on printed columns, and a phantom head moves them.** A take played exactly as printed had its
   first twelve notes sent one note early (2217). A head whose sound matched its pitch exactly keeps its sound and is
   marked as a guess. ALONE THAT BROKE THE ORDER: 846 backward steps walking the six design movements (both page kinds),
