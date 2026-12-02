@@ -11,30 +11,46 @@ export const STRIP_WIDE = 2200;
 // docs/strip-reader.md), so it is put down when the pages stop coming.
 const IDLE_MS = 15000;
 
+// A WORKER THAT SAYS NOTHING. One the browser put down for memory raises no error, and readPages would wait for it for
+// ever. It speaks after every file it loads, after the staves and after every line; the longest of those took 6 s on a
+// laptop (the finder without SIMD) and nothing has been measured on a phone, so this is generous rather than measured.
+const SILENT_MS = 120000;
+
 let worker = null;
 let idle = null;
+let silence = null;
 let broken = false;
 let ticket = 0;
 const waiting = new Map();
+
+function giveUp(why) {
+  broken = true;
+  clearTimeout(silence);
+  for (const w of waiting.values()) w.reject(new Error(why));
+  waiting.clear();
+  worker?.terminate?.();
+  worker = null;
+}
+
+// from the last word heard, not from the start: pages wait for each other, and a long page is not a dead worker
+function listen() {
+  clearTimeout(silence);
+  if (waiting.size) silence = setTimeout(() => giveUp(`nothing heard for ${SILENT_MS / 1000} s`), SILENT_MS);
+}
 
 function stripWorker() {
   if (worker || broken) return worker;
   try {
     worker = new Worker(new URL('../analysis/strip-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = (e) => {
-      const { id, error, ...rest } = e.data ?? {};
+      const { id, error, busy, ...rest } = e.data ?? {};
       const w = waiting.get(id);
-      if (!w) return;
-      waiting.delete(id);
+      if (w && !busy) waiting.delete(id);
+      listen();
+      if (!w || busy) return;
       if (error) w.reject(new Error(error)); else w.resolve(rest);
     };
-    worker.onerror = (err) => {
-      broken = true;
-      for (const w of waiting.values()) w.reject(new Error(String(err?.message ?? 'worker failed')));
-      waiting.clear();
-      worker?.terminate?.();
-      worker = null;
-    };
+    worker.onerror = (err) => giveUp(String(err?.message ?? 'worker failed'));
   } catch {
     broken = true;
   }
@@ -48,7 +64,7 @@ export function stripsWanted() {
 
 /**
  * The page as the app read it (or null), with the strip reader's names on it. `sheet` is a canvas holding the page,
- * larger than the app's reader needs. Where the strip reader cannot run — no model files, no worker, an old browser —
+ * larger than the app's reader needs. Where the strip reader cannot run — no model files, no worker, an old browser, a worker gone quiet —
  * the app's own reading comes back untouched.
  */
 export async function nameStrips(page, sheet, wanted) {
@@ -62,6 +78,7 @@ export async function nameStrips(page, sheet, wanted) {
     const base = new URL(`${import.meta.env?.BASE_URL ?? '/'}strip-reader/`, globalThis.location.href).href;
     const { lines, ms } = await new Promise((resolve, reject) => {
       waiting.set(id, { resolve, reject });
+      listen();
       w.postMessage({ id, base, photo, page, staves: wanted.staves });
     });
     const merged = mergeStrips(page, lines, photo.w, photo.h);

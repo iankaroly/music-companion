@@ -1,7 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { decode, lengthOf, notesOf, carryLines, repaired, placeSteps } from '../src/analysis/strip-tokens.js';
 import { straighten, refine, traceStaves, resize, placeOf, staffPath, HEIGHT, WIDTH, PX, LONG, SIDE } from '../src/analysis/strip-image.js';
-import { pairAlong, mergeStrips, isMusic } from '../src/analysis/strip-merge.js';
+import { pairAlong, mergeStrips, isMusic, openingsHold } from '../src/analysis/strip-merge.js';
 import { loadReader, saveReader } from '../src/analysis/reader-option.js';
 import { notesInOrder } from '../src/analysis/scan-read.js';
 import { headsOf } from '../src/ui/scan-view.js';
@@ -163,6 +163,20 @@ describe('names onto heads', () => {
     expect(pairAlong(notes, heads, 10).head).toEqual([2, 1, 0, 3]);
   });
 
+  it('pairs a wide chord, whose marks are written out around its heads', () => {
+    const notes = [note(78, 70, 0), note(100, 60, 0), note(122, 50, 0), note(200, 60, 1)];
+    const heads = [{ x: 101, y: 50 }, { x: 100, y: 60 }, { x: 102, y: 70 }, { x: 204, y: 60 }];
+    expect(pairAlong(notes, heads, 10).head).toEqual([2, 1, 0, 3]);
+  });
+  it('takes the head a note stands on where the order of the heads is not the order of the notes', () => {
+    // two voices in one column: the upper head stands a little to the left, so the pairing in order can keep only one
+    const notes = [note(100, 70, 0), note(100, 50, 0), note(150, 60, 1)];
+    const heads = [{ x: 98, y: 50 }, { x: 106, y: 70 }, { x: 154, y: 60 }];
+    expect(pairAlong(notes, heads, 10).head).toEqual([1, 0, 2]);
+    // but a head further off than that (an accidental's circle) is not taken
+    expect(pairAlong([note(100, 50, 0), note(150, 60, 1)], [{ x: 81, y: 50 }, { x: 154, y: 60 }], 10).head).toEqual([-1, 1]);
+  });
+
   // one staff of the app's, 1000 x 400 px, its heads put where the reader will say they are
   const lines = [0, 1, 2, 3, 4].map((k) => Array.from({ length: 17 }, (_, i) => [50 + (900 * i) / 16, 150 + k * 10]));
   const staff = (heads) => ({ lines: [0, 1, 2, 3, 4].map((k) => new Array(40).fill((150 + k * 10) / 400)), space: 10 / 400, top: 0, bottom: 1, bars: [], clef: 'treble', clefConfidence: 1, heads });
@@ -215,6 +229,46 @@ describe('names onto heads', () => {
     expect(notes.map((n) => n.midi)).toEqual([54, 45, 50, 54, 45, 50]);
     // and where nothing else on the page says, it is not named at all
     expect(notesInOrder(mergeStrips(null, [below], 1000, 400)).map((n) => n.midi)).toEqual([null, null, null]);
+    // which takes nothing away from a page the app read
+    const p = page();
+    expect(mergeStrips(p, [below], 1000, 400)).toBe(p);
+  });
+
+  // three systems of a page cropped tight on the left
+  const tight = (opens, { sure, end = [] } = {}) => [0, 120, 240].map((down, i) => {
+    const tail = end[i] ?? [];
+    return {
+      lines: lines.map((l) => l.map(([x, y]) => [x - 47, y + down])), source: 'finder',
+      tokens: [...opens[i], 'note-L3_4', 'note-S3_4', ...tail], at: [...opens[i].map((_, k) => 2 + k), 13, 23, ...tail.map(() => 60)], sure: [...opens[i].map(() => sure?.[i] ?? 1), 1, 1, ...tail.map(() => 1)],
+    };
+  });
+  const bass = ['clef-F4', 'key-1#'];
+  const all = (read) => openingsHold(read, read.map(() => true));
+  const names = (read) => notesInOrder(mergeStrips(null, read, 1000, 600)).map((n) => n.midi);
+  it('believes the clefs of a page cropped tight, where every line has one and the lines bear each other out', () => {
+    expect(all(tight([bass, bass, bass]))).toBe(true);
+    expect(names(tight([bass, bass, bass]))).toEqual([50, 52, 50, 52, 50, 52]);
+    // nor is a change of clef or key a disagreement where the line before ends in it
+    expect(names(tight([bass, bass, ['clef-C4', 'key-1#']], { end: [[], ['clef-C4']] }))).toEqual([50, 52, 50, 52, 57, 59]);
+    expect(names(tight([bass, bass, ['clef-F4', 'key-3b']], { end: [[], ['key-3b']] }))).toEqual([50, 52, 50, 52, 50, 51]);
+    // a part in C has no key on any line
+    expect(all(tight([['clef-C3'], ['clef-C3'], ['clef-C3']]))).toBe(true);
+    // and a piece of a line, traced from its middle, is no witness against it
+    const piece = tight([bass, [], bass]);
+    piece[1].lines = piece[1].lines.map((l) => l.map(([x, y]) => [x + 400, y]));
+    expect(openingsHold(piece, [true, false, true])).toBe(true);
+  });
+  it('and not where a line has none, is in doubt, or opens in a clef or key nothing above it says', () => {
+    const same = [bass, bass, bass];
+    for (const read of [tight([bass, [], bass]), tight(same, { sure: [1, 0.7, 1] }), tight([bass, ['clef-F4', 'key-3b'], bass]), tight([bass, ['clef-C3', 'key-1#'], bass]), tight(same).slice(0, 1)]) {
+      expect(all(read)).toBe(false);
+      expect(names(read).every((m) => m === null)).toBe(true);
+    }
+    // a whole line further in says the clef the cut ones were misread against: they take its, not their own
+    const whole = tight([['clef-C3', 'key-1#'], bass, bass]);
+    whole[0].lines = whole[0].lines.map((l) => l.map(([x, y]) => [x + 60, y]));
+    expect(openingsHold(whole, [false, true, true])).toBe(false);
+    expect(names(whole)).toEqual([60, 62, 60, 62, 60, 62]);
   });
   it('takes a head the app gave to the staff above', () => {
     const p = page();
@@ -223,5 +277,31 @@ describe('names onto heads', () => {
     const merged = mergeStrips(p, [read], 1000, 400);
     expect(merged.names).toMatchObject({ paired: 3, added: 0, moved: 1 });
     expect(merged.staves[0].heads).toHaveLength(0);
+  });
+});
+
+describe('the worker’s handle', () => {
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules(); });
+  const sheet = { width: 2, height: 2, getContext: () => ({ getImageData: () => ({ data: new Uint8Array(16) }) }) };
+  it('gives the app’s page back when the worker goes quiet, and waits while it speaks', async () => {
+    vi.useFakeTimers();
+    const made = [];
+    vi.stubGlobal('location', { href: 'http://localhost/' });
+    vi.stubGlobal('Worker', class { constructor() { made.push(this); } postMessage(m) { this.job = m; } terminate() { this.dead = true; } });
+    const { nameStrips, stripsWanted } = await import('../src/ui/strip-reader.js');
+    vi.stubGlobal('localStorage', box({ 'page-reader': 'strips' }));
+    expect(stripsWanted()).not.toBe(null);
+    const page = { staves: [] };
+    let got = 'waiting';
+    nameStrips(page, sheet, { staves: 'both' }).then((p) => { got = p; });
+    await vi.advanceTimersByTimeAsync(100000);
+    made[0].onmessage({ data: { id: made[0].job.id, busy: true } });
+    await vi.advanceTimersByTimeAsync(100000);
+    expect(got).toBe('waiting');
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(got).toBe(page);
+    expect(made[0].dead).toBe(true);
+    // and it is not asked again this session
+    expect(stripsWanted()).toBe(null);
   });
 });

@@ -26,12 +26,16 @@ copy(join(from, 'dl/sms-weights/vocabulary.json'), 'vocabulary.json');
 copy(join(ort, 'esm/ort.wasm.min.js'), 'ort.wasm.min.js');
 copy(join(ort, 'ort-wasm-simd.wasm'), 'ort-wasm-simd.wasm');
 if (!has('simd-only')) copy(join(ort, 'ort-wasm.wasm'), 'ort-wasm.wasm');
+// The npm package of 1.18.0 holds no licence file. These two are the ones in the PyPI wheel of the SAME release (1.18.0,
+// built from the same sources); the notices cover what is linked into the WASM (protobuf, Eigen, abseil, emscripten …).
+const lic = (f) => readFileSync(join(from, 'lic', `onnxruntime-pypi-1.18.0.${f}`), 'utf8');
 writeFileSync(join(into, 'LICENSES.txt'), [
   'Sheet Music Scanner (model and weights) — https://huggingface.co/gregology/sheet-music-scanner',
   readFileSync(join(from, 'dl/sms-model/LICENSE'), 'utf8'),
-  'ONNX Runtime Web 1.18.0',
-  readFileSync(join(from, 'lic/onnxruntime-pypi-1.32.0.LICENSE'), 'utf8'),
+  'ONNX Runtime Web 1.18.0 (third-party notices: THIRD-PARTY-NOTICES.txt)',
+  lic('LICENSE'),
 ].join('\n\n'));
+writeFileSync(join(into, 'THIRD-PARTY-NOTICES.txt'), lic('ThirdPartyNotices.txt'));
 let sum = 0;
 for (const f of readdirSync(into).sort()) { const b = statSync(join(into, f)).size; sum += b; console.log(`${(b / 1e6).toFixed(2).padStart(7)} MB  ${f}`); }
 console.log(`${(sum / 1e6).toFixed(2).padStart(7)} MB  altogether`);

@@ -68,7 +68,7 @@ const keyAlter = (sharps, letter) => (sharps > 0 ? (SHARP_ORDER.slice(0, sharps)
   : sharps < 0 ? ([...SHARP_ORDER].reverse().slice(0, -sharps).includes(letter) ? -1 : 0) : 0);
 
 // the clef and the key a line opens with, before its first note or rest
-function opening(tokens) {
+export function opening(tokens) {
   const found = { clef: null, key: null };
   for (const t of tokens) {
     const k = kindOf(t);
@@ -85,6 +85,8 @@ export function withoutOpening(tokens) {
 }
 
 const closing = (tokens, test, start) => tokens.reduce((now, t) => (test(t) ? t : now), start);
+/** The clef and key a line that opened in these ends in. */
+export const closingOf = (tokens, { clef, key }) => ({ clef: closing(tokens, clefOk, clef), key: closing(tokens, keyOk, key) });
 
 /**
  * The clef and key each line is to be read under, from what its neighbours say. Returns [{ clef, key, from }], `clef`

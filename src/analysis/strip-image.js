@@ -14,6 +14,7 @@ export const PX = HEIGHT / 14;   // pixels to a staff space
 export const MARGIN = 2;         // staff spaces kept beyond each end
 export const SIDE = 768;         // the staff finder's picture
 export const LONG = 1024;
+export const TRACE_STEP = 4;    // and the columns of it its marks are looked up in: every fourth, from the fourth
 export const STEP_PX = 8;        // one step of the reader's output, in pixels of the line picture
 const POINTS = 17;
 const PEAK = 0.4;
@@ -280,7 +281,7 @@ export function finderPicture(photo) {
 }
 
 /** Each staff the finder's marks show, as five lines of points in the page's own pixels, top to bottom. `out` = 3 x LONG x SIDE. */
-export function traceStaves(out, scale, step = 4) {
+export function traceStaves(out, scale, step = TRACE_STEP) {
   const size = LONG * SIDE;
   const sig = (v) => 1 / (1 + Math.exp(-v));
   const staves = [];

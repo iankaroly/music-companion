@@ -13,13 +13,14 @@ import { staffOfLine } from './strip-merge.js';
 
 let ready = null;
 
-async function load(base, { finder }) {
+async function load(base, { finder }, say) {
   if (!ready) {
     ready = (async () => {
       const get = async (name) => {
         const r = await fetch(base + name);
         // a dev server answers a missing file with its own page
         if (!r.ok || /text\/html/.test(r.headers.get('content-type') ?? '')) throw new Error(`no ${name}`);
+        say();
         return r;
       };
       const code = await (await get('ort.wasm.min.js')).text();
@@ -39,10 +40,12 @@ async function load(base, { finder }) {
   return kit;
 }
 
-async function readStrips({ base, photo, page, staves: mode }) {
+// `say` tells the page that this is still working (ui/strip-reader.js gives up on silence)
+async function readStrips({ base, photo, page, staves: mode }, say) {
   const t = { load: performance.now() };
-  const kit = await load(base, { finder: mode !== 'app' });
+  const kit = await load(base, { finder: mode !== 'app' }, say);
   t.find = performance.now();
+  say();
   const found = [];
   if (mode !== 'app') {
     const { input, scale } = finderPicture(photo);
@@ -56,6 +59,7 @@ async function readStrips({ base, photo, page, staves: mode }) {
     });
   }
   t.read = performance.now();
+  say();
   const lines = [];
   for (const f of found) {
     const { data } = straighten(photo, f.lines);
@@ -65,6 +69,7 @@ async function readStrips({ base, photo, page, staves: mode }) {
     const [, steps, classes] = out.out.dims;
     const d = decode(out.out.data, steps, classes);
     lines.push({ ...f, tokens: d.tokens.map((n) => kit.tokens[n]), sure: d.sure, at: d.at });
+    say();
   }
   t.end = performance.now();
   return { lines, ms: { load: t.find - t.load, staves: t.read - t.find, read: t.end - t.read } };
@@ -73,7 +78,7 @@ async function readStrips({ base, photo, page, staves: mode }) {
 self.onmessage = async (e) => {
   const { id, ...job } = e.data;
   try {
-    self.postMessage({ id, ...(await readStrips(job)) });
+    self.postMessage({ id, ...(await readStrips(job, () => self.postMessage({ id, busy: true }))) });
   } catch (err) {
     self.postMessage({ id, error: String(err?.message ?? err) });
   }

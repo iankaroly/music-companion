@@ -8,8 +8,8 @@
 //
 // The page that comes out has exactly scan-read.js's shape. A staff that was named carries `named: true` and its heads
 // carry `midi` themselves; notesInOrder takes that and works nothing out from the clef and key.
-import { placeOf, staffPath, interp, SIDE, LONG } from './strip-image.js';
-import { carryLines, notesOf, repaired, withoutOpening } from './strip-tokens.js';
+import { placeOf, staffPath, interp, SIDE, LONG, TRACE_STEP } from './strip-image.js';
+import { carryLines, closingOf, notesOf, opening, repaired, withoutOpening } from './strip-tokens.js';
 
 const CLEF_NAME = { 'clef-G2': 'treble', 'clef-F4': 'bass', 'clef-C3': 'alto', 'clef-C4': 'tenor' };
 // CTC marks a note a little before its head's middle (measured, docs/strip-reader.md); in staff spaces.
@@ -20,12 +20,16 @@ const GAP = 2.2;                     // the cost of leaving one unpaired
 // How sure the reader must be of a line, on average, for it to be music. Looked at on four photographs: real lines
 // 0.93 to 1.00 (0.85 for one cut from a staff line that had left the print), titles and wood grain 0.40 to 0.66.
 const SURE = 0.8;
-// A LINE THAT STARTS AT THE PAGE'S EDGE HAS LOST ITS START. Straightening a bent or slanted photograph can cut the left of
-// the page off, clef and key with it, and the reader then makes a clef of whatever it sees first. Measured on the reader
-// author's angled and curved photographs as the app stores them (docs/strip-reader.md): of the staves starting within
-// about a staff space of the left edge, 134 of 190 opening clefs were wrong; further in, 0 of 203. So those openings are
-// not believed, only their neighbours'. CUT is in pixels of the finder's picture (768 wide), about one such space.
-const CUT = 6;
+// A LINE THAT STARTS AT THE PAGE'S EDGE MAY HAVE LOST ITS START. Straightening a bent or slanted photograph can cut the
+// left of the page off, clef and key with it, and the reader then makes a clef of whatever it sees first. Measured on the
+// reader author's angled and curved photographs as the app stores them (docs/strip-reader.md): of the staves starting at
+// the left edge, 134 of 190 opening clefs were wrong; further in, 0 of 203. So those openings are not believed, only
+// their neighbours', unless the lines bear each other out (openingsHold below: a clean page cropped tight starts there too).
+// At the edge is: in the first column the staff finder's marks are looked up in, half way to the second and no further.
+const CUT = 1.5 * TRACE_STEP;
+// all but a handful of whole lines read their clef at 0.99 or more; 0.9 and 0.95 gave the same on every page tried
+const SURE_CLEF = 0.9;
+const SAME_X = 0.7; const SAME_STEP = 0.75; // a note and a head this near, both left over, are the same ink
 const CHORD = 0.55;                  // heads this near in x (staff spaces) are one chord
 
 /**
@@ -41,10 +45,13 @@ export function pairAlong(notes, heads, space) {
     sorted.push(...order.slice(i, j).sort((a, b) => heads[b].y - heads[a].y));
     i = j;
   }
-  // the notes of a chord stand at the first one's x: the reader writes them one after another
-  const firstX = new Map();
-  notes.forEach((n) => { if (!firstX.has(n.chord) || n.x < firstX.get(n.chord)) firstX.set(n.chord, n.x); });
-  const xs = notes.map((n) => firstX.get(n.chord));
+  // the reader writes a chord's notes one after another, two to five steps apart and AROUND the place the chord stands
+  // (looked at on five chords of the third cello suite: the mean of the marks was within a space of the heads where the
+  // first was up to 2.2 before them, out of reach), so all of them stand at their mean, with no lead to take off
+  const columns = new Map();
+  notes.forEach((n) => columns.set(n.chord, [...(columns.get(n.chord) ?? []), n.x]));
+  const xs = notes.map((n) => { const c = columns.get(n.chord); return c.reduce((a, b) => a + b, 0) / c.length; });
+  const alone = notes.map((n) => columns.get(n.chord).length === 1);
   const run = (bias) => {
     const N = notes.length; const M = sorted.length;
     const cost = Array.from({ length: N + 1 }, () => new Float64Array(M + 1));
@@ -53,7 +60,7 @@ export function pairAlong(notes, heads, space) {
     for (let j = 1; j <= M; j++) { cost[0][j] = j * GAP; move[0][j] = 2; }
     for (let i = 1; i <= N; i++) for (let j = 1; j <= M; j++) {
       const h = heads[sorted[j - 1]];
-      const dx = (h.x - xs[i - 1]) / space - bias; const ds = (h.y - notes[i - 1].y) / (space / 2);
+      const dx = (h.x - xs[i - 1]) / space - (alone[i - 1] ? bias : 0); const ds = (h.y - notes[i - 1].y) / (space / 2);
       const pair = Math.abs(dx) <= FAR_X && Math.abs(ds) <= FAR_STEP ? cost[i - 1][j - 1] + (dx / DX) ** 2 + (ds / DSTEP) ** 2 : Infinity;
       const a = cost[i - 1][j] + GAP; const b = cost[i][j - 1] + GAP;
       if (pair <= a && pair <= b) { cost[i][j] = pair; move[i][j] = 0; } else if (a <= b) { cost[i][j] = a; move[i][j] = 1; } else { cost[i][j] = b; move[i][j] = 2; }
@@ -67,10 +74,24 @@ export function pairAlong(notes, heads, space) {
   };
   // twice: the first pass says how far this line's marks really sit from its heads
   const first = run(X_BIAS);
-  const off = first.map((h, i) => (h < 0 ? null : (heads[h].x - xs[i]) / space)).filter((v) => v !== null).sort((a, b) => a - b);
-  if (off.length < 5) return { head: first, bias: X_BIAS };
-  const bias = Math.max(0, Math.min(0.9, off[off.length >> 1]));
-  return { head: run(bias), bias };
+  const off = first.map((h, i) => (h < 0 || !alone[i] ? null : (heads[h].x - xs[i]) / space)).filter((v) => v !== null).sort((a, b) => a - b);
+  const bias = off.length < 5 ? X_BIAS : Math.max(0, Math.min(0.9, off[off.length >> 1]));
+  const head = off.length < 5 ? first : run(bias);
+  // THE SAME INK LEFT OVER TWICE. Where a chord's heads stand side by side the order the notes are written in is not the
+  // order the heads stand in, and the pairing above cannot cross. The heads it left go to the notes it left that stand there.
+  const over = [];
+  head.forEach((h, i) => {
+    if (h >= 0) return;
+    heads.forEach((x, j) => {
+      // a second's head is pushed to the other side of its stem, where its own mark is nearer than the chord's middle
+      const dx = Math.min(...[[xs[i], alone[i] ? bias : 0], [notes[i].x, bias]].map(([from, lead]) => Math.abs((x.x - from) / space - lead)));
+      const ds = Math.abs((x.y - notes[i].y) / (space / 2));
+      if (dx <= SAME_X && ds <= SAME_STEP) over.push({ i, j, far: dx * dx + ds * ds });
+    });
+  });
+  const used = new Set(head);
+  for (const { i, j } of over.sort((a, b) => a.far - b.far)) if (head[i] < 0 && !used.has(j)) { head[i] = j; used.add(j); }
+  return { head, bias, at: xs.map((x, i) => x + (alone[i] ? bias * space : 0)) };
 }
 
 const middleAt = (lines, x) => {
@@ -118,6 +139,30 @@ export function isMusic(line) {
 }
 
 /**
+ * Whether the openings of the lines that start at the page's edge are whole all the same: the page was cropped tight, or
+ * scanned against the edge, and not cut by the straightening. `lines` are the page's, top to bottom, `atEdge` says which.
+ * Told by the reader's own tokens and by the neighbours, with no measure of the picture:
+ *   every line at the edge has a clef the reader was sure of (a cut page has lines with none, or a doubtful one);
+ *   and each opens in a clef and a key that the line above it opened in or ended in, which is how music is printed: a
+ *   change is announced at the end of the line before. The line above may be one further in, whose opening is whole.
+ * Two lines at least: one line is its own only witness.
+ */
+export function openingsHold(lines, atEdge) {
+  if (lines.length < 2) return false;
+  let above = null;
+  return lines.every(({ tokens, sure }, i) => {
+    const { clef, key } = opening(tokens);
+    if (atEdge[i] && (!clef || sure[tokens.indexOf(clef)] < SURE_CLEF)) return false;
+    if (!clef) return true; // a piece of a line, traced from its middle: no witness
+    const mine = { clef, key: key ?? 'key-0' };
+    const ok = !atEdge[i] || !above || (above.clefs.includes(mine.clef) && above.keys.includes(mine.key));
+    const end = closingOf(tokens, mine);
+    above = { clefs: [mine.clef, end.clef], keys: [mine.key, end.key] };
+    return ok;
+  });
+}
+
+/**
  * `page` is scan-read.js's reading (or null). `read` is [{ lines, tokens, sure, at }], the strips read off the same
  * picture, `lines` in its pixels. Returns a page of the same shape with the names on it, or `page` where nothing read.
  */
@@ -127,8 +172,12 @@ export function mergeStrips(page, read, w, h, { addMissed = true } = {}) {
     .sort((a, b) => middleAt(a.lines, w / 2) - middleAt(b.lines, w / 2));
   if (!lines.length) return page;
   const edge = CUT / Math.min(SIDE / w, LONG / h);
-  const tokens = repaired(lines).map((t, i) => (Math.min(...lines[i].lines.map((l) => l[0][0])) < edge ? withoutOpening(t) : t));
+  const atEdge = lines.map((l) => Math.min(...l.lines.map((k) => k[0][0])) < edge);
+  const whole = openingsHold(lines, atEdge);
+  const tokens = repaired(lines).map((t, i) => (atEdge[i] && !whole ? withoutOpening(t) : t));
   const starts = carryLines(tokens);
+  // NO LINE SAYS ITS CLEF, SO NOTHING WOULD BE NAMED: then the page the app read is worth more than one with its names off.
+  if (page && starts.every((x) => !x.clef)) return page;
   const staves = (page?.staves ?? []).map((s) => ({ ...s, heads: s.heads.map((x) => ({ ...x })) }));
   const count = { notes: 0, paired: 0, added: 0, unnamed: 0, borrowed: 0, staves: 0, made: 0, moved: 0 };
   const added = [];
@@ -144,7 +193,7 @@ export function mergeStrips(page, read, w, h, { addMissed = true } = {}) {
     const left = line.lines[0][0][0] - 2 * space; const right = line.lines[0][line.lines[0].length - 1][0] + 2 * space;
     const spots = notes.map((n) => ({ ...n, ...placeOf(line.lines, line.at[n.token], n.place) }));
     const mine = staff.heads.map((x, k) => ({ k, x: x.x * w, y: x.y * h })).filter((x) => x.x >= left && x.x <= right && !staff.heads[x.k].named);
-    const { head, bias } = pairAlong(spots, mine, space);
+    const { head, at } = pairAlong(spots, mine, space);
     count.notes += notes.length;
     const made = [];
     spots.forEach((n, k) => {
@@ -154,7 +203,7 @@ export function mergeStrips(page, read, w, h, { addMissed = true } = {}) {
         Object.assign(target, { named: true, midi: n.midi, beats, step: n.place, accidental: null, grace: n.grace || undefined, sure: line.sure[n.token] });
         count.paired += 1;
       } else if (addMissed) {
-        made.push({ x: (n.x + bias * n.space) / w, y: n.y / h, step: n.place, accidental: null, via: 'strip', beats, beams: 0, named: true, midi: n.midi, grace: n.grace || undefined, sure: line.sure[n.token] });
+        made.push({ x: at[k] / w, y: n.y / h, step: n.place, accidental: null, via: 'strip', beats, beams: 0, named: true, midi: n.midi, grace: n.grace || undefined, sure: line.sure[n.token] });
         count.added += 1;
       }
     });
