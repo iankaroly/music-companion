@@ -56,6 +56,15 @@ describe('the refusal (scan-match)', () => {
     }
   });
 
+  it('refuses the phrases of the music in a scrambled order', () => {
+    const long = line(256, 31); const take = long.map((s) => sound(s));
+    expect(matchTake(page(long), play(take)).accepted).toBe(true);
+    const blocks = Array.from({ length: 16 }, (_, b) => take.slice(b * 16, b * 16 + 16));
+    const scrambled = [11, 4, 15, 0, 7, 13, 2, 9, 5, 14, 1, 10, 6, 12, 3, 8].flatMap((b) => blocks[b]);
+    const m = matchTake(page(long), play(scrambled));
+    expect(m.accepted).toBe(false);
+  });
+
   it('is about the music and not about the length: forty clean notes are enough, four are not', () => {
     const heads = page(PIECE);
     expect(matchTake(heads, play(PIECE.slice(30, 70).map((s) => sound(s)))).accepted).toBe(true);

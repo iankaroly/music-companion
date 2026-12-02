@@ -17,9 +17,9 @@
 // The take may begin and end anywhere on the page for nothing.
 //
 // THE REFUSAL is not a floor on the bits, because a long page in the same key collects some by chance. The same path
-// is solved again for ten takes that are NOT this music but are made of it: the take backwards, its notes shuffled in
-// twos and fours, and the take transposed by 2, 3 and 5 semitones. The take is believed when it beats the best of them
-// by MARGIN * sqrt(notes) bits (and by FLOOR). Deterministic: no clock, no random state.
+// is solved again for takes that are NOT this music but are made of it: the take backwards, its notes shuffled in
+// twos, fours and (where there are enough of them) eights and sixteens, and the take transposed by 2, 3 and 5
+// semitones. The take is believed when it beats the best of them by MARGIN * sqrt(notes) bits (and by FLOOR). Deterministic: no clock, no random state.
 //
 // MEASURED (tools/scan-match-check.mjs, design pages and takes only): see the handover entry "SCANNED PAGES ARE REFUSED".
 import { pitchOf } from './scan-notes.js';
@@ -34,7 +34,7 @@ export const MATCH = Object.freeze({
   proofJump: 40,                                      // the same when the take is judged: dearer, so that scraps of the music out of order are not proof
   otherClef: 0.5,                                     // the share of sounds that may rest on a clef the page did not read there
   blind: -1,                                          // bits for sitting on a head nobody could price
-  margin: 2.2, floor: 12,                             // the refusal
+  margin: 3, floor: 12,                               // the refusal
   whole: 0.6,                                         // the share of the most any page could say, that is believed as it stands
   maxCells: 80e6,                                    // above this the path is not traced: the caller keeps its old answer
   clefs: Object.freeze(['bass', 'treble', 'tenor', 'alto']),
@@ -136,7 +136,7 @@ function bestPath({ size: S, alts, fresh }, P, o, trace = false) {
   return { bits: away, segs: segs.reverse().map((s) => s.reverse()) };
 }
 
-// Takes made of these notes that are not this music. The shuffles are seeded by nothing but themselves.
+// Takes made of these notes that are not this music. The shuffles are the same every time.
 function notThis(P) {
   const back = P.slice().reverse();
   const mix = (list, size) => {
@@ -150,7 +150,9 @@ function notThis(P) {
     }
     return blocks.flat();
   };
-  return [back, mix(P, 2), mix(P, 4), mix(back, 4), ...[-5, -3, -2, 2, 3, 5].map((by) => P.map((p) => p + by))];
+  // phrases of the music out of order are not the music; a take of a few phrases is too short to scramble by the phrase
+  const phrases = [8, 16].filter((size) => P.length >= 8 * size).map((size) => mix(P, size));
+  return [back, mix(P, 2), mix(P, 4), mix(back, 4), ...phrases, ...[-5, -3, -2, 2, 3, 5].map((by) => P.map((p) => p + by))];
 }
 
 // The pitch the path took every head of a stretch for. A head it passed over is read as the marked head before it on the
@@ -174,7 +176,7 @@ function pitchesOf(seg, heads, { alts, fresh }) {
  * Returns null where nothing can be asked (no head with a position, too few notes, or a page times a take too large
  * to trace). Otherwise `{ bits, rival, need, accepted, octave, segs }`:
  *   bits     how much better the page explains the take than chance does
- *   rival    the same for the best of the ten takes that are not this music
+ *   rival    the same for the best of the takes that are not this music
  *   need     what bits has to reach: rival + max(floor, margin * sqrt(notes))
  *   segs     [{ from, to, midis, marks: [{ headIndex, index, off, read }] }], one per stretch between jumps, in the order
  *            played. `midis` is the pitch the path took each head from..to for; `off` how many semitones the sound was

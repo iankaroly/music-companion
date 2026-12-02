@@ -688,7 +688,7 @@ export function pairNotes(heads, played, options) {
 }
 
 // The route by one path through the whole page (scan-match.js): the take is believed where the page explains it better
-// than it explains ten takes that are not this music, and a head played twice gets both of its sounds.
+// than it explains takes that are not this music, and a head played twice gets both of its sounds.
 //
 // Same shape out as the route above, and two things more: every mark carries its `pass` (which time through, 0 first),
 // and `passes` lists the stretches of the page in the order they were played, `{ from, to, midis }` as head indices

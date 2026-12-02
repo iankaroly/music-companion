@@ -13,8 +13,9 @@
 //             begins): neither right nor wrong, so counted on its own. E2E-REPORT.md counted these among the wrong ones.
 //   wrong     another movement of the same suite, on pages that carry none of it
 //   rest      the whole suite without the take's own pages
-//   key       the take moved by 1, 4, 6 or 7 semitones, on its own pages
+//   key       the take moved by 1, 4, 6, 7, 8, 9, 10 or 11 semitones, on its own pages
 //   shuffle   the take in blocks of 3, 8 or 16 notes in a scrambled order; backwards in blocks of 8
+//   shuffle32 the take in blocks of 32 notes in a scrambled order: whole phrases of the right music
 //   pages     the take on its own pages with every notehead's place in the order scrambled
 //   foreign   a take of another piece, player and instrument (sync-bench design sets)
 //   *-200 -80 -40 -20   the same with a stretch of that many notes (right, overlap, wrong)
@@ -76,7 +77,7 @@ const reorder = (notes, f) => { const m = notes.filter((n) => !n.chord); const q
 const rows = [];
 const ask = (cond, kind, pages, who, heads, notes) => {
   const m = matchTake(heads, notes, opts); const old = pairNotes(heads, notes);
-  rows.push({ cond, kind, pages, who, n: m?.notes ?? notes.length, heads: heads.length, bits: m?.bits ?? null, rival: m?.rival ?? null, need: m?.need ?? null, octave: m?.octave ?? 0, yes: !!m?.accepted, clef: m?.otherClef ?? null, old: !!old.placed, agree: old.exactAgreement ?? null });
+  rows.push({ cond, kind, pages, who, n: m?.notes ?? notes.length, heads: heads.length, bits: m?.bits ?? null, rival: m?.rival ?? null, need: m?.need ?? null, octave: m?.octave ?? 0, perfect: m?.perfect ?? null, yes: !!m?.accepted, clef: m?.otherClef ?? null, old: !!old.placed, agree: old.exactAgreement ?? null });
 };
 for (const cond of flag('cond', 'vector,raster,photo-soft,photo,suite').split(',')) {
   for (const own of cond === 'suite' ? recs.slice(0, 1) : recs) {
@@ -94,8 +95,9 @@ for (const cond of flag('cond', 'vector,raster,photo-soft,photo,suite').split(',
         }
       }
       if (kind !== 'right') continue;
-      for (const by of [1, -1, 4, -4, 6, -6, 7, -7]) ask(cond, 'key', own, `${who}${by > 0 ? '+' : ''}${by}`, heads, notes.map((n) => ({ ...n, midi: n.midi + by })));
+      for (const by of [1, 4, 6, 7, 8, 9, 10, 11].flatMap((k) => [k, -k])) ask(cond, 'key', own, `${who}${by > 0 ? '+' : ''}${by}`, heads, notes.map((n) => ({ ...n, midi: n.midi + by })));
       for (const size of [3, 8, 16]) ask(cond, 'shuffle', own, `${who}/${size}`, heads, reorder(notes, (q) => scramble(q, size)));
+      ask(cond, 'shuffle32', own, `${who}/32`, heads, reorder(notes, (q) => scramble(q, 32)));
       ask(cond, 'shuffle', own, `${who}/back8`, heads, reorder(notes, (q) => scramble(q.slice().reverse(), 8)));
       ask(cond, 'pages', own, who, scramble(heads, 1, 5), notes);
     }
@@ -104,14 +106,14 @@ for (const cond of flag('cond', 'vector,raster,photo-soft,photo,suite').split(',
 }
 const kinds = [...new Set(rows.map((r) => r.kind))];
 const CLEF = opts.otherClef ?? MATCH.otherClef;
-console.log(`${set}: kind, page kind -> accepted by the new rule / by pairNotes as it was, of how many; nearest = largest (or for right: smallest) share of what was needed; clef = of those that reached it, the smallest (right: largest) share of sounds on a clef the page did not read (refused over ${CLEF})`);
+console.log(`${set}: kind, page kind -> accepted by the new rule / by pairNotes as it was, of how many; nearest = largest (or for right: smallest) share of what was needed; whole = largest (right: smallest) bits / the most any page could say (believed outright from MATCH.whole); clef = of those that reached it, the smallest (right: largest) share of sounds on a clef the page did not read (refused over ${CLEF})`);
 const share = (r) => (r.bits === null ? 0 : (r.bits - r.rival) / (r.need - r.rival));
-
+const whole = (r) => (r.perfect && r.bits >= 2 * (opts.floor ?? MATCH.floor) ? r.bits / r.perfect : 0); // what the rule for music that is its own reverse looks at
 for (const kind of kinds) for (const cond of [...new Set(rows.map((r) => r.cond))]) {
   const q = rows.filter((r) => r.kind === kind && r.cond === cond); if (!q.length) continue;
   const by = q.slice().sort((a, b) => (kind.startsWith('right') ? share(a) - share(b) : share(b) - share(a)));
   const reach = q.filter((r) => r.clef !== null).map((r) => r.clef);
   const tell = set === 'design' ? `${by[0].who} on ${by[0].pages}` : '';
-  console.log(`  ${kind.padEnd(12)} ${cond.padEnd(10)} ${String(q.filter((r) => r.yes).length).padStart(3)} / ${String(q.filter((r) => r.old).length).padStart(3)} of ${String(q.length).padEnd(4)} nearest ${share(by[0]).toFixed(2)} ${tell}${reach.length ? `  clef ${(kind.startsWith('right') ? Math.max(...reach) : Math.min(...reach)).toFixed(2)} (${reach.length})` : ''}`);
+  console.log(`  ${kind.padEnd(12)} ${cond.padEnd(10)} ${String(q.filter((r) => r.yes).length).padStart(3)} / ${String(q.filter((r) => r.old).length).padStart(3)} of ${String(q.length).padEnd(4)} nearest ${share(by[0]).toFixed(2)} ${tell} whole ${(kind.startsWith('right') ? Math.min : Math.max)(...q.map(whole)).toFixed(2)}${reach.length ? `  clef ${(kind.startsWith('right') ? Math.max(...reach) : Math.min(...reach)).toFixed(2)} (${reach.length})` : ''}`);
 }
 if (flag('out')) writeFileSync(flag('out'), JSON.stringify(rows));

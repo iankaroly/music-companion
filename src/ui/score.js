@@ -1442,7 +1442,7 @@ async function renderScanTab() {
       extra.className = 'scan-pairing';
       extra.textContent = pairing.unmarked > 0
         ? ` ${pairing.played} notes played, ${pairing.heads} noteheads found on the pages read`
-          + ` — the last ${pairing.unmarked} are not on the page.`
+          + ` — ${pairing.passes ? `${pairing.unmarked} of them` : `the last ${pairing.unmarked}`} are not on the page.`
         : ` ${pairing.played} notes played onto ${pairing.heads} noteheads, in the order you played them.`;
       line.append(extra);
     }
