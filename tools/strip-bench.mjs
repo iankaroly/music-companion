@@ -40,7 +40,8 @@ const browser = await puppeteer.launch({ executablePath: SHELL, headless: true, 
 const out = {};
 const queue = [...files];
 async function one() {
-  const page = await browser.newPage();
+  // its own context: the option lives in localStorage, and pages sharing one would read each other's variant
+  const page = await (await browser.createBrowserContext()).newPage();
   page.on('pageerror', (e) => console.log('  page error:', String(e).slice(0, 200)));
   page.on('console', (m) => { if (/strip reader/.test(m.text())) console.log('  ', m.text().slice(0, 200)); });
   await page.goto(server.resolvedUrls.local[0], { waitUntil: 'load' });

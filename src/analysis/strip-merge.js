@@ -21,9 +21,10 @@ const GAP = 2.2;                     // the cost of leaving one unpaired
 // 0.93 to 1.00 (0.85 for one cut from a staff line that had left the print), titles and wood grain 0.40 to 0.66.
 const SURE = 0.8;
 // A LINE THAT STARTS AT THE PAGE'S EDGE HAS LOST ITS START. Straightening a bent or slanted photograph can cut the left of
-// the page off, clef and key with it, and the reader then makes a clef of whatever it sees first. Measured on 113 lines'
-// worth of such photographs (docs/strip-reader.md): staves starting in the first 6 px of the finder's picture, 134 of 190
-// opening clefs wrong; staves starting further in, 0 of 203. So those openings are not believed, only their neighbours'.
+// the page off, clef and key with it, and the reader then makes a clef of whatever it sees first. Measured on the reader
+// author's angled and curved photographs as the app stores them (docs/strip-reader.md): of the staves starting within
+// about a staff space of the left edge, 134 of 190 opening clefs were wrong; further in, 0 of 203. So those openings are
+// not believed, only their neighbours'. CUT is in pixels of the finder's picture (768 wide), about one such space.
 const CUT = 6;
 const CHORD = 0.55;                  // heads this near in x (staff spaces) are one chord
 
