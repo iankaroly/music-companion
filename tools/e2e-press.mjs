@@ -9,6 +9,7 @@
 //   timed    a head the take plays                 right = sound starts inside that note
 //   missed   a head the take plays in time but whose sound was left out of the heard notes (an estimate)
 //            right = within one note of its place, and marked as a guess on the page
+//   twice    (--again n) a head the take plays twice   right = the first press sounds the first time, the next the second
 //   after    a head the take never reached         right = nothing sounds and the page says so
 //
 // …on a phone (390x844, touch) and a desktop (1280x900, mouse), in the score view and the full-screen reader, and then
@@ -25,14 +26,18 @@ export const SIZES = {
 const wait = (ms) => new Promise((go) => setTimeout(go, ms));
 
 // Which truth heads the take plays, and what the app hears of them.
-export function takeFromTruth(heads, { events = 150, missed = [41, 42, 77, 110] } = {}) {
+// `again`: the take goes back and plays its first so many notes a second time.
+export function takeFromTruth(heads, { events = 150, missed = [41, 42, 77, 110], again = 0 } = {}) {
   const order = [...new Set(heads.map((h) => h.event))].sort((a, b) => a - b);
   const when = new Map(order.slice(0, events).map((e, i) => [e, LEAD + i * SEC]));
   const lost = new Set(missed.map((i) => order[i]));
   const all = heads.filter((h) => when.has(h.event) && Number.isFinite(h.midi))
     .map((h) => ({ midi: h.midi, start: when.get(h.event), end: when.get(h.event) + SEC * 0.85, cents: ((h.event * 7) % 31) - 15, event: h.event }))
     .sort((a, b) => a.start - b.start);
-  return { when, lost, all, heard: all.filter((n) => !lost.has(n.event)), order };
+  const back = LEAD + when.size * SEC;
+  const second = new Map(order.slice(0, Math.min(again, when.size)).map((e, i) => [e, back + i * SEC]));
+  all.push(...all.filter((n) => second.has(n.event)).map((n) => ({ ...n, start: second.get(n.event), end: second.get(n.event) + SEC * 0.85 })));
+  return { second, when, lost, all, heard: all.filter((n) => !lost.has(n.event)), order };
 }
 
 // The page readIn just read, saved as a score of the app's own. In the database, because a change of screen size that
@@ -81,6 +86,8 @@ async function openTake(page, { id, heard, all, slow = 0 }) {
     for (let i = 0; rings && !slow && i < 100 && !document.querySelector('#score-stage [data-estimated]'); i++) await new Promise((r) => setTimeout(r, 100));
     return {
       rings: document.querySelectorAll('#score-stage .scan-note').length,
+      // two rings on one head are one too many
+      doubled: document.querySelectorAll('#score-stage .scan-note').length - new Set([...document.querySelectorAll('#score-stage .scan-note')].map((n) => n.dataset.head)).size,
       guesses: document.querySelectorAll('#score-stage [data-estimated]').length,
       pages: document.querySelectorAll('#score-stage .scan-page').length,
     };
@@ -129,6 +136,13 @@ async function pressAt(page, size, { x, y }) {
 
 const inside = (t, start) => t !== null && t >= start - 0.03 && t < start + SEC;
 
+// The same note once more: a note played twice goes to its second time.
+async function pressAgain(page, size, at) {
+  await quiet(page);
+  await pressAt(page, size, at);
+  return heardNow(page);
+}
+
 async function pressAll(page, size, where, targets) {
   const out = [];
   for (const t of targets) {
@@ -137,10 +151,11 @@ async function pressAll(page, size, where, targets) {
     if (!at) { out.push({ ...t, ok: false, why: 'not on the screen' }); continue; }
     await pressAt(page, size, at);
     const got = await heardNow(page);
-    const ok = t.kind === 'after' ? got.sources === 0 && /not found/i.test(got.said)
+    const then = t.kind === 'twice' ? await pressAgain(page, size, at) : null;
+    const ok = then ? got.sources > 0 && inside(got.at, t.start) && inside(then.at, t.then) : t.kind === 'after' ? got.sources === 0 && /not found/i.test(got.said)
       : t.kind === 'missed' ? got.sources > 0 && got.at !== null && Math.abs(got.at - t.start) <= SEC + 0.03
         : got.sources > 0 && inside(got.at, t.start);
-    out.push({ kind: t.kind, event: t.event, want: t.start ?? null, got: got.at, sources: got.sources, said: got.said, ok, under: at.under, x: at.x, y: at.y });
+    out.push({ kind: t.kind, event: t.event, want: t.start ?? null, got: got.at, ...(then ? { thenWant: t.then, thenGot: then.at } : {}), sources: got.sources, said: got.said, ok, under: at.under, x: at.x, y: at.y });
   }
   await quiet(page);
   return out;
@@ -154,17 +169,18 @@ const tell = (log, name, rows) => {
 };
 
 // --- the whole check, one page kind -----------------------------------------
-export async function pressCheck(page, { kind, read, truthHeads, shots, log, counts = { timed: 14, missed: 4, after: 6 }, events = 150 }) {
+export async function pressCheck(page, { kind, read, truthHeads, shots, log, counts = { timed: 14, missed: 4, after: 6, twice: 8 }, events = 150, again = 0 }) {
   if (shots) mkdirSync(shots, { recursive: true });
-  const take = takeFromTruth(truthHeads, { events });
+  const take = takeFromTruth(truthHeads, { events, again });
   const targetsOf = (firstPage) => {
     const onPage = truthHeads.map((h, i) => ({ h, i })).filter(({ h }) => h.p === firstPage && h.sure);
-    const row = ({ h, i }, kindOf) => ({ kind: kindOf, event: h.event, p: h.p, x: read.placed[i][0], y: read.placed[i][1], start: take.when.get(h.event) });
+    const row = ({ h, i }, kindOf) => ({ kind: kindOf, event: h.event, p: h.p, x: read.placed[i][0], y: read.placed[i][1], start: take.when.get(h.event), then: take.second.get(h.event) });
     const spread = (xs, n) => Array.from({ length: Math.min(n, xs.length) }, (_, k) => xs[Math.floor(((k + 0.5) * xs.length) / Math.min(n, xs.length))]);
-    const timed = onPage.filter(({ h }) => take.when.has(h.event) && !take.lost.has(h.event));
+    const timed = onPage.filter(({ h }) => take.when.has(h.event) && !take.lost.has(h.event) && !take.second.has(h.event));
+    const twice = onPage.filter(({ h }) => take.second.has(h.event) && !take.lost.has(h.event));
     const missed = onPage.filter(({ h }) => take.lost.has(h.event));
     const after = onPage.filter(({ h }) => !take.when.has(h.event));
-    return [...spread(timed, counts.timed).map((r) => row(r, 'timed')), ...spread(missed, counts.missed).map((r) => row(r, 'missed')), ...spread(after, counts.after).map((r) => row(r, 'after'))];
+    return [...spread(timed, counts.timed).map((r) => row(r, 'timed')), ...spread(missed, counts.missed).map((r) => row(r, 'missed')), ...spread(after, counts.after).map((r) => row(r, 'after')), ...spread(twice, counts.twice).map((r) => row(r, 'twice'))];
   };
   const results = {};
   const id = await saveAsScore(page, read);
@@ -173,7 +189,8 @@ export async function pressCheck(page, { kind, read, truthHeads, shots, log, cou
     await page.reload({ waitUntil: 'load' });
     await wait(1500);
     const opened = await openTake(page, { id, heard: take.heard, all: take.all });
-    log(`${kind}, ${size}: ${opened.rings} rings, ${opened.guesses} marked as guesses`);
+    log(`${kind}, ${size}: ${opened.rings} rings, ${opened.guesses} marked as guesses${opened.doubled ? `, ${opened.doubled} RINGS TOO MANY` : ''}`);
+    results[`${size}-rings`] = { ok: opened.doubled === 0, ...opened, failed: ['two rings on a head'] };
     const targets = targetsOf(0);
     const review = await pressAll(page, size, 'review', targets);
     tell(log, 'score view', review);
@@ -328,14 +345,16 @@ async function pressAll2(page, size, targets) {
     await pressAt(page, size, t);
     const got = await heardNow(page);
     const after = await readerState(page);
+    const then = t.kind === 'twice' ? await pressAgain(page, size, t) : null;
     let ok; let kind = t.kind;
-    if (t.kind === 'after') {
+    if (then) ok = got.sources > 0 && inside(got.at, t.start) && inside(then.at, t.then) && after.page === before.page;
+    else if (t.kind === 'after') {
       // in the turn zones a note with no place turns the page (or brings the bars up), as it always did
       if (t.middle) ok = got.sources === 0 && /not found/i.test(got.said);
       else { kind = 'after-zone'; ok = got.sources === 0; }
     } else if (t.kind === 'missed') ok = got.sources > 0 && got.at !== null && Math.abs(got.at - t.start) <= SEC + 0.03;
     else ok = got.sources > 0 && inside(got.at, t.start) && after.page === before.page;
-    out.push({ kind, event: t.event, want: t.start ?? null, got: got.at, sources: got.sources, said: got.said, ok, x: t.x, y: t.y, page: [before.page, after.page] });
+    out.push({ kind, event: t.event, want: t.start ?? null, got: got.at, ...(then ? { thenWant: t.then, thenGot: then.at } : {}), sources: got.sources, said: got.said, ok, x: t.x, y: t.y, page: [before.page, after.page] });
     await restore(page, size, before);
   }
   await quiet(page);

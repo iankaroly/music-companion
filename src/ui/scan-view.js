@@ -36,7 +36,7 @@ import { midiToName } from '../analysis/note-utils.js';
 import { stopWrittenPitch } from '../audio/written-pitch.js';
 import { warmAudio } from '../audio/context.js';
 import {
-  FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, headLabel, nearestHead, pressReach, sayAt,
+  FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, createPressTurns, headLabel, nearestHead, oncePerHead, pressReach, sayAt,
 } from './note-press.js';
 
 // Every notehead the page reader found, in reading order, carrying the page it
@@ -955,6 +955,7 @@ export async function showScanScore(container, { payload, layout, notes, play = 
   // Where a press on each head goes: null until it is in (scan-times.js).
   let clicks = null;
   let early = null;      // the press that came in before it was
+  const turns = createPressTurns();
 
   const pages = await openPaper(payload);
   const wrap = document.createElement('div');
@@ -1049,6 +1050,7 @@ export async function showScanScore(container, { payload, layout, notes, play = 
   // nobody played across the whole part, which on a twenty-page part is
   // thousands of marks nobody has looked at yet.
   const total = Math.max(1, Number.isFinite(pages.count) ? pages.count : (layout?.length ?? 1));
+  const rings = oncePerHead(pairing.marks);
   const holders = [];
   const quiets = [];
   for (let index = 0; index < total; index += 1) {
@@ -1076,7 +1078,7 @@ export async function showScanScore(container, { payload, layout, notes, play = 
     holders.push(holder);
     wrap.append(holder);
 
-    for (const mark of pairing.marks) {
+    for (const { first, last: mark, all } of rings) {
       if (mark.page !== index) continue;
       // A mark and not a control — see the note on silentMarkers. The press is
       // the page's.
@@ -1090,9 +1092,9 @@ export async function showScanScore(container, { payload, layout, notes, play = 
       dot.dataset.tone = intonationHue(mark.note?.cents ?? 0);
       const cents = Math.round(mark.note?.cents ?? 0);
       dot.title = `${cents > 0 ? '+' : ''}${cents}¢`;
-      dot.setAttribute('aria-label', `note ${mark.index + 1}, ${cents > 0 ? '+' : ''}${cents} cents`);
+      dot.setAttribute('aria-label', `note ${first.index + 1}, ${cents > 0 ? '+' : ''}${cents} cents${all.length > 1 ? `, played ${all.length} times` : ''}`);
       box.append(dot);
-      byNote.set(mark.note, dot);
+      for (const m of all) byNote.set(m.note, dot);
       nodes.push(dot);
     }
   }
@@ -1232,7 +1234,7 @@ export async function showScanScore(container, { payload, layout, notes, play = 
     // NO TIME IS NOT THE NEAREST TIME. Nothing is played and it says why.
     if (!click) { sayAt(holders[index], NOT_FOUND, x, y); return false; }
     flash(at);
-    if (play(click.start) === false) { sayAt(holders[index], NO_RECORDING, x, y); return false; }
+    if (play(turns(at, click)) === false) { sayAt(holders[index], NO_RECORDING, x, y); return false; }
     return true;
   }
 
@@ -1309,7 +1311,7 @@ export async function showScanScore(container, { payload, layout, notes, play = 
 
   let gone = false;
   if (play) {
-    clicksSoon({ heads, bridge }).then((found) => {
+    clicksSoon({ heads, bridge, pairing }).then((found) => {
       if (gone) return;
       clicks = found;
       markGuesses([...nodes, ...quietNodes]);

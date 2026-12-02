@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { pairNotes } from '../src/ui/scan-view.js';
 import { syncTake } from '../src/analysis/scan-sync.js';
 import { clicksOfPack, columnsOf, packClicks, scanClicks } from '../src/analysis/scan-clicks.js';
+import { pitchOf } from '../src/analysis/scan-notes.js';
+import { NO_KEY } from '../src/analysis/scan-key.js';
 import { bachTake, bachPlayed, wrongPieceTake } from '../src/fixtures/take-fixture.js';
 
 const clicksFor = (heads, played) => {
@@ -142,5 +144,57 @@ describe('where a press on a printed note goes', () => {
     expect(columnsOf(heads)).toEqual([0, 0, 1, 2]);
     // …and the first head of the next line is a new one, however near its x is.
     expect(columnsOf([...heads, { ...heads[3], staff: 1 }])).toEqual([0, 0, 1, 2, 3]);
+  });
+});
+
+// A page read once and a take that goes back: |: A :| B. The pairing by path says so in `passes`.
+describe('a head that was played twice', () => {
+  const rng = (seed) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const line = (n, seed) => {
+    const r = rng(seed); let at = 2;
+    return Array.from({ length: n }, () => {
+      at += (r() < 0.5 ? -1 : 1) * (r() < 0.6 ? 1 : r() < 0.7 ? 2 : 4);
+      at = Math.max(-5, Math.min(13, at));
+      return at;
+    });
+  };
+  const steps = [...line(60, 5), ...line(60, 99)];
+  const midiOf = (step) => pitchOf(step, 'bass', NO_KEY).midi;
+  const heads = steps.map((step, i) => ({
+    page: 0, staff: Math.floor(i / 20), x: (i % 20) / 20, y: 0.05 * Math.floor(i / 20), space: 0.005, step, clef: 'bass', key: null, midi: midiOf(step), matchMidi: midiOf(step),
+  }));
+  const order = [...Array(60).keys(), ...Array(120).keys()];
+  const take = order.map((i, k) => ({ midi: midiOf(steps[i]), start: k * 0.25, end: k * 0.25 + 0.2, cents: 0 }));
+  const answer = (played) => {
+    const pairing = pairNotes(heads, played, { match: 'path' });
+    return { pairing, clicks: scanClicks({ heads, bridge: syncTake({ heads, played, pairing }), pairing }) };
+  };
+
+  it('goes to its first time, and carries both', () => {
+    const { pairing, clicks } = answer(take);
+    expect(pairing.passes.map((p) => [p.from, p.to])).toEqual([[0, 59], [0, 119]]);
+    expect(clicks[10]).toEqual({ start: 2.5, estimated: false, times: [{ start: 2.5, estimated: false }, { start: 17.5, estimated: false }] });
+    expect(clicks[100]).toEqual({ start: 40, estimated: false });
+  });
+
+  it('is placed in each time through where it was not heard, and the times of a pass stay in order', () => {
+    const { clicks } = answer(take.filter((_, k) => k !== 10 && k !== 70));
+    expect(clicks[10].times.map((t) => t.estimated)).toEqual([true, true]);
+    expect(clicks[10].times[0].start).toBeCloseTo(2.5, 1);
+    expect(clicks[10].times[1].start).toBeCloseTo(17.5, 1);
+    expect(clicks[10].start).toBe(clicks[10].times[0].start);
+    for (const pass of [0, 1]) {
+      const row = clicks.slice(0, 60).map((c) => c.times[pass].start);
+      expect(row).toEqual([...row].sort((a, b) => a - b));
+    }
+  });
+
+  it('is asked of the worker as one question with its passes in it', () => {
+    const { pairing } = answer(take);
+    const bridge = syncTake({ heads, played: take, pairing });
+    const pack = structuredClone(packClicks({ heads, bridge, pairing }));
+    expect(pack.passes).toEqual([{ from: 0, to: 59 }, { from: 0, to: 119 }]);
+    expect(clicksOfPack(pack)).toEqual(scanClicks({ heads, bridge, pairing }));
+    expect(packClicks({ heads, bridge }).passes).toBeUndefined();
   });
 });

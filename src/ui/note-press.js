@@ -55,6 +55,36 @@ export const NOT_FOUND = 'Not found in this take';
 export const NO_RECORDING = 'No recording to play here';
 export const FINDING = 'Finding the notes…';
 
+/**
+ * Where each press of a head goes: the first time it was played, then the next, and round again, as a press on notation
+ * does (scan-sync.js:pressesOf on the aligner's branch). One per answer: throw it away with the `clicks` it was asked about.
+ */
+export function createPressTurns() {
+  const done = new Map();
+  return (at, click) => {
+    const times = click.times?.length > 1 ? click.times.map((t) => t.start) : [click.start];
+    const n = done.get(at) ?? 0;
+    done.set(at, n + 1);
+    return times[n % times.length];
+  };
+}
+
+/**
+ * One mark per notehead, in the order the heads were first heard: a head played twice wears ONE ring, coloured by the
+ * LATEST time through (as a repeated notehead on notation is, score-view.js:paint), and not two on the same spot.
+ * Returns [{ first, last, all }] of whatever was handed in.
+ */
+export function oncePerHead(marks, headOf = (m) => m.headIndex) {
+  const by = new Map();
+  for (const mark of marks) {
+    const at = headOf(mark);
+    const key = Number.isInteger(at) ? at : mark;
+    const seen = by.get(key);
+    if (seen) { seen.last = mark; seen.all.push(mark); } else by.set(key, { first: mark, last: mark, all: [mark] });
+  }
+  return [...by.values()];
+}
+
 const clock = (seconds) => {
   const t = Math.round(seconds * 10) / 10;
   return `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
@@ -65,9 +95,10 @@ export function headLabel(head, click) {
   const name = Number.isFinite(head?.midi) ? midiToName(head.midi) : 'note';
   if (click === undefined) return name;
   if (!click) return `${name}, not found in this take`;
+  const again = click.times?.length > 1 ? `, played ${click.times.length} times` : '';
   return click.estimated
-    ? `${name}, about ${clock(click.start)}, position in the recording estimated`
-    : `${name}, ${clock(click.start)}`;
+    ? `${name}, about ${clock(click.start)}, position in the recording estimated${again}`
+    : `${name}, ${clock(click.start)}${again}`;
 }
 
 /**

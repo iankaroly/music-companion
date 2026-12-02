@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { NOT_FOUND, createNoteKeys, headLabel, nearestHead, pressReach, sayAt } from '../src/ui/note-press.js';
+import { NOT_FOUND, createNoteKeys, createPressTurns, headLabel, nearestHead, oncePerHead, pressReach, sayAt } from '../src/ui/note-press.js';
 
 const row = (n, gap) => Array.from({ length: n }, (_, at) => ({ at, x: 100 + at * gap, y: 50, timed: true }));
 
@@ -113,5 +113,28 @@ describe('on the page', () => {
     expect([enter.prevented, enter.stopped]).toEqual([1, 1]);
     expect(pressed).toEqual([6]);
     expect(keys.button.fire('keydown', { key: 'PageDown' }).stopped).toBe(0);
+  });
+});
+
+describe('a note played more than once', () => {
+  const twice = { start: 3, estimated: false, times: [{ start: 3 }, { start: 21.5 }] };
+
+  it('is played the first time on the first press, then the next, then round again', () => {
+    const turn = createPressTurns();
+    expect([turn(7, twice), turn(7, twice), turn(7, twice)]).toEqual([3, 21.5, 3]);
+    expect(turn(8, twice)).toBe(3);   // every head keeps its own place
+    expect([turn(9, { start: 4 }), turn(9, { start: 4 })]).toEqual([4, 4]);
+  });
+
+  it('says how often', () => {
+    expect(headLabel({ midi: 60 }, twice)).toMatch(/0:03\.0, played 2 times$/);
+  });
+
+  it('wears one ring, of the latest time through, and both notes light it', () => {
+    const marks = [{ headIndex: 4, note: 'a' }, { headIndex: 5, note: 'b' }, { headIndex: 4, note: 'c' }];
+    const rings = oncePerHead(marks);
+    expect(rings).toHaveLength(2);
+    expect(rings[0]).toEqual({ first: marks[0], last: marks[2], all: [marks[0], marks[2]] });
+    expect(oncePerHead([{ note: 1 }, { note: 2 }])).toHaveLength(2);   // marks that name no head are not one head
   });
 });

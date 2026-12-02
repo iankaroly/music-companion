@@ -22,8 +22,8 @@ function inWorker(pack) {
 }
 
 /** @returns {Promise<Array<{start:number, estimated:boolean}|null>>} one per head, as scanClicks */
-export function clicksSoon({ heads, bridge }) {
-  const pack = packClicks({ heads, bridge });
+export function clicksSoon({ heads, bridge, pairing }) {
+  const pack = packClicks({ heads, bridge, pairing });
   if (!pack.spans.length) return Promise.resolve(pack.heads.map(() => null));
   const key = JSON.stringify(pack);
   if (last.key !== key) {

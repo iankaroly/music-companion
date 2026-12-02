@@ -30,6 +30,11 @@
 // -> in order as well: vector 58.9 -> 60.2 -> 59.9, photo 53.4 -> 54.3 -> 55.1 (2986 and 2980 heads). Chosen by looking
 // at these numbers; no unseen split was run. Letting EVERY heard head keep its sound was worse, 57.0 and 51.5.
 //
+// A HEAD PLAYED TWICE. Where the pairing followed a repeat or a restart (`passes`, scan-view.js:pairByPath) the passes are
+// written out one after the other in the order they were played, every rule above runs over that longer line, and a head
+// gets every one of its times (`times`, in the order played). `start` is the first time through, as a press on notation is
+// (jump-path.js), also where only a later one has a sound of its own (clickTimesOfPasses in scan-sync.js prefers that one).
+//
 // SO A TIME HERE IS NOT A PROMISE. A head shown solid is right 73% of the time on real takes; a dotted one (a guess:
 // demoted, or never heard) LESS THAN HALF the time, 49.0% vector and 43.5% photo.
 
@@ -42,7 +47,7 @@ export function columnsOf(heads) {
   let k = -1;
   let first = null;
   for (const h of heads ?? []) {
-    if (!first || first.page !== h.page || first.staff !== h.staff
+    if (!first || first.pass !== h.pass || first.page !== h.page || first.staff !== h.staff
       || Math.abs(first.x - h.x) > (h.space ?? 0.01) * 0.45 * (h.aspect ?? 1)) {
       k += 1;
       first = h;
@@ -86,6 +91,7 @@ function skippedHeads(columns, heard) {
 // The sound agreed with the head's pitch to the semitone. A head priced through its clef alone carries 'unpriced'
 // whatever the aligner made of it (scan-view.js:alignByPitch), so that one is asked again here.
 function exact(span, head) {
+  if (span?.matchVerdict) return span.matchVerdict === 'match'; // the path says it itself, in the clef it read the head in
   if (span?.verdict === 'match') return true;
   return span?.verdict === 'unpriced' && Number.isFinite(head?.matchMidi) && span.midi === head.matchMidi;
 }
@@ -142,42 +148,73 @@ function keepOrder(rows, columns) {
  * The question as plain data: what a worker can be handed, and what tells two askings of the same take apart.
  * @param {object[]} heads  headsOf(layout)
  * @param {object} bridge   syncTake(...)
+ * @param {object} [pairing] pairNotes(...), asked only for its `passes`
  */
-export function packClicks({ heads, bridge } = {}) {
+export function packClicks({ heads, bridge, pairing } = {}) {
+  const passes = bridge?.placed && pairing?.passes?.length ? pairing.passes.map(({ from, to }) => ({ from, to })) : null;
   return {
     heads: (heads ?? []).map(({ page, staff, x, space, aspect, matchMidi }) => ({ page, staff, x, space, aspect, matchMidi })),
     spans: bridge?.placed
-      ? bridge.spans.map((s) => ({ headIndex: s.headIndex, start: s.start, verdict: s.verdict ?? null, midi: s.played?.midi ?? null }))
+      ? bridge.spans.map((s) => ({
+        headIndex: s.headIndex, start: s.start, verdict: s.verdict ?? null, midi: s.played?.midi ?? null,
+        ...(passes ? { pass: s.pass ?? 0, matchVerdict: s.matchVerdict ?? null } : {}),
+      }))
       : [],
+    ...(passes ? { passes } : {}),
   };
 }
 
-/** @returns {Array<{start:number, estimated:boolean}|null>} one per head */
-export function clicksOfPack({ heads, spans }) {
-  const out = heads.map(() => null);
-  if (!spans.length) return out;
-  // The first time each head sounded: the spans are in playing order.
-  const first = new Map();
+// The heads in the order they were played: `{ at, pass }`. One pass from the first head heard to the last where the
+// pairing has no passes.
+function unrolled({ spans, passes }) {
   let lo = Infinity;
   let hi = -Infinity;
   for (const s of spans) {
-    if (!first.has(s.headIndex)) first.set(s.headIndex, s);
     lo = Math.min(lo, s.headIndex);
     hi = Math.max(hi, s.headIndex);
   }
-  const part = heads.slice(lo, hi + 1);
-  const columns = columnsOf(heads).slice(lo, hi + 1);
-  const heard = part.map((_, k) => first.get(lo + k) ?? null);
+  const list = [];
+  for (const [pass, { from, to }] of (passes ?? [{ from: lo, to: hi }]).entries()) {
+    for (let at = from; at <= to; at += 1) list.push({ at, pass });
+  }
+  return list;
+}
+
+/** @returns {Array<{start:number, estimated:boolean, times?:Array<{start:number, estimated:boolean}>}|null>} one per head; `times` where there are several */
+export function clicksOfPack({ heads, spans, passes }) {
+  const out = heads.map(() => null);
+  if (!spans.length) return out;
+  const key = (pass, at) => `${passes ? pass ?? 0 : 0}|${at}`;
+  // The first time each head sounded in a pass: the spans are in playing order.
+  const first = new Map();
+  for (const s of spans) if (!first.has(key(s.pass, s.headIndex))) first.set(key(s.pass, s.headIndex), s);
+  const list = unrolled({ spans, passes });
+  const part = list.map(({ at, pass }) => ({ ...heads[at], pass })); // a head played twice is two of these
+  const columns = columnsOf(part);
+  const heard = list.map(({ at, pass }) => first.get(key(pass, at)) ?? null);
   const skipped = skippedHeads(columns, heard.map((s) => s?.start ?? null));
   const at = new Map(part.map((head, k) => [head, k]));
-  const clicks = clickTimesOf({ bridge: { timeOf: (head) => heard[at.get(head)] }, heads: part, positions: columns });
+  const timeOf = (head) => {
+    const s = heard[at.get(head)];
+    return s && s.matchVerdict ? { ...s, verdict: s.matchVerdict } : s;
+  };
+  const clicks = clickTimesOf({ bridge: { timeOf }, heads: part, positions: columns });
   const rows = clicks.map((click, k) => {
     if (!Number.isFinite(click?.start) || skipped.has(k)) return null;
     const own = !!click.estimated && exact(heard[k], part[k]);
     return { start: own ? heard[k].start : click.start, estimated: !!click.estimated, own };
   });
   keepOrder(rows, columns);
-  for (const [k, row] of rows.entries()) if (row) out[lo + k] = { start: row.start, estimated: row.estimated };
+  const times = new Map();
+  for (const [k, row] of rows.entries()) {
+    if (!row) continue;
+    const h = list[k].at;
+    if (!times.has(h)) times.set(h, []);
+    times.get(h).push({ start: row.start, estimated: row.estimated });
+  }
+  for (const [h, all] of times) {
+    out[h] = { ...all[0], ...(all.length > 1 ? { times: all } : {}) };
+  }
   return out;
 }
 

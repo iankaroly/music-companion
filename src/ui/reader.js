@@ -38,7 +38,7 @@ import { syncTake } from '../analysis/scan-sync.js';
 import { clicksSoon } from './scan-times.js';
 import { warmAudio } from '../audio/context.js';
 import {
-  FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, headLabel, sayAt,
+  FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, createPressTurns, headLabel, oncePerHead, sayAt,
 } from './note-press.js';
 import {
   headPressed, ringStamp, saysSo, sliceShowing, takesTheTap, turnFor,
@@ -7369,10 +7369,10 @@ function buildScanPairing(raw) {
   // reason scan-view.js builds its own byHead map by walking the spans.
   const marks = [];
   const byHead = new Map();
-  for (const span of bridge.spans) {
+  for (const { first, last: span } of oncePerHead(bridge.spans)) {
     const head = heads[span.headIndex];
     if (!head) continue;
-    if (!byHead.has(span.headIndex)) byHead.set(span.headIndex, marks.length);
+    byHead.set(span.headIndex, marks.length);
     marks.push({
       ...head,
       headIndex: span.headIndex,
@@ -7381,7 +7381,7 @@ function buildScanPairing(raw) {
       // arrays is the same assumption `heads.slice(0, count)` was making, one
       // level down: the `continue` above can drop a span, and from that point
       // every start would be paired with the next head's index.
-      start: span.start,
+      start: first.start,
       // NULL, not zero. `cents ?? 0` painted a note whose intonation was never
       // measured the same green as one played dead centre; intonationHue reads
       // a non-finite value as 'none' and drawOneMark rings it in --muted.
@@ -7537,9 +7537,10 @@ function drawGuesses(ctx, state, style) {
 function clicksSoonOf(state) {
   if (state.clicksAsked) return;
   state.clicksAsked = true;
-  clicksSoon({ heads: state.heads, bridge: state.bridge }).then((clicks) => {
+  clicksSoon({ heads: state.heads, bridge: state.bridge, pairing: state.pairing }).then((clicks) => {
     if (scanPair !== state) return;
     state.clicks = clicks;
+    state.turns = createPressTurns();
     dropDryInk();
     redraw();
     // The press that came in while the times were still being found.
@@ -7597,7 +7598,7 @@ function pressHead(at) {
   const click = state.clicks[at];
   if (!click) { sayAt(root, NOT_FOUND, place.x, place.y); return; }
   ping(place, Math.max(8, head.space * place.unit * 1.3));
-  if (playTakeFrom(click.start) === false) sayAt(root, NO_RECORDING, place.x, place.y);
+  if (playTakeFrom(state.turns(at, click)) === false) sayAt(root, NO_RECORDING, place.x, place.y);
 }
 
 // The press, answered before the sound is. The light that follows the playback

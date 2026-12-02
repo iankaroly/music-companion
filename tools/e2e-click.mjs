@@ -7,7 +7,7 @@
 //   npm run sync:e2e -- --look <dir>           PNGs of the page the app read, with the heads found and missed drawn on it
 //   npm run sync:e2e -- --shipped              only: presses on printed notes in the app as shipped, what sounds and what is
 //                                              said (tools/e2e-press.mjs); --cond vector,photo  --shots <dir>  --port 5201
-//                                              --events <n>: how many notes the take plays (150)
+//                                              --events <n>: how many notes the take plays (150); --again <n>: and then its first n once more
 //   npm run sync:e2e -- --reread / --rehear    throw away the cached page readings / heard notes
 //   npm run sync:e2e -- --reader strips     pages read with the strip reader on (docs/strip-reader.md); --reads <dir> keeps its readings apart
 //   npm run sync:e2e -- --no-worth             skip the repairs, which are most of the running time
@@ -19,6 +19,7 @@
 //   Until wave 2 the app as shipped took NO press on a scanned page. It does now (--shipped counts the sounds); the share
 //   of taps that are right is still bounded by the pairing's refusals, which these routes measure.
 //   The routes below are the code the app already has, joined in the smallest way a press could be:
+//     press      what a press is answered with in the app (scan-clicks.js), whichever time through comes first
 //     marks      scan-view.js pairNotes + scan-sync.js syncTake: the moment of the sound paired to that head
 //     est-old    the same + scan-sync.js clickTimesOf (a head without a sound is placed by its neighbours)
 //     est-hybrid the same + the hybrid aligner (gap-path.js)
@@ -59,6 +60,7 @@ import { syncTake, clickTimesOf, clickTimesOfPasses, clicksFromAlignment } from 
 import { headsOf, pairNotes } from '../src/ui/scan-view.js';
 import { frameEvidence } from '../src/analysis/gap-path.js';
 import { barAtPoint } from '../src/analysis/bar-map.js';
+import { scanClicks } from '../src/analysis/scan-clicks.js';
 import { pressCheck } from './e2e-press.mjs';
 
 const argv = process.argv.slice(2);
@@ -468,6 +470,10 @@ function runVariant(items, truthHeads, played, aligner, audio, { gates = true } 
   const heads = items.map((it) => ({ ...it.head }));
   const pairing = pair(heads, played, { gates });
   const bridge = syncTake({ heads, played, pairing });
+  if (aligner === 'press') { // the app's own: scan-clicks.js, what a press on this head is answered with
+    const clicks = scanClicks({ heads, bridge, pairing });
+    return { pairing, bridge, heads, times: clicks.map((c) => c?.times?.map((t) => t.start) ?? (c ? [c.start] : [])), clicks: clicks.map((c) => c?.start ?? null) };
+  }
   if (pairing.passes) { // the path's own pairing: a head may have several times
     const at = aligner === 'marks' ? null
       : clickTimesOfPasses({ bridge, heads, pairing, options: aligner === 'est-hybrid' ? { aligner: 'hybrid', audio } : undefined });
@@ -491,17 +497,23 @@ const app = has('from') ? { close: async () => {} } : await openApp();
 try {
   if (has('shipped')) {
     await app.page.evaluate((p) => { localStorage.setItem('pairing', p); }, PAIRING.match);
-    const rec = recs[0]; const R = truth.recs[rec]; const S = truth.suites[R.suite];
+    const bad = [];
+    for (const rec of recs) {
+    const R = truth.recs[rec]; const S = truth.suites[R.suite];
     const mine = new Set(R.mvs);
     const truthHeads = S.heads.filter((h) => R.pages.includes(h.page) && mine.has(h.mv)).map((h) => ({ ...h, p: R.pages.indexOf(h.page) }));
-    const bad = [];
     for (const kind of has('cond') ? CONDS : ['vector', 'photo']) {
       const b64 = readFileSync(join(SHEETS, `parts/${rec}-${kind === 'raster' ? 'raster' : 'vector'}.pdf`)).toString('base64');
+      // EVERY PAGE IS READ IN THE SAME STATE OF THE BROWSER. The checks before leave it at a phone's size and scale, and a
+      // photo read there came back differently (wave 2: 2218 photo 153 rings after vector, 144 alone).
+      if (flag('read-at', 'fresh') === 'fresh') { await app.page.setViewport({ width: 1500, height: 2000 }); await app.page.reload({ waitUntil: 'load' }); await new Promise((r) => setTimeout(r, 1500)); }
+      else if (flag('read-at') === 'phone') { await app.page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true }); await app.page.reload({ waitUntil: 'load' }); await new Promise((r) => setTimeout(r, 1500)); }
       const read = await readIn(app.page, { b64, kind, look: false, heads: truthHeads.map((h) => ({ p: h.p, x: h.fx, y: h.fy, dx: h.spx, dy: h.sp })) });
       log(`\nTHE APP AS SHIPPED, ${rec} ${kind}: presses on printed notes, a take played from the truth`);
-      const res = await pressCheck(app.page, { kind, read, truthHeads, shots: flag('shots', null), log, events: Number(flag('events', 150)) });
-      for (const [k, v] of Object.entries(res)) { if (Array.isArray(v)) { const n = v.filter((r) => !r.ok).length; if (n) bad.push(`${kind} ${k}: ${n} of ${v.length}`); } else if (!v.ok) bad.push(`${kind} ${k}: ${(v.failed ?? ['failed']).join(', ')}`); }
-      if (has('json')) writeFileSync(`${flag('json')}.${kind}.json`, JSON.stringify(res, null, 1));
+      const res = await pressCheck(app.page, { kind, read, truthHeads, shots: flag('shots', null), log, events: Number(flag('events', 150)), again: Number(flag('again', 0)) });
+      for (const [k, v] of Object.entries(res)) { if (Array.isArray(v)) { const n = v.filter((r) => !r.ok).length; if (n) bad.push(`${rec} ${kind} ${k}: ${n} of ${v.length}`); } else if (!v.ok) bad.push(`${rec} ${kind} ${k}: ${(v.failed ?? ['failed']).join(', ')}`); }
+      if (has('json')) writeFileSync(`${flag('json')}.${rec}.${kind}.json`, JSON.stringify(res, null, 1));
+    }
     }
     log(bad.length ? `\nNOT RIGHT:\n  ${bad.join('\n  ')}` : '\nevery press answered right');
     await app.close(); rmSync(join(tmpdir(), `e2e-click-vite-${process.pid}`), { recursive: true, force: true }); process.exit(bad.length ? 1 : 0);
@@ -555,7 +567,7 @@ try {
 
       // routes on the page as read
       const base = {};
-      for (const route of ['marks', 'est-old', 'est-hybrid']) {
+      for (const route of ['marks', 'press', 'est-old', 'est-hybrid']) {
         const v = runVariant(V.read, truthHeads, finitePlayed, route, audio);
         base[route] = v;
         const every = (list, v2) => {
