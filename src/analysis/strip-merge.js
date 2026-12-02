@@ -27,7 +27,8 @@ const SURE = 0.8;
 // their neighbours', unless the lines bear each other out (openingsHold below: a clean page cropped tight starts there too).
 // At the edge is: in the first column the staff finder's marks are looked up in, half way to the second and no further.
 const CUT = 1.5 * TRACE_STEP;
-// all but a handful of whole lines read their clef at 0.99 or more; 0.9 and 0.95 gave the same on every page tried
+// all but a handful of whole lines read their clef at 0.99 or more. Higher believes fewer pages cut evenly through their
+// clefs and fewer soft scans; on the photographs and on clean tight pages 0.5 to 0.99 gave the same
 const SURE_CLEF = 0.9;
 const SAME_X = 0.7; const SAME_STEP = 0.75; // a note and a head this near, both left over, are the same ink
 const CHORD = 0.55;                  // heads this near in x (staff spaces) are one chord
