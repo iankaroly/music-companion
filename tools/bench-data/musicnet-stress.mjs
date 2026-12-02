@@ -269,8 +269,8 @@ Split by recording, the same as tools/click-accuracy.mjs; every mn-* set of a re
 - design: ${names((r) => r.split === 'design')}
 - exam: ${names((r) => r.split !== 'design')}
 
-By piece: no piece is in both. By performer: cello Suite 3 (design) and Suite 4 (exam) are the same cellist, as are the
-two design violin movements; violin exam (Colbentston, Garner), flute and accompanied cello share no player with design.
+By piece: no piece is in both. By performer: cello Suite 3 (design) and Suite 4 (exam) come from the same source
+(MusicNet metadata says European Archive and names no player), so treat them as one cellist; violin exam (Colbentston, Garner), flute and accompanied cello share no player with design.
 The flute and accompanied-cello exam groups have no counterpart in design.
 Exam mn-plain is NOT a fresh exam for the hybrid aligner: these recordings' per-recording numbers have been looked at
 since it was built (docs/reader-handover.md), so treat them as held-out, not as untouched.
