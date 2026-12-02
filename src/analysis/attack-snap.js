@@ -20,7 +20,7 @@
 // behind the event before it, never past the one after it.
 export const ATTACK_DEFAULTS = Object.freeze({
   quiet: 0.2,   // the foot must be under this share of the peak. 0.1-0.2 is a plateau on the design split, 0.25 starts to cost MusicNet
-  repeat: true, // a note repeating the pitch of the event before it needs only a foot under `depth`
+  repeat: true, // an event all of whose pitches were in the event before it needs only a foot under `depth`
   depth: 0.5,   // own-rise.js DEPTH
   frac: 0.1,    // own-rise.js FRAC
   hop: 0.002,
@@ -92,8 +92,8 @@ export function snapAttacks({ samples, sampleRate, events, reach, options = {} }
       for (let j = k + 1; j < events.length; j++) if (Number.isFinite(events[j].time) && events[j].time > e.time) { after = events[j].time; break; }
       const from = Math.max(0, e.time - reach, before + MIN_AFTER);
       const to = Math.min(e.time + reach, after, samples.length / sampleRate);
+      const again = o.repeat && e.midis.every((m) => events[k - 1]?.midis.includes(m)); // not one string of a chord held on
       for (const midi of e.midis) { // a chord begins with the first of its strings
-        const again = o.repeat && events[k - 1]?.midis.includes(midi);
         const t = quietAttack(samples, sampleRate, midi, from, to, again ? { ...o, quiet: o.depth } : o);
         if (t !== null && (out[k] === null || t < out[k])) out[k] = t;
       }

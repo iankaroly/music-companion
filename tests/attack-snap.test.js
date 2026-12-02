@@ -71,6 +71,9 @@ describe('a placed note is put on its own attack (attack-snap.js)', () => {
       expect(Math.abs(of({})[k] - TIMES[k])).toBeLessThan(0.012);
       expect(of({ repeat: false })[k]).toBe(null);
     }
+    // one string of a double stop held on is not a repeat
+    const chords = events.map((e, k) => (k === 3 ? { ...e, midis: [60, 72] } : e));
+    expect(snapAttacks({ samples: audio, sampleRate: RATE, events: chords, reach: 0.093 })[3]).toBe(null);
   });
 
   it('never crosses the event before or after, moves only placed events, gives a chord one time', () => {
