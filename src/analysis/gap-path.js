@@ -31,6 +31,8 @@ export const GAP_DEFAULTS = Object.freeze({
   targetRate: 22050,   // the analysis rate: about 11 kHz of bandwidth is enough for a fundamental and its harmonics
   frameSeconds: 0.186, // the Hann frame, rounded to a power of two samples at the target rate (4096 at 22.05 kHz). NOT the analyser's 93 ms: see the note above `frameEvidence`
   hopSeconds: 0.0116,
+  a4: 440,             // the reference the score's pitches are read against
+  tuning: 0,           // cents added to it; 'recording' = measured from the take's own audio (recordingTuning)
   harmonics: 8,
   halfCents: 25,       // a harmonic peak is searched within this many cents of where the pitch puts it
   whiten: 80,          // bins either side that the spectrum is divided by (timbre and the room, not the note)
@@ -52,6 +54,15 @@ export const GAP_DEFAULTS = Object.freeze({
   confirmRise: 0.4,    // evidence after the stamp minus before it, normalised
   lead: 0,             // seconds added to every solved start; 'anchors' = the median offset between the segmenter's stamp and the frame clock's rise at the confirmed anchors (label-free)
 });
+
+// NAMED SETS OF NUMBERS, asked for with `options.preset`; anything else in `options` still wins over the set.
+// 'short': the 93 ms frame and the take's own tuning. A short frame's evidence rises faster across a true start, so
+// an anchor is asked for a bigger rise than at 186 ms. Measured on the design sets (handover, "SHORT FRAME"): every
+// instrument, slow music too, so there is no switch by speed. A frame chosen per passage was built and was worse.
+export const GAP_PRESETS = Object.freeze({
+  short: Object.freeze({ frameSeconds: 0.093, confirmRise: 0.5, tuning: 'recording' }),
+});
+const settings = (options = {}) => ({ ...GAP_DEFAULTS, ...(GAP_PRESETS[options.preset] ?? {}), ...options });
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 
@@ -92,31 +103,94 @@ function makeFft(n) {
 
 const hz = (midi, a4 = 440) => a4 * 2 ** ((midi - 69) / 12);
 
+// Crude, and enough: the comb reads below ~4 kHz, where a boxcar of 2 is flat to within a dB, and what aliases in
+// from above is broadband and removed by the whitening.
+function decimated(samples, sampleRate, targetRate) {
+  const factor = Math.max(1, Math.round(sampleRate / targetRate));
+  const m = Math.floor(samples.length / factor);
+  const x = new Float32Array(m);
+  for (let i = 0; i < m; i++) { let s = 0; for (let k = 0; k < factor; k++) s += samples[i * factor + k]; x[i] = s / factor; }
+  return { x, factor, rate: sampleRate / factor };
+}
+
+function frameLength(seconds, rate) {
+  let N = 1;
+  while (N * 1.4142 < seconds * rate) N <<= 1; // the power of two nearest the asked length
+  return N;
+}
+
+function hann(N) {
+  const win = new Float64Array(N);
+  for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N);
+  return win;
+}
+
+// THE RECORDING'S OWN TUNING, in cents against `a4`, from the audio alone: where the spectral peaks near the score's
+// pitches sit on the circle of one semitone (a circular mean, as in tuning-offset.js, because +-50 is a fold). Read
+// from up to 600 frames spread over the take, so it costs the same for a long take as for a short one. Only peaks
+// where the score's pitches have their 1st, 2nd or 4th partial vote: the 5th and 7th are not where equal temperament
+// puts a note. 0 when the peaks
+// do not agree (`tightness` under 0.1; thousands of unrelated peaks give about 0.03) or are too few.
+export function recordingTuning(samples, sampleRate, midis, { a4 = 440, targetRate = GAP_DEFAULTS.targetRate } = {}) {
+  const { x, rate } = decimated(samples, sampleRate, targetRate);
+  const N = frameLength(0.186, rate);
+  const Z = N * 2;
+  const frames = Math.min(600, Math.floor(x.length / N));
+  const none = { cents: 0, tightness: 0, peaks: 0 };
+  if (frames < 1) return none;
+  const wanted = new Set();
+  for (const m of midis) for (const up of [0, 12, 24]) wanted.add(Math.round(m) + up);
+  const win = hann(N);
+  const fft = makeFft(Z);
+  const re = new Float64Array(Z); const im = new Float64Array(Z);
+  const mag = new Float64Array(Z / 2);
+  const lo = Math.max(2, Math.ceil((150 * Z) / rate));
+  const hi = Math.min(Z / 2 - 2, Math.floor((3000 * Z) / rate));
+  let sin = 0; let cos = 0; let weight = 0; let peaks = 0;
+  for (let f = 0; f < frames; f++) {
+    const at = frames > 1 ? Math.floor((f * (x.length - N)) / (frames - 1)) : 0;
+    re.fill(0); im.fill(0);
+    for (let i = 0; i < N; i++) re[i] = x[at + i] * win[i];
+    fft(re, im);
+    let top = 0;
+    for (let k = lo - 1; k <= hi + 1; k++) { mag[k] = Math.hypot(re[k], im[k]); if (k >= lo && k <= hi && mag[k] > top) top = mag[k]; }
+    if (top < 1e-6) continue;
+    for (let k = lo; k <= hi; k++) {
+      if (mag[k] < 0.1 * top || mag[k] < mag[k - 1] || mag[k] <= mag[k + 1]) continue;
+      const a = Math.log(mag[k - 1] + 1e-12); const b = Math.log(mag[k] + 1e-12); const c = Math.log(mag[k + 1] + 1e-12);
+      const p = k + (a - c) / (2 * (a - 2 * b + c) || -1);
+      const midi = 69 + 12 * Math.log2(((p * rate) / Z) / a4);
+      if (!wanted.has(Math.floor(midi)) && !wanted.has(Math.ceil(midi))) continue;
+      const w = mag[k] / top;
+      const angle = 2 * Math.PI * midi;
+      sin += w * Math.sin(angle); cos += w * Math.cos(angle); weight += w; peaks++;
+    }
+  }
+  if (peaks < 50) return none;
+  const tightness = Math.hypot(sin, cos) / weight;
+  return { cents: tightness >= 0.1 ? (Math.atan2(sin, cos) / (2 * Math.PI)) * 100 : 0, tightness, peaks };
+}
+
 // A NOTE ON THE FRAME LENGTH. 186 ms is long for locating an onset and was not chosen for that: a semitone at the
 // bottom of a cello is 4 Hz and only a window this long (or the harmonics, which need less) tells one pitch of the
 // score from the next. The sweep on the DESIGN recordings (frame 93 / 186 / 372 ms) put the CLICK@100 within a point
 // of each other and CLICK@50 4 points higher at 186 ms; the start of an event is not read off one frame's value but
 // off where the evidence RISES across several, so the length blurs the edge without moving its middle.
+// 2026-12-02: the free bench, with RIGHT0 (a constant delay taken off) and twelve instruments, says otherwise: 93 ms
+// with the recording's tuning is better at every constant delay on every set (GAP_PRESETS.short, off by default).
 //
 // Evidence for each pitch in `midis`, every frame: { hop (s), frames, centre(f) (s), ev[pitch][frame], flux[frame] },
 // each pitch normalised to its own 98th percentile over the take, so a pitch the instrument plays quietly and one
 // it plays loudly both reach about 1 when they sound.
 export function frameEvidence(samples, sampleRate, midis, options = {}) {
-  const o = { ...GAP_DEFAULTS, ...options };
-  const factor = Math.max(1, Math.round(sampleRate / o.targetRate));
-  const rate = sampleRate / factor;
-  // Box-filter decimation. Crude, and enough: the comb reads below ~4 kHz, where a boxcar of 2 is flat to
-  // within a dB, and what aliases in from above is broadband and removed by the whitening.
-  const m = Math.floor(samples.length / factor);
-  const x = new Float32Array(m);
-  for (let i = 0; i < m; i++) { let s = 0; for (let k = 0; k < factor; k++) s += samples[i * factor + k]; x[i] = s / factor; }
-  let N = 1;
-  while (N * 1.4142 < o.frameSeconds * rate) N <<= 1; // the power of two nearest the asked length
+  const o = settings(options);
+  const { x, factor, rate } = decimated(samples, sampleRate, o.targetRate);
+  const m = x.length;
+  const N = frameLength(o.frameSeconds, rate);
   const Z = N * 2; // zero padded: bins every rate / Z
   const hop = Math.max(1, Math.round(o.hopSeconds * rate));
   const frames = Math.max(0, Math.floor((m - N) / hop) + 1);
-  const win = new Float64Array(N);
-  for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N);
+  const win = hann(N);
   const fft = makeFft(Z);
   const re = new Float64Array(Z);
   const im = new Float64Array(Z);
@@ -127,10 +201,12 @@ export function frameEvidence(samples, sampleRate, midis, options = {}) {
   const white = new Float32Array(bins);
   const prev = new Float32Array(bins);
   const ps = midis.length;
+  const cents = o.tuning === 'recording' ? recordingTuning(samples, sampleRate, midis, o).cents : o.tuning;
+  const reference = o.a4 * 2 ** (cents / 1200);
   const raw = Array.from({ length: ps }, () => new Float32Array(frames));
   const flux = new Float32Array(frames);
   const plan = midis.map((mi) => {
-    const f0 = hz(mi);
+    const f0 = hz(mi, reference);
     const list = [];
     for (let h = 1; h <= o.harmonics; h++) {
       const f = f0 * h;
@@ -187,7 +263,7 @@ export function frameEvidence(samples, sampleRate, midis, options = {}) {
   }
   const hopSec = (hop * factor) / sampleRate;
   const frameSec = (N * factor) / sampleRate;
-  return { hop: hopSec, frames, frameSeconds: frameSec, centre: (f) => f * hopSec + frameSec / 2, ev, flux, midis, top1, top1row, top2 };
+  return { hop: hopSec, frames, cents, frameSeconds: frameSec, centre: (f) => f * hopSec + frameSec / 2, ev, flux, midis, top1, top1row, top2 };
 }
 
 // ---------------------------------------------------------------------------
@@ -366,7 +442,7 @@ function solveGap({ F, events, first, count, tP, tQ, bP, bQ, spb, rowsP = null, 
 // notes: [{ midi, onsetBeats, durBeats }]; baseline: [{ start, estimated }] one per note (what clickTimesOf returned).
 // Returns { clicks: [{ start, estimated, hybrid }], stats }.
 export function hybridClicks({ samples, sampleRate, notes, baseline, options = {}, evidence } = {}) {
-  const o = { ...GAP_DEFAULTS, ...options };
+  const o = settings(options);
   const out = baseline.map((b) => ({ start: b.start, estimated: b.estimated, hybrid: false }));
   const stats = { anchors: 0, confirmed: 0, gaps: 0, solved: 0, notesMoved: 0, events: 0 };
   if (!notes.length) return { clicks: out, stats };

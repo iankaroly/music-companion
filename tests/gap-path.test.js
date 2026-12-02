@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { hybridClicks, frameEvidence, GAP_DEFAULTS } from '../src/analysis/gap-path.js';
+import { hybridClicks, frameEvidence, recordingTuning, GAP_DEFAULTS, GAP_PRESETS } from '../src/analysis/gap-path.js';
 import { clickTimesOf, clicksFromAlignment } from '../src/analysis/scan-sync.js';
 import { loadAligner, saveAligner, clickOptionsFor } from '../src/analysis/aligner-option.js';
 
@@ -119,6 +119,63 @@ describe('hybrid score following (gap-path.js)', () => {
     expect(F.ev[0][f]).toBeGreaterThan(0.5);
     expect(F.ev[2][f]).toBeLessThan(0.3);
     expect(F.hop).toBeCloseTo(GAP_DEFAULTS.hopSeconds, 2);
+  });
+});
+
+describe('the short frame and the tuning of the recording (preset: short)', () => {
+  // a take that sits `cents` away from A440
+  const tuned = (cents) => render(MIDIS.map((midi, k) => ({ midi: midi + cents / 100, beat: k })), clock);
+
+  it('measures the tuning from the audio alone, and says 0 for silence and for noise', () => {
+    const midis = [...new Set(MIDIS)];
+    for (const cents of [-35, -12, 0, 12, 35]) expect(Math.abs(recordingTuning(tuned(cents), RATE, midis).cents - cents)).toBeLessThan(3);
+    expect(recordingTuning(new Float32Array(RATE * 5), RATE, midis).cents).toBe(0);
+    let x = 1;
+    const noise = Float32Array.from({ length: RATE * 10 }, () => { x = (x * 16807) % 2147483647; return x / 1073741824 - 1; });
+    expect(recordingTuning(noise, RATE, midis).cents).toBe(0);
+    expect(recordingTuning(new Float32Array(10), RATE, midis).cents).toBe(0);
+  });
+
+  it('a take sharp of A440 is heard as the same take in tune would be', () => {
+    const audio = tuned(40);
+    const midis = [57, 59, 60, 62, 64, 65, 66, 67, 69];
+    const one = (samples, o) => frameEvidence(samples, RATE, midis, o);
+    const want = one(AUDIO, {}); const a = one(audio, {}); const b = one(audio, { tuning: 'recording' });
+    expect(a.cents).toBe(0);
+    expect(Math.abs(b.cents - 40)).toBeLessThan(3);
+    // the same playing in tune is the reference: the tuned comb hears nearly that, the untuned one does not
+    const off = (F) => F.ev.reduce((s, r, k) => s + r.reduce((q, v, f) => q + Math.abs(v - want.ev[k][f]), 0) / r.length, 0) / midis.length;
+    expect(off(b)).toBeLessThan(0.5 * off(a));
+    const f = 40;
+    // and a player's own reference pitch reaches the comb too
+    expect(frameEvidence(audio, RATE, [57], { a4: 440 * 2 ** (40 / 1200) }).ev[0][f]).toBeCloseTo(frameEvidence(audio, RATE, [57], { tuning: 40 }).ev[0][f], 6);
+  });
+
+  // 14 notes a second between the two anchors: each note is shorter than half the 186 ms frame
+  it('places a run of 70 ms notes the long frame smears, and is off unless asked for', () => {
+    const run = [57, 59, 60, 62, 64, 65, 67, 69, 71, 72, 71, 69, 67, 65, 64, 62, 60, 59, 57, 60, 64, 67, 72, 67];
+    const at = (k) => 0.5 + k * 0.07;
+    const audio = render(run.map((midi, k) => ({ midi, beat: k })), at);
+    // the beats are wrong on purpose (the player ignores the written lengths): 1, 2, 1, 3, ...
+    const beats = []; let b = 0; for (let k = 0; k < run.length; k++) { beats.push(b); b += 1 + (k % 3); }
+    const notes = run.map((midi, k) => ({ midi, onsetBeats: beats[k], durBeats: 1 }));
+    const last = run.length - 1;
+    const base = notes.map((n, k) => (k === 0 || k === last ? { start: at(k), estimated: false } : { start: at(0) + (beats[k] / beats[last]) * (at(last) - at(0)), estimated: true }));
+    const off = hybridClicks({ samples: audio, sampleRate: RATE, notes, baseline: base, options: { confirm: false } }).clicks;
+    const same = hybridClicks({ samples: audio, sampleRate: RATE, notes, baseline: base, options: { confirm: false, preset: 'none' } }).clicks;
+    const on = hybridClicks({ samples: audio, sampleRate: RATE, notes, baseline: base, options: { confirm: false, preset: 'short' } }).clicks;
+    const wrong = (clicks) => clicks.filter((c, k) => Math.abs(c.start - at(k)) > 0.035).length;
+    expect(same).toEqual(off);
+    expect(wrong(on)).toBeLessThan(wrong(off));
+    expect(wrong(on)).toBeLessThanOrEqual(4);
+  });
+
+  it('what the preset changes is written in one place and an explicit number still wins', () => {
+    expect(GAP_PRESETS.short).toEqual({ frameSeconds: 0.093, confirmRise: 0.5, tuning: 'recording' });
+    expect(frameEvidence(AUDIO, RATE, [57], { preset: 'short' }).frameSeconds).toBeCloseTo(0.093, 3);
+    expect(frameEvidence(AUDIO, RATE, [57], { preset: 'short', frameSeconds: 0.186 }).frameSeconds).toBeCloseTo(0.186, 3);
+    expect(GAP_DEFAULTS.frameSeconds).toBe(0.186);
+    expect(GAP_DEFAULTS.tuning).toBe(0);
   });
 });
 

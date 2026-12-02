@@ -6728,6 +6728,25 @@ a usable uncertainty flag and is not wired to the UI. Known weakness: a note rep
 before it (tests/gap-path.test.js). On hard accompanied material the gate keeps 7% of events as anchors, so there it
 is mostly a frame-level path, not a hybrid.
 
+## SHORT FRAME (gap-path.js `preset: 'short'`, off by default) — 93 ms comb frame, the recording's own tuning
+
+`hybrid: { preset: 'short' }` (bench: `--opts '{"preset":"short"}'`) = `frameSeconds` 0.093, `tuning: 'recording'`, `confirmRise` 0.5.
+The tuning is a circular mean of the spectral peaks at the score's pitches (`recordingTuning`, audio only): within 1-3 cents of
+the reference at the median on MusicNet, Bach and urmp, 6 on expressive; the worst of 92 takes is 12 off (references on a 6 cent grid). `frameEvidence` also takes
+`a4`; nothing in the app passes the player's own A to it yet (a whole-semitone A such as 415 needs that).
+MEASURED, design, full length, RIGHT0 before -> after: mn-plain 77.5 -> 79.9, x1.5 84.2 -> 85.5, x2 87.8 -> 90.4, x2-norhythm
+85.4 -> 88.4, x2-norhythm-mistakes 81.7 -> 85.7, urmp 79.2 -> 90.9 (all twelve instruments up), expressive-written 75.2 -> 89.3,
+Bach @100 92.7 -> 93.0. Leak 0 of 185195. CPU of `frameEvidence` halves (1.2 -> 0.6 s per minute of audio, one core).
+WORSE BY THE TABLE: rhythm07 RIGHT0 70.5 -> 67.0 (@50z 58.2 -> 65.3), head RIGHT0 -2.3 and @100 -1.1, skip RIGHT0 -0.5, mid @50z
+-2.9 and @100 -1.2, rhythm03 @50z -2.2, restart @100 -0.4, rubato @100 -0.5. The signed median moves 4-10 ms later on those, and a set's RIGHT0 is read at
+its own median; with ONE common delay taken off both runs RIGHT is up on every set (+0.8 to +15.9, rhythm07 +3.3 to +3.6; window = the note's own length); @50 so read is down on head -1.3 and mid -0.9. The
+@100 drops are real and small. REAL FAST: mn-plain under 100 ms WORSE (77.7 -> 73.9, 238 notes, mostly ornaments), urmp under
+100 ms better (91.8 -> 93.2, RIGHT 58.5 -> 86.0), Bach the same: "very fast works" still cannot be said.
+TRIED AND NOT KEPT: the short frame only where the events come closer than 0.15 / 0.25 / 0.4 s (twice the time, urmp +0.6 /
++1.5 / +5.6 instead of +11.7); only in the gaps, or only at the anchors (gaps alone gets most of it at more than twice the time); the mean of both frames;
+46 ms (no better); whitening 40 bins (no better); `confirmRise` 0.3 (worse), 0.6 and 0.7 (urmp and x2 a little better, restart and
+rhythm07 @100 worse). `confirmRise` 0.5 / 0.6 at 186 ms does NOT give the gain (urmp -0.4 / +2.0): it is the frame.
+
 ## FREE BENCH (tools/free-bench.mjs) — what its numbers mean since the 2026-12-02 repair
 
 `--quick` now hands the aligner the WHOLE score and the first 90 s of audio. The old `--quick` (score cut with the truth)
