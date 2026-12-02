@@ -27,6 +27,8 @@
 //
 // WHAT IT NEVER READS: a label, a recording id, a tempo. Seconds per beat comes from the anchors.
 
+import { snapAttacks } from './attack-snap.js';
+
 export const GAP_DEFAULTS = Object.freeze({
   targetRate: 22050,   // the analysis rate: about 11 kHz of bandwidth is enough for a fundamental and its harmonics
   frameSeconds: 0.186, // the Hann frame, rounded to a power of two samples at the target rate (4096 at 22.05 kHz). NOT the analyser's 93 ms: see the note above `frameEvidence`
@@ -54,6 +56,7 @@ export const GAP_DEFAULTS = Object.freeze({
   leanHalf: 0.3,       // ... within this many seconds
   trust: 1,            // 1 = an event is expected to last as written; less = leaning towards the time `nominal` gives it
   lead: 0,             // seconds added to every solved start; 'anchors' = the median offset between the segmenter's stamp and the frame clock's rise at the confirmed anchors (label-free)
+  attack: false,       // true (or attack-snap.js options): a solved note that came out of near silence is put on its own attack. Off: nothing changes
 });
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
@@ -473,6 +476,17 @@ export function hybridClicks({ samples, sampleRate, notes, baseline, options = {
     if (tail > 0 && back > 0 && Number.isFinite(back) && tail <= o.maxEvents) {
       place(lastPin + 1, tail, solveGap({ F, events, first: lastPin + 1, count: tail, tP: pinned[lastPin], tQ: null, bP: events[lastPin].beat, bQ: null, spb: back, rowsP: o.ownEvidence ? events[lastPin].pitchRows : null, o }));
     }
+  }
+  if (o.attack) {
+    const times = snapAttacks({
+      samples, sampleRate, reach: F.frameSeconds / 2, options: o.attack === true ? {} : o.attack,
+      events: events.map((ev) => {
+        const timed = ev.notes.map((i) => out[i].start).filter(Number.isFinite);
+        return { time: timed.length ? Math.min(...timed) : null, midis: [...new Set(ev.notes.map((i) => notes[i].midi))], placed: ev.notes.every((i) => out[i].hybrid) };
+      }),
+    });
+    stats.attacks = 0;
+    times.forEach((t, e) => { if (t !== null) { stats.attacks++; for (const i of events[e].notes) out[i].start = t; } });
   }
   return { clicks: out, stats };
 }
