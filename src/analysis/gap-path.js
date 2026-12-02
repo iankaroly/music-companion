@@ -50,6 +50,9 @@ export const GAP_DEFAULTS = Object.freeze({
   maxEvents: 400,      // a gap with more events than this keeps the baseline
   confirm: true,       // an anchor must also be confirmed by the frames
   confirmRise: 0.4,    // evidence after the stamp minus before it, normalised
+  nominal: null,       // one time per event from jump-path.js: an event may also be looked for around it ...
+  leanHalf: 0.3,       // ... within this many seconds
+  trust: 1,            // 1 = an event is expected to last as written; less = leaning towards the time `nominal` gives it
   lead: 0,             // seconds added to every solved start; 'anchors' = the median offset between the segmenter's stamp and the frame clock's rise at the confirmed anchors (label-free)
 });
 
@@ -246,8 +249,12 @@ function solveGap({ F, events, first, count, tP, tQ, bP, bQ, spb, rowsP = null, 
   const fQ = tQ !== null ? frameAt(tQ) : F.frames - 1;
   if ((tP !== null && fP < 0) || fQ > F.frames - 1 || fQ <= fP + k) return null;
   for (let e = 0; e < k; e++) {
-    fLo[e] = Math.max(fP + 1, frameAt(nominal(e) - half));
-    fHi[e] = Math.min(fQ - 1, frameAt(nominal(e) + half));
+    // `o.nominal` (one time per event, from jump-path.js): where a path that did not use the rhythm has the event.
+    const lean = o.nominal ? o.nominal[first + e] : null;
+    const lo = lean === null ? nominal(e) - half : Math.min(nominal(e) - half, lean - o.leanHalf);
+    const hi = lean === null ? nominal(e) + half : Math.max(nominal(e) + half, lean + o.leanHalf);
+    fLo[e] = Math.max(fP + 1, frameAt(lo));
+    fHi[e] = Math.min(fQ - 1, frameAt(hi));
     if (fHi[e] < fLo[e]) return null;
   }
   // monotone bounds: an event cannot start before its predecessor can, nor after its successor can
@@ -296,7 +303,17 @@ function solveGap({ F, events, first, count, tP, tQ, bP, bQ, spb, rowsP = null, 
     }
   }
   const idx = (f) => f - lo0;
-  const expSec = (e) => Math.max(hop * 2, (e < 0 ? beatOf(0) - (bP ?? beatOf(0)) : events[first + e].ioi) * spb);
+  const beatSec = (e) => Math.max(hop * 2, (e < 0 ? beatOf(0) - (bP ?? beatOf(0)) : events[first + e].ioi) * spb);
+  // how long an event is expected to last: what is written, or (`o.trust` < 1) leaning towards what the path has
+  const leanAt = (e) => (e < 0 ? tP : e >= k ? tQ : o.nominal[first + e]);
+  // a note at the pitch of the one before it begins nowhere a pitch path can see: the written length stands
+  const again = (e) => `${events[first + e]?.pitchRows}` === `${events[first + e - 1]?.pitchRows}`;
+  const expSec = (e) => {
+    if (!o.nominal || o.trust >= 1) return beatSec(e);
+    const a = leanAt(e); const b = leanAt(e + 1);
+    if (a === null || b === null || !(b > a) || again(e) || again(e + 1)) return beatSec(e);
+    return Math.max(hop * 2, beatSec(e) ** o.trust * Math.max(hop * 2, b - a) ** (1 - o.trust));
+  };
   const best = []; const back = [];
   for (let e = 0; e < k; e++) {
     const n = fHi[e] - fLo[e] + 1;

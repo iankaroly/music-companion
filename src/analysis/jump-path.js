@@ -2,14 +2,26 @@
 export const JUMP_DEFAULTS = Object.freeze({
   step: 2,
   theta: 0.5, chordTop: 1, evWeight: 1, evTop: 1,
-  heardWeight: 0.4, heardMiss: 0.2,
+  heardWeight: 0.2, heardMiss: 0.1,
   quietDb: 40, quiet: 0.3,
-  advance: 1.3, durLog: 0, localLog: 0, localSpan: 1, noteFrames: 0, scaleMin: 0.2, scaleMax: 2, heardOn: 0, onset: 3, skip: 2.5, rest: 0.6,
-  jump: 40, near: 30, nearSpan: 96, startAt: 6, lead: 0.06, slack: 2, gap: {},
+  advance: 1.3, durLog: 0, localLog: 0, localSpan: 1, noteFrames: 9, scaleMin: 0.2, heardOn: 0.1, onset: 3, skip: 2.5, rest: 0.6,
+  jump: 60, near: 20, nearSpan: 96, startAt: 6, lead: 0.06, slack: 2, gap: {}, anchorNear: 0, anchorFar: 0.4, anchorAt: 0.05, nominal: true,
+  takeQuality: 1, runQuality: 0.7, minRun: 6, passEm: 0.05, passRise: 0.45, passSteps: 2.5, passRun: 6,
+  strayLow: 0.5, strayHigh: 0.9, trustMin: 0.4, strayNear: 0.12,
 });
 import { eventsOf, riseAt, frameEvidence, hybridClicks } from './gap-path.js';
 
-export function jumpPath({ F, events, heard = [], samples, sampleRate, options = {} }) {
+export function jumpPath(args) {
+  const first = jumpPathOnce(args);
+  const o = { ...JUMP_DEFAULTS, ...args.options };
+  if (!first || !o.noteFrames) return first;
+  let steps = 0; let n = 0;
+  for (const v of first.visits) { steps += v.to - v.from + 1; if (v.how !== 5) n++; }
+  const scale = Math.max(o.scaleMin, Math.min(1, (o.noteFrames * n) / Math.max(1, steps)));
+  return scale > 0.95 ? first : jumpPathOnce({ ...args, options: { ...args.options, scale } });
+}
+
+function jumpPathOnce({ F, events, heard = [], samples, sampleRate, options = {} }) {
   const o = { ...JUMP_DEFAULTS, ...options };
   const M = events.length;
   const T = Math.floor(F.frames / o.step);
@@ -48,7 +60,7 @@ export function jumpPath({ F, events, heard = [], samples, sampleRate, options =
   const beatIoi = mid(events.map((x) => x.ioi).filter((x) => x > 0));
   const spb = heardIoi && beatIoi ? heardIoi / beatIoi : 0;
   // EVIDENCE PER NOTE, not per second: a take of three-second notes must not be able to buy a jump with one of them
-  const scale = o.noteFrames && heardIoi ? Math.min(o.scaleMax, Math.max(o.scaleMin, o.noteFrames / (heardIoi / (F.hop * o.step)))) : 1;
+  const scale = o.scale ?? 1;
   const classes = new Map();
   const cls = new Int32Array(M);
   const ems = []; const rises = [];
@@ -176,28 +188,126 @@ function cut(F, from, to) {
   };
 }
 
+// WAS THIS RUN PLAYED? A path can always be drawn: any recording has some of the right pitches somewhere. What another
+// piece does not have is every note beginning where the path turns to it (rise), sounding for as long as the path stays on
+// it (few `thin` notes), and being the best pitch of the score to be on (share). 0 to 2; a real run is about 1.45, a run
+// of another piece about 0.8 (tools/free-bench.mjs --control wrong, design).
+function believe(path, runs, o) {
+  const top = new Float32Array(path.T);
+  for (const em of path.ems) for (let t = 0; t < path.T; t++) if (em[t] > top[t]) top[t] = em[t];
+  let sum = 0; let all = 0;
+  for (const run of runs) {
+    let em = 0; let best = 0; let rise = 0; let thin = 0; let n = 0;
+    for (const v of run.visits) {
+      let m = 0;
+      for (let t = v.from; t <= v.to; t++) { m += path.ems[path.cls[v.e]][t]; best += top[t]; }
+      em += m;
+      if (v.how === 5) continue;
+      n++; rise += path.rises[path.cls[v.e]][v.from];
+      if (m < 0) thin++;
+    }
+    run.quality = best > 0 && n ? rise / n + em / best - thin / n : 0;
+    sum += run.quality * n; all += n;
+    run.count = n;
+  }
+  const quality = all ? sum / all : 0;
+  if (quality < o.takeQuality) return { kept: [], quality };
+  const kept = runs.filter((r) => r.quality >= o.runQuality && r.count >= o.minRun);
+  return { kept: kept.length ? kept : runs.length === 1 ? runs : [], quality };
+}
+
+// Stretches of a run the path only passed THROUGH: several written notes running, each a step or two long, none of them
+// sounding or beginning. They were left out, not played.
+function unheard(path, run, o) {
+  const v = run.visits.filter((x) => x.how !== 5);
+  const st = v.map((x) => {
+    let m = 0;
+    for (let t = x.from; t <= x.to; t++) m += path.ems[path.cls[x.e]][t];
+    return { e: x.e, em: m / (x.to - x.from + 1), rise: path.rises[path.cls[x.e]][x.from], steps: x.to - x.from + 1 };
+  });
+  const low = st.map((_, k) => {
+    const w = st.slice(Math.max(0, k - 2), k + 3);
+    const mean = (key) => w.reduce((a, x) => a + x[key], 0) / w.length;
+    return mean('em') < o.passEm && mean('rise') < o.passRise && mean('steps') < o.passSteps;
+  });
+  const out = new Set();
+  for (let k = 0; k < st.length; k++) {
+    let e = k;
+    while (e < st.length && low[e]) e++;
+    if (e - k >= o.passRun) for (let j = st[k].e; j <= st[e - 1].e; j++) out.add(j);
+    k = Math.max(k, e);
+  }
+  return out;
+}
+
+// How far the path's note lengths stray from the written ones: the spread (robust, natural log) of seconds per written beat
+// about its own local median, so that a tempo that changes is not called free rhythm. About 0.1-0.5 where the player keeps
+// the rhythm, 0.6-1.1 where not. null = too little to say.
+function strayOf(path, runs, events) {
+  const dev = [];
+  for (const run of runs) {
+    const v = run.visits.filter((x) => x.how !== 5);
+    const turns = (x) => path.cls[x.e] !== path.cls[x.e - 1] && path.cls[x.e] !== path.cls[x.e + 1]; // a repeated pitch starts nowhere the path can see
+    const r = v.slice(0, -1).map((x, k) => (v[k + 1].e === x.e + 1 && events[x.e].ioi > 0 && turns(x) ? Math.log((path.at(v[k + 1].from) - path.at(x.from)) / events[x.e].ioi) : null));
+    r.forEach((x, k) => {
+      if (x === null) return;
+      const near = r.slice(Math.max(0, k - 8), k + 9).filter((y, j) => y !== null && j !== Math.min(8, k));
+      if (near.length >= 6) dev.push(Math.abs(x - near.sort((a, b) => a - b)[near.length >> 1]));
+    });
+  }
+  return dev.length >= 12 ? 1.4826 * dev.sort((a, b) => a - b)[dev.length >> 1] : null;
+}
+
+// Per event of the run, the path's own moment (seconds of the piece), filled in where the path stepped over one.
+function nominalOf(run, events, when, shift) {
+  const out = [];
+  for (let e = run.first; e <= run.last; e++) out.push(when.has(e) ? when.get(e) - shift : null);
+  for (let k = 0; k < out.length; k++) {
+    if (out[k] !== null) continue;
+    let a = k - 1; let b = k;
+    while (b < out.length && out[b] === null) b++;
+    out[k] = a < 0 ? out[b] ?? 0 : b >= out.length ? out[a] : out[a] + ((out[b] - out[a]) * (k - a)) / (b - a);
+  }
+  return out;
+}
+
 // The times of a run, from its own piece of the score and its own piece of the recording: pairing, estimate and gap path
 // exactly as a take of that piece alone would get them.
-function solveRun({ run, events, notes, heard, F, baselineOf, o, whole }) {
+function solveRun({ run, events, notes, heard, F, at, baselineOf, pins, o, whole }) {
   const ids = [];
   for (let e = run.first; e <= run.last; e++) ids.push(...events[e].notes);
   ids.sort((a, b) => a - b);
   const part = ids.map((i) => notes[i]);
   const near = whole ? heard : heard.filter((n) => n.start >= run.from - o.lead && n.start < run.to + o.lead);
-  const baseline = baselineOf(near, part);
+  const pairs = baselineOf(near, part);
+  const baseline = (whole ?? pairs).map((b) => ({ ...b }));
+  // the moment the path gives each event of the run
+  const when = new Map();
+  for (const v of run.visits) if (!when.has(v.e)) when.set(v.e, at(v.from));
+  const eventOf = new Map();
+  for (let e = run.first; e <= run.last; e++) for (const i of events[e].notes) eventOf.set(i, e);
+  ids.forEach((i, k) => {
+    const t = when.get(eventOf.get(i));
+    const pin = pins?.[i];
+    if (Number.isFinite(pin) && (whole || (pin >= run.from - o.lead && pin < run.to))) { baseline[k] = { start: pin, estimated: false }; return; }
+    if (t === undefined) return;
+    const p = pairs[k]?.paired;
+    if (o.anchorNear && Number.isFinite(p) && Math.abs(p - t - o.anchorAt) <= o.anchorNear) baseline[k] = { start: p, estimated: false };
+    else if (o.anchorFar && !baseline[k].estimated && Math.abs(baseline[k].start - t - o.anchorAt) > o.anchorFar) baseline[k] = { start: t, estimated: true };
+  });
   const piece = whole ? F : cut(F, run.from - o.lead, run.to);
   const shift = piece.at ?? 0;
   const pitches = new Map(F.midis.map((m, k) => [m, k]));
   const { clicks } = hybridClicks({
     notes: part, baseline: baseline.map((b) => ({ ...b, start: b.start === null ? null : b.start - shift })),
-    evidence: piece, rows: pitches, options: o.gap,
+    evidence: piece, rows: pitches, options: o.nominal ? { ...o.gap, nominal: nominalOf(run, events, when, shift) } : o.gap,
   });
   return ids.map((i, k) => ({ i, ...clicks[k], start: clicks[k].start === null ? null : clicks[k].start + shift }));
 }
 
 // notes: [{ midi, onsetBeats, durBeats }]; heard: the segmenter's notes; baseline: one per note over the whole take;
 // baselineOf(heard, notes): the same estimate for a part of both. Returns { clicks: [{ start, times, ... }], stats }.
-export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, baselineOf, options = {}, evidence } = {}) {
+export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, baselineOf, pins = null, options = {}, evidence } = {}) {
   const o = { ...JUMP_DEFAULTS, ...options };
   const none = () => notes.map(() => ({ start: null, estimated: true, times: [] }));
   if (!notes.length) return { clicks: [], stats: { runs: [] } };
@@ -209,18 +319,34 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   const path = jumpPath({ F, events, heard, samples, sampleRate, options: o });
   if (!path) return { clicks: none(), stats: { runs: [] } };
   const runs = runsOf(path);
+  const { kept, quality } = believe(path, runs, o);
+  if (!kept.length) return { clicks: none(), stats: { runs: [], quality, score: path.score } };
+  runs.splice(0, runs.length, ...kept);
   const whole = runs.length === 1 && runs[0].first <= o.slack && runs[0].last >= events.length - 1 - o.slack;
   if (whole) { runs[0].first = 0; runs[0].last = events.length - 1; }
+  // HOW FAR THE RECORDING HAS SHOWN IT KEEPS THE WRITTEN RHYTHM decides how much that rhythm may say about where a note is.
+  const stray = strayOf(path, runs, events);
+  const free = stray === null ? 0 : Math.max(0, Math.min(1, (stray - o.strayLow) / (o.strayHigh - o.strayLow)));
+  const how = {
+    ...o,
+    anchorNear: free > 0.5 ? o.strayNear : o.anchorNear,
+    gap: { ...o.gap, trust: 1 - (1 - o.trustMin) * free },
+  };
   const found = notes.map(() => []);
   for (const run of runs) {
-    const part = solveRun({ run, events, notes, heard, F, baselineOf: whole ? () => baseline : baselineOf, o, whole });
-    for (const { i, ...c } of part) if (c.start !== null) found[i].push(c);
+    const part = solveRun({ run, events, notes, heard, F, at: path.at, baselineOf, pins, o: how, whole: whole ? baseline : null });
+    const silent = unheard(path, run, o);
+    const event = new Map();
+    for (const e of silent) for (const i of events[e].notes) event.set(i, e);
+    for (const { i, ...c } of part) if (c.start !== null && !event.has(i)) found[i].push(c);
   }
-  const clicks = found.map((list) => {
+  const clicks = found.map((list, i) => {
+    // where the player put it by hand is where it is, whatever the path says
+    if (Number.isFinite(pins?.[i])) return { start: pins[i], estimated: false, times: [pins[i], ...list.map((c) => c.start).filter((t) => Math.abs(t - pins[i]) > 1)].sort((a, b) => a - b) };
     if (!list.length) return { start: null, estimated: true, times: [] };
     list.sort((a, b) => a.start - b.start);
     const pick = list[0];
     return { ...pick, times: list.map((c) => c.start) };
   });
-  return { clicks, stats: { runs: runs.map(({ visits, ...r }) => ({ ...r, events: visits.length })), score: path.score } };
+  return { clicks, stats: { runs: runs.map(({ visits, ...r }) => ({ ...r, events: visits.length })), stray, quality, score: path.score } };
 }

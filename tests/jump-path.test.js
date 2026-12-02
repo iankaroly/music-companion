@@ -1,0 +1,156 @@
+import { describe, it, expect } from 'vitest';
+import { jumpClicks } from '../src/analysis/jump-path.js';
+import { clickTimesOf, clicksFromAlignment } from '../src/analysis/scan-sync.js';
+import { loadAligner, saveAligner, clickOptionsFor } from '../src/analysis/aligner-option.js';
+
+// A bowed-like tone (tests/gap-path.test.js), one voice, each note held to the next one; `pause` = silence after it.
+const RATE = 22050;
+const hz = (m) => 440 * 2 ** ((m - 69) / 12);
+function render(played) {
+  const out = new Float32Array(Math.ceil((played[played.length - 1].end + 0.5) * RATE));
+  for (const { midi, start, end } of played) {
+    const a = Math.floor(start * RATE); const b = Math.min(out.length, Math.floor(end * RATE));
+    for (let i = a; i < b; i++) {
+      const t = (i - a) / RATE;
+      const env = Math.min(1, t / 0.02) * Math.exp(-t * 0.8) * Math.min(1, (b - i) / RATE / 0.03);
+      let s = 0;
+      for (let h = 1; h <= 8; h++) s += Math.sin(2 * Math.PI * hz(midi) * h * (i / RATE)) / h;
+      out[i] += 0.25 * env * s;
+    }
+  }
+  return out;
+}
+
+// Forty notes that do not repeat themselves, written as if all were a beat long.
+const MIDIS = [57, 60, 64, 62, 65, 59, 69, 67, 71, 66, 64, 72, 70, 62, 57, 68, 65, 73, 61, 60, 67, 63, 70, 58, 66, 69, 74, 62, 71, 59, 64, 68, 61, 72, 65, 57, 63, 69, 60, 66];
+const NOTES = MIDIS.map((midi, k) => ({ midi, onsetBeats: k, durBeats: 1 }));
+// The order they are PLAYED in, with lengths that have nothing to do with what is written (0.16-0.42 s); -1 = half a second of nothing
+function play(order, each = (k) => 0.16 + 0.13 * ((k * 7) % 3)) {
+  let t = 0.4; const played = [];
+  order.forEach((i, k) => {
+    if (i < 0) { t += 0.6; return; }
+    const d = each(k);
+    played.push({ i, midi: MIDIS[i], start: t, end: t + d });
+    t += d;
+  });
+  return played;
+}
+const range = (a, b) => Array.from({ length: b - a }, (_, k) => a + k);
+function solve(played, { notes = NOTES, options } = {}) {
+  const samples = render(played);
+  const heard = played.map(({ midi, start, end }) => ({ midi, start, end: end - 0.02, cents: 0 }));
+  return clickTimesOf({
+    bridge: { timesOf: () => [], timeOf: () => null }, heads: notes.map((n, i) => ({ page: 0, x: i, y: 0, midi: n.midi })), positions: notes.map((n) => n.onsetBeats),
+    options: { aligner: 'jumps', audio: { samples, sampleRate: RATE }, notes, heard, jumps: { minRun: 3, gap: { confirmRise: 0.1 } }, ...options },
+  });
+}
+const near = (times, t) => times.some((x) => Math.abs(x - t) < 0.15);
+
+describe('one path with jumps (jump-path.js)', () => {
+  it('a take that stops partway: every played note is placed and not one later note gets a time', () => {
+    const played = play(range(0, 16));
+    const clicks = solve(played);
+    for (const p of played) expect(Math.abs(clicks[p.i].start - p.start)).toBeLessThan(0.15);
+    for (const i of range(17, 40)) expect(clicks[i].start).toBeNull();
+  });
+
+  it('a take that begins in the middle: the notes before it get no time', () => {
+    const played = play(range(18, 40));
+    const clicks = solve(played);
+    for (const i of range(0, 17)) expect(clicks[i].start).toBeNull();
+    for (const p of played) expect(Math.abs(clicks[p.i].start - p.start)).toBeLessThan(0.15);
+  });
+
+  it('a jump back: the notes played twice carry both times, the others one', () => {
+    const played = play([...range(0, 22), -1, ...range(12, 40)]);
+    const clicks = solve(played);
+    for (const i of range(13, 21)) {
+      const all = played.filter((p) => p.i === i);
+      expect(all).toHaveLength(2);
+      for (const p of all) expect(near(clicks[i].times, p.start)).toBe(true);
+      expect(clicks[i].times).toHaveLength(2);
+      expect(clicks[i].start).toBe(Math.min(...clicks[i].times));
+    }
+    for (const i of [...range(0, 11), ...range(24, 40)]) expect(clicks[i].times).toHaveLength(1);
+  });
+
+  it('a jump forward: the notes left out get no time, the ones after it are right', () => {
+    const played = play([...range(0, 14), ...range(26, 40)]);
+    const clicks = solve(played);
+    for (const i of range(15, 25)) expect(clicks[i].start).toBeNull();
+    for (const p of played) expect(near(clicks[p.i].times, p.start)).toBe(true);
+  });
+
+  it('another piece: nothing', () => {
+    const other = [81, 79, 83, 84, 80, 86, 77, 82, 78, 85, 76, 83, 79, 88, 81, 84, 77, 80];
+    const played = other.map((midi, k) => ({ midi, start: 0.4 + k * 0.3, end: 0.7 + k * 0.3 }));
+    const clicks = solve(played.map((p, i) => ({ ...p, i })));
+    expect(clicks.filter((c) => c.start !== null)).toHaveLength(0);
+  });
+
+  it('nothing but silence: nothing, and no exception', () => {
+    const { clicks } = jumpClicks({ samples: new Float32Array(RATE * 4), sampleRate: RATE, notes: NOTES, heard: [], baseline: NOTES.map(() => ({ start: null, estimated: true })), baselineOf: (h, n) => n.map(() => ({ start: null, estimated: true })) });
+    expect(clicks.every((c) => c.start === null)).toBe(true);
+    expect(jumpClicks({ samples: new Float32Array(0), sampleRate: RATE, notes: [] }).clicks).toEqual([]);
+  });
+
+  it('a score written a tone away from what sounds (a transposing part) is followed all the same', () => {
+    const played = play(range(0, 18));
+    const clicks = solve(played, { notes: NOTES.map((n) => ({ ...n, midi: n.midi + 2 })) });
+    for (const p of played) expect(Math.abs(clicks[p.i].start - p.start)).toBeLessThan(0.15);
+    for (const i of range(19, 40)) expect(clicks[i].start).toBeNull();
+  });
+
+  it('reads nothing but the audio, the notes and what was heard', () => {
+    const played = play(range(0, 16));
+    const a = solve(played);
+    const b = solve(played, { notes: NOTES.map((n, k) => ({ ...n, id: k, start_time: 99, row: 3 })) });
+    expect(b).toEqual(a);
+  });
+});
+
+describe('the option, in scan-sync.js and the app', () => {
+  it('without it nothing changes, and without audio it is the old estimate', () => {
+    const heads = NOTES.map((n, i) => ({ page: 0, x: i, y: 0, midi: n.midi }));
+    const bridge = { timesOf: (h) => (h.x % 3 ? [] : [{ start: 1 + h.x * 0.3, verdict: 'match' }]), timeOf: () => null };
+    const positions = NOTES.map((n) => n.onsetBeats);
+    const plain = clickTimesOf({ bridge, heads, positions });
+    expect(clickTimesOf({ bridge, heads, positions, options: { aligner: 'jumps', notes: NOTES } })).toEqual(plain);
+    expect(plain.every((c) => !('times' in c))).toBe(true);
+  });
+
+  const played = play([...range(0, 22), -1, ...range(12, 30)]);
+  // what alignScore hands over: one playing per note, the second playing of 12-21 as sounds with no note
+  const attempts = (() => {
+    const first = new Map();
+    const rest = [];
+    for (const p of played) { const sound = { midi: p.midi, start: p.start, end: p.end - 0.02, cents: 0 }; if (first.has(p.i)) rest.push({ played: sound, score: null, verdict: 'extra' }); else first.set(p.i, sound); }
+    return [...NOTES.map((n, i) => ({ scoreNoteId: `n${i}`, pass: 0, score: n, played: first.get(i) ?? null, verdict: first.has(i) ? 'match' : 'missed' })), ...rest];
+  })();
+  const audio = { samples: render(played), sampleRate: RATE };
+  const jumps = { minRun: 3, gap: { confirmRise: 0.1 } };
+
+  it('clicksFromAlignment: both playings of a repeated note, and no entry for a note after the end', () => {
+    const map = clicksFromAlignment(attempts, { aligner: 'jumps', audio, jumps });
+    expect(map.get('n16').times).toHaveLength(2);
+    expect(near(map.get('n16').times, played.filter((p) => p.i === 16)[1].start)).toBe(true);
+    for (const i of range(31, 40)) expect(map.has(`n${i}`)).toBe(false);
+    expect(map.get('n3').pinned).toBe(false);
+  });
+
+  it('a note the player put somewhere by hand stays there', () => {
+    const map = clicksFromAlignment(attempts, { aligner: 'jumps', audio, jumps, pins: new Map([['n5', 2.345], ['n35', 9.5]]) });
+    expect(map.get('n5')).toMatchObject({ start: 2.345, estimated: false, uncertain: false, pinned: true });
+    expect(map.get('n35')).toMatchObject({ start: 9.5, pinned: true });
+  });
+
+  it('is stored and handed on like the hybrid, and anything else stays old', () => {
+    const store = new Map();
+    const fake = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+    saveAligner('jumps', fake);
+    expect(loadAligner(fake)).toBe('jumps');
+    saveAligner('nonsense', fake);
+    expect(loadAligner(fake)).toBe('old');
+    expect(clickOptionsFor({ extract: () => audio.samples, duration: 1, sampleRate: RATE }, 'jumps').aligner).toBe('jumps');
+  });
+});

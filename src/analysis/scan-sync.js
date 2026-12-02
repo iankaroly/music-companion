@@ -54,7 +54,7 @@
 // repeats are expanded is not the day to change every caller.
 import { hybridClicks } from './gap-path.js';
 import { jumpClicks } from './jump-path.js';
-import { alignScore } from './align-score.js';
+import { alignScore, estimateOffset } from './align-score.js';
 
 const NEVER = Object.freeze([]);
 
@@ -703,11 +703,15 @@ function refinedByAudio(clicks, options) {
 // Besides the audio and the notes it needs what the segmenter heard (`heard`: { midi, start, end }). A note nobody
 // played has start null; a note played more than once carries every time in `times`.
 function jumpedByAudio(clicks, options) {
+  const heard = options.heard ?? [];
+  // a part written for another transposition (estimateOffset, as alignScore does it): the path listens for what was played
+  const { offset } = estimateOffset(heard, options.notes, { nearMiss: true });
+  const notes = offset ? options.notes.map((n) => ({ ...n, midi: n.midi + offset })) : options.notes;
   const { clicks: out, stats } = jumpClicks({
-    samples: options.audio.samples, sampleRate: options.audio.sampleRate, notes: options.notes, heard: options.heard ?? [],
-    baseline: clicks, baselineOf: (heard, notes) => estimateOf(heard, notes), options: options.jumps, evidence: options.evidence,
+    samples: options.audio.samples, sampleRate: options.audio.sampleRate, notes, heard, pins: options.pinTimes,
+    baseline: clicks, baselineOf: estimateOf, options: options.jumps, evidence: offset ? undefined : options.evidence,
   });
-  options.onStats?.(stats);
+  options.onStats?.({ ...stats, offset });
   return out.map(({ start, estimated, sure, meanEv, rise, hybrid, times }) => ({ start, estimated, times, ...(hybrid ? { sure, meanEv, rise } : {}) }));
 }
 
@@ -722,7 +726,8 @@ function estimateOf(heard, notes) {
       if (!spans[k] || a.played.start < spans[k].start) spans[k] = { start: a.played.start, verdict: a.verdict };
     }
   }
-  return estimateTimes({ positions: notes.map((n) => n.onsetBeats), times: anchorTimes(spans) }).map(({ start, estimated }) => ({ start, estimated }));
+  const times = anchorTimes(spans);
+  return estimateTimes({ positions: notes.map((n) => n.onsetBeats), times }).map(({ start, estimated }, k) => ({ start, estimated, paired: times[k] }));
 }
 
 // The same, for the MusicXML notation view, where the pairing comes straight
@@ -744,6 +749,8 @@ export function clicksFromAlignment(attempts, options) {
   rows.forEach((a, k) => { if (heard(a)) last = k; });
   const out = new Map();
   if (first < 0) return out;
+  // the path with jumps is asked about every note (it says itself which were not played); the estimate only where it was
+  const jumps = options?.aligner === 'jumps' && !!options.audio?.samples;
   const span = rows.slice(first, last + 1);
   const positions = span.map((a) => a.score.onsetBeats);
   const times = anchorTimes(span.map((a) => (heard(a) ? { start: timeOf(a), verdict: pinOf(a) !== null ? 'match' : a.verdict } : null)), options?.trust === 'all');
@@ -751,6 +758,22 @@ export function clicksFromAlignment(attempts, options) {
   const pinned = new Set();
   span.forEach((a, k) => { if (pinOf(a) !== null) { pinned.add(k); times[k] = pinOf(a); } });
   const estimates = estimateTimes({ positions, times, options: { ...options, pinned } });
+  if (jumps) {
+    const all = jumpedByAudio(rows.map((_, k) => {
+      const c = k >= first && k <= last ? estimates[k - first] : null;
+      return { start: Number.isFinite(c?.start) ? c.start : null, estimated: c?.estimated ?? true };
+    }), {
+      ...options, heard: options.heard ?? (attempts ?? []).map((a) => a?.played).filter((p) => Number.isFinite(p?.start) && Number.isFinite(p.midi)),
+      notes: rows.map((a) => ({ midi: a.score.midi, onsetBeats: a.score.onsetBeats, durBeats: a.score.durBeats ?? a.score.duration ?? 0 })), pinTimes: rows.map(pinOf),
+    });
+    rows.forEach((a, k) => {
+      const { start, estimated, sure, times } = all[k];
+      if (!Number.isFinite(start)) return;
+      const byHand = pinOf(a) !== null;
+      out.set(a.scoreNoteId, { start, times, estimated: byHand ? false : estimated, uncertain: !byHand && estimated && sure !== true, pinned: byHand });
+    });
+    return out;
+  }
   const refined = refinedByAudio(
     estimates.map(({ start, estimated }) => ({ start: Number.isFinite(start) ? start : null, estimated })),
     options && { ...options, notes: options.aligner === 'hybrid' ? span.map((a) => ({ midi: a.score.midi, onsetBeats: a.score.onsetBeats, durBeats: a.score.durBeats ?? a.score.duration ?? 0 })) : null },
