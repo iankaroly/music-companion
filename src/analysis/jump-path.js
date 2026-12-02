@@ -46,7 +46,8 @@ export const JUMP_DEFAULTS = Object.freeze({
   takeQuality: 1.45, runQuality: 0.7, minRun: 6, shortQuality: 1.2,
   nearAgain: 6,      // the take is read a second time with short jumps at this price (a short passage over and over), and
   startAgain: 2,     // beginning anywhere at this one (the second of two copies), ...
-  againGain: 0.2,    // ... and that reading stands where it is believed this much more
+  againGain: 0.2,    // ... and that reading stands where it is believed this much more,
+  againAlone: 2,     // or, of a take that is not believed as it stands, where it is believed beyond doubt (another piece got to 1.95, design)
   passEm: 0.05, passRise: 0.45, passSteps: 2.5, passRun: 6, // a stretch of notes the path only ran through (`unheard`)
   // times
   lead: 0.06,        // seconds of recording before a run that belong to it
@@ -379,12 +380,12 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   let runs = runsOf(path);
   let { kept, quality } = believe(path, runs, o, heard, pitchesOf);
   // A passage practised over and over: where the jumps are short the path may rather run through a dozen notes nobody played
-  // than pay for one, and the same at the beginning. Read again with both cheap; a take that is not believed as it stands is not asked twice.
-  if (kept.length && o.nearAgain < o.near) {
+  // than pay for one, and the same at the beginning. Read again with both cheap.
+  if (o.nearAgain < o.near) {
     const other = path.again({ near: o.nearAgain, startAt: Math.min(o.startAt, o.startAgain) });
     const its = runsOf(other);
     const says = believe(other, its, o, heard, pitchesOf);
-    if (says.kept.length && says.quality > quality + o.againGain) { path = other; runs = its; ({ kept, quality } = says); }
+    if (says.kept.length && says.quality > (kept.length ? quality + o.againGain : o.againAlone)) { path = other; runs = its; ({ kept, quality } = says); }
   }
   if (!kept.length) return { clicks: none(), stats: { runs: [], quality, score: path.score } };
   runs.splice(0, runs.length, ...kept);

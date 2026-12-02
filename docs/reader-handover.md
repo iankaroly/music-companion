@@ -6747,3 +6747,17 @@ Suspect labels are out of every denominator and printed beside it WITH them. The
 Read both lines of REAL FAST. Bach prints @100 and @250 only. Design holds 112 unsuspect single notes really played under 60
 ms (mn-plain 48, mostly ornaments of 2241; Bach 46 on a 32 ms label grid; urmp 18), no set reaches the floor of 100, and @100
 spans more than one such note. "Very fast" is not measured on real audio by the design split; the x2 sets are sped-up recordings.
+
+## JUMPS ALIGNER (src/analysis/jump-path.js, option `jumps`) — what was tried on belief and short phrases
+
+One path that may start, stop, go back and skip anywhere. A whole take is refused when `believe` is under 1.45: the shape of the
+path on the frames, plus `told`, the share of the heard time the path is on that pitch. The frames alone at the same strictness
+refused one short take in ten. MEASURED AND NOT BUILT (design, 243-1271 takes against 144-160 wrong pieces): a gain from the 75th or
+90th percentile of the pitches' loud ends (`gainAt`) and a rise weighted by that gain (`gainRise`) move refusals and wrong
+acceptances together, and at 0.9 cost 1 point of path hits on mn-wrong and mn-repeat; a cheap short jump for every take gives
+real takes 1.4 -> 7 runs. What works is a SECOND reading with cheap jumps, taken only where it is believed 0.2 more (no real take of
+132 changes, 165 of 926 loops do), or above 2.0 by itself (the best wrong piece got 1.95).
+A passage written twice in the score and played once goes to either copy: about a third of the MusicNet windows of 8-30 notes
+have no click on the copy the label names, and no refusal either. The audio cannot say; only the player can.
+Known weak: a handful of chord-dense notes over and over, a tone written many times at one pitch from the middle of a piece,
+single left-out notes inside a run (not refused).
