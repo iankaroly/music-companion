@@ -90,6 +90,14 @@ describe('the refusal (scan-match)', () => {
     expect(midis[45 - found.passes[0].from]).toBe(sound(PIECE[45]));
   });
 
+  it('refuses the same music in another key, though another clef would explain all of it', () => {
+    const fifthUp = PIECE.map((s) => sound(s, 'tenor'));
+    const m = matchTake(page(PIECE), play(fifthUp));
+    expect(m.bits).toBeGreaterThan(m.need);
+    expect(m.otherClef).toBeGreaterThan(0.9);
+    expect(m.accepted).toBe(false);
+  });
+
   it('finds a take played an octave from the page and says so', () => {
     const found = pairNotes(page(PIECE), play(PIECE.map((s) => sound(s) + 12)), { match: 'path' });
     expect(found.placed).toBe(true);
