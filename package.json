@@ -104,6 +104,7 @@
     "score:sync": "node tools/audio-sync-check.mjs",
     "sync:truth": "node tools/sync-truth.mjs",
     "sync:click": "node tools/click-accuracy.mjs",
+    "sync:e2e": "node tools/e2e-click.mjs",
     "yin:register": "node tools/yin-register-check.mjs",
     "scan:edges": "node tools/scan-edges-check.mjs",
     "scan:book": "node tools/scan-book-check.mjs",

@@ -1,0 +1,778 @@
+// THE WHOLE WAY, MEASURED: a real page, a real recording, a tap on a printed note, and where the audio goes.
+//
+//   python3 -I tools/e2e-truth.py              once: ~/data/sheets/truth.json and parts/ (see that file)
+//   npm run sync:e2e                           both splits, all page kinds, both aligners
+//   npm run sync:e2e -- --set design           one split       --only 2218      one recording
+//   npm run sync:e2e -- --cond vector,photo    page kinds (vector raster photo-soft photo suite)
+//   npm run sync:e2e -- --look <dir>           PNGs of the page the app read, with the heads found and missed drawn on it
+//   npm run sync:e2e -- --shipped              only: what on a scanned page takes a press in the app as shipped
+//   npm run sync:e2e -- --reread / --rehear    throw away the cached page readings / heard notes
+//   npm run sync:e2e -- --json <file>          every number as JSON; --from a.json,b.json prints the tables from saved runs
+//
+// WHAT A TAP IS HERE, and what is the app and what is not
+//   The app as shipped takes NO press on a scanned page (--shipped proves it in the DOM), so its own number is 0.
+//   The routes below are the code the app already has, joined in the smallest way a press could be:
+//     marks      scan-view.js pairNotes + scan-sync.js syncTake: the moment of the sound paired to that head
+//     est-old    the same + scan-sync.js clickTimesOf (a head without a sound is placed by its neighbours)
+//     est-hybrid the same + the hybrid aligner (gap-path.js)
+//     bar        bar-sync.js attachBarSync, mounted for real in the browser and every bar box pressed (BAR_SYNC on)
+//     bar-x      the same map asked for the tapped x instead of the bar's start
+//   and two references that use no page reader at all: xml-old / xml-hybrid (an imported MusicXML of the same piece,
+//   through alignScore + clicksFromAlignment, the shipped notation route).
+//   Pages go through the app's own door: src/ui/paper.js readPages (worker, crop, 1400 px), photographs through
+//   src/ui/straighten.js straightenCanvas first. Takes go through Analyzer + BOTH NoteSegmenters, the second (chord)
+//   voice included and in the order main.js collects them, which tools/click-accuracy.mjs leaves out.
+//
+// PAGE KINDS
+//   vector      the Mutopia PDF, only the pages this movement is printed on
+//   raster      those pages as 150 dpi JPEG (quality 60) pictures in a PDF
+//   photo-soft  tools/import-recall-check.mjs's own photograph: 1008 px across, blur 1, contrast 0.62, lamp, JPEG 0.6,
+//               pulled in with the page's own corners given
+//   photo       a phone still of the page on a dark desk: 1800x2400, turned and keystoned, bent 0.7 staff spaces, blur 0.8,
+//               tools/scan-corpus.mjs's contrast and warm wash, JPEG 0.6, and the app finds the corners itself
+//   suite       the whole suite PDF (7 or 8 pages), the take is one movement of it
+//
+// TRUTH, and what is left out: see tools/e2e-truth.py. Only SURE heads are scored. A head played twice (a repeat) has two
+// right answers and either one is right. Landing on the right note = from 30 ms before its start to the next note's start.
+//   SPLIT as in tools/click-accuracy.mjs: design = Suite 3, held-out = Suite 4. Held-out prints totals only.
+//
+// LIMITS: one cellist, one composer, two engravings by one program, synthetic photographs. MusicNet labels were aligned by
+// software and checked by ear (about 4% error), so nothing tighter than +/-50 ms is real. The labels' score is very
+// probably this same Mutopia edition (note counts are identical), so edition differences are nearly absent here.
+import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { homedir, tmpdir } from 'node:os';
+import { Analyzer } from '../src/audio/analyzer.js';
+import { NoteSegmenter } from '../src/analysis/notes.js';
+import { segmentation, setInstrument } from '../src/analysis/instruments.js';
+import { alignScore } from '../src/analysis/align-score.js';
+import { syncTake, clickTimesOf, clicksFromAlignment } from '../src/analysis/scan-sync.js';
+import { headsOf, pairNotes } from '../src/ui/scan-view.js';
+import { frameEvidence } from '../src/analysis/gap-path.js';
+import { barAtPoint } from '../src/analysis/bar-map.js';
+
+const argv = process.argv.slice(2);
+const has = (n) => argv.includes(`--${n}`);
+const flag = (n, d) => (has(n) ? argv[argv.indexOf(`--${n}`) + 1] : d);
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const SHEETS = flag('sheets', join(homedir(), 'data/sheets'));
+const AUDIO = join(homedir(), 'data/musicnet-cello/musicnet');
+const CACHE = join(SHEETS, 'cache');
+const SHELL = process.env.CHROME_SHELL
+  ?? `${homedir()}/.cache/puppeteer/chrome-headless-shell/mac_arm-150.0.7871.115/chrome-headless-shell-mac-arm64/chrome-headless-shell`;
+const CONDS = flag('cond', 'vector,raster,photo-soft,photo,suite').split(',');
+const EARLY = 0.03;
+const TAP = 0.75; // staff spaces: how near a detected head must be to the printed one for a tap on it to mean that head
+const log = (...a) => console.log(...a);
+
+// --- the take --------------------------------------------------------------
+function readWav(path) {
+  const b = readFileSync(path);
+  let p = 12; let fmt = null;
+  while (p + 8 <= b.length) {
+    const tag = b.toString('ascii', p, p + 4); const size = b.readUInt32LE(p + 4);
+    if (tag === 'fmt ') fmt = { f: b.readUInt16LE(p + 8), ch: b.readUInt16LE(p + 10), sr: b.readUInt32LE(p + 12), bits: b.readUInt16LE(p + 22) };
+    else if (tag === 'data') {
+      const bytes = fmt.bits / 8; const n = Math.floor(Math.min(size, b.length - p - 8) / (bytes * fmt.ch));
+      const out = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        let s = 0;
+        for (let c = 0; c < fmt.ch; c++) { const o = p + 8 + (i * fmt.ch + c) * bytes; s += fmt.f === 3 ? b.readFloatLE(o) : b.readInt16LE(o) / 32768; }
+        out[i] = s / fmt.ch;
+      }
+      if (fmt.f !== 3 && fmt.bits !== 16) throw new Error('wav format');
+      return { samples: out, sr: fmt.sr };
+    }
+    p += 8 + size + (size % 2);
+  }
+  throw new Error('no data');
+}
+const wavOf = (rec) => ['train', 'test'].map((s) => join(AUDIO, `${s}_data/${rec}.wav`)).find(existsSync);
+
+// main.js: feed() + finishRecording(), note for note, both voices in the order they are collected.
+function hearAsApp(rec) {
+  setInstrument('strings'); // the app's default, and the family a cello is listed under
+  const { samples, sr } = readWav(wavOf(rec));
+  const analyzer = new Analyzer(sr, { dual: true, hopSize: 512 });
+  const main = new NoteSegmenter({ a4: 440, ...segmentation() });
+  const second = new NoteSegmenter({ a4: 440, ...segmentation(), minDuration: 0.12 });
+  const collected = [];
+  const chord = (n) => { n.chord = true; collected.push(n); };
+  for (let at = 0; at < samples.length; at += 512) {
+    for (const reading of analyzer.push(samples.subarray(at, Math.min(samples.length, at + 512)))) {
+      for (const n of main.push(reading)) collected.push(n);
+      const sec = reading.secondary;
+      for (const n of second.push({ frequency: sec?.frequency ?? null, confidence: sec?.confidence ?? 0, rms: reading.rms, time: reading.time })) chord(n);
+    }
+  }
+  for (const n of main.flush()) collected.push(n);
+  for (const n of second.flush()) chord(n);
+  return collected.map((n) => ({ midi: n.midi, start: n.start, end: n.end, cents: n.cents ?? 0, ...(n.chord ? { chord: true } : {}) }));
+}
+const heardFile = (rec) => join(CACHE, `heard-${rec}.json`);
+if (has('hear')) { // worker
+  mkdirSync(CACHE, { recursive: true });
+  writeFileSync(heardFile(flag('hear')), JSON.stringify(hearAsApp(flag('hear'))));
+  process.exit(0);
+}
+async function hearAll(recs) {
+  const todo = recs.filter((r) => has('rehear') || !existsSync(heardFile(r)));
+  let next = 0;
+  await Promise.all(Array.from({ length: 5 }, async () => {
+    while (next < todo.length) {
+      const rec = todo[next++];
+      await new Promise((ok, bad) => {
+        const c = spawn(process.execPath, [fileURLToPath(import.meta.url), '--hear', rec], { stdio: ['ignore', 'ignore', 'inherit'] });
+        c.on('exit', (code) => (code ? bad(new Error(`hearing ${rec} failed`)) : ok()));
+      });
+      log(`  heard ${rec}`);
+    }
+  }));
+}
+
+// --- the browser -----------------------------------------------------------
+async function openApp() {
+  const { createServer } = await import('vite');
+  const puppeteer = (await import('puppeteer-core')).default;
+  const server = await createServer({
+    root: ROOT, configFile: join(ROOT, 'vite.config.js'), logLevel: 'error',
+    cacheDir: join(tmpdir(), `e2e-click-vite-${process.pid}`),
+    server: { port: Number(flag('port', 5287)), strictPort: false, fs: { strict: false }, hmr: false, watch: null },
+  }).catch(async () => createServer({
+    root: ROOT, logLevel: 'error', cacheDir: join(tmpdir(), `e2e-click-vite-${process.pid}`),
+    server: { port: Number(flag('port', 5287)), fs: { strict: false }, hmr: false },
+  }));
+  await server.listen();
+  const url = server.resolvedUrls.local[0];
+  const browser = await puppeteer.launch({ executablePath: SHELL, headless: true, args: ['--no-sandbox'], protocolTimeout: 1200000 });
+  const page = await browser.newPage();
+  page.on('pageerror', (e) => log('  page error:', String(e).slice(0, 200)));
+  await page.setViewport({ width: 1500, height: 2000 });
+  await page.goto(url, { waitUntil: 'load' });
+  await new Promise((r) => setTimeout(r, 2500));
+  return { page, close: async () => { await browser.close(); await server.close(); } };
+}
+
+// Reads one PDF the way the app does. heads: truth heads [{i, p (page within the part), x, y, dx}] as fractions of the
+// printed page. Returns the layout, and where each truth head falls in the layout's own coordinates.
+async function readIn(page, { b64, kind, heads, look }) {
+  return page.evaluate(async ({ b64, kind, heads, look }) => {
+    const { readPages } = await import('/src/ui/paper.js');
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    let payload = { source: 'pdf', data: bytes.buffer };
+    const maps = []; // page -> (u, v) fraction of the printed page -> fraction of the stored picture
+    const notes = [];
+    if (kind.startsWith('photo')) {
+      const pdfjs = await import('/node_modules/pdfjs-dist/build/pdf.mjs');
+      pdfjs.GlobalWorkerOptions.workerSrc = '/node_modules/pdfjs-dist/build/pdf.worker.mjs';
+      const { straightenCanvas } = await import('/src/ui/straighten.js');
+      const { homography, through } = await import('/src/analysis/page-edges.js');
+      const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+      const files = [];
+      for (let n = 1; n <= doc.numPages; n++) {
+        const pg = await doc.getPage(n);
+        const wide = kind === 'photo-soft' ? 1400 : 1900;
+        const view = pg.getViewport({ scale: wide / pg.getViewport({ scale: 1 }).width });
+        const sheet = document.createElement('canvas');
+        sheet.width = Math.round(view.width); sheet.height = Math.round(view.height);
+        await pg.render({ canvasContext: sheet.getContext('2d'), viewport: view, canvas: sheet, background: '#ffffff' }).promise;
+        let shot; let frameOf; // frameOf: page fraction -> photo fraction
+        if (kind === 'photo-soft') {
+          shot = document.createElement('canvas');
+          shot.width = Math.round(sheet.width * 0.72); shot.height = Math.round(sheet.height * 0.72);
+          const g = shot.getContext('2d', { willReadFrequently: true });
+          g.filter = 'blur(1px) contrast(0.62)';
+          g.drawImage(sheet, 0, 0, shot.width, shot.height);
+          g.filter = 'none';
+          const lamp = g.createLinearGradient(0, 0, shot.width, shot.height);
+          lamp.addColorStop(0, 'rgb(0 0 0 / 0)'); lamp.addColorStop(1, 'rgb(20 16 8 / 0.42)');
+          g.fillStyle = lamp; g.fillRect(0, 0, shot.width, shot.height);
+          frameOf = (u, v) => [u, v];
+        } else {
+          // ON A DESK: the same camera for every page but the hand moves a little, seeded by the page number
+          const W = 1800; const H = 2400;
+          let seed = 4321 + n * 977;
+          const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296 - 0.5; };
+          const j = () => rnd() * 46;
+          const quad = [[150 + j(), 150 + j()], [W - 150 + j(), 150 + j()], [W - 120 + j(), H - 130 + j()], [120 + j(), H - 130 + j()]];
+          const fwd = homography([[0, 0], [1, 0], [1, 1], [0, 1]], quad);
+          const inv = homography(quad, [[0, 0], [1, 0], [1, 1], [0, 1]]);
+          const bend = 0.0042; // about 0.7 of a staff space on these pages (space = 0.0059 of the height)
+          const s = sheet.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sheet.width, sheet.height);
+          const raw = document.createElement('canvas'); raw.width = W; raw.height = H;
+          const rg = raw.getContext('2d', { willReadFrequently: true });
+          const im = rg.createImageData(W, H);
+          for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+            const at = (y * W + x) * 4;
+            const [u, v1] = through(inv, x + 0.5, y + 0.5);
+            const v = v1 - bend * Math.sin(u * Math.PI);
+            let c = 58 + 10 * Math.sin(x * 0.05 + Math.sin(y * 0.013) * 2); // the desk
+            if (u >= 0 && u < 1 && v1 >= 0 && v1 < 1 && v >= 0 && v < 1) {
+              const fx = u * (s.width - 1); const fy = v * (s.height - 1);
+              const x0 = fx | 0; const y0 = fy | 0; const a = fx - x0; const b = fy - y0;
+              const g = (xx, yy) => s.data[(Math.min(s.height - 1, yy) * s.width + Math.min(s.width - 1, xx)) * 4];
+              c = (g(x0, y0) * (1 - a) + g(x0 + 1, y0) * a) * (1 - b) + (g(x0, y0 + 1) * (1 - a) + g(x0 + 1, y0 + 1) * a) * b;
+            }
+            im.data[at] = c; im.data[at + 1] = c; im.data[at + 2] = c; im.data[at + 3] = 255;
+          }
+          rg.putImageData(im, 0, 0);
+          shot = document.createElement('canvas'); shot.width = W; shot.height = H;
+          const g2 = shot.getContext('2d', { willReadFrequently: true });
+          g2.filter = 'blur(0.8px) contrast(0.6)';
+          g2.drawImage(raw, 0, 0);
+          g2.filter = 'none';
+          const wash = g2.createLinearGradient(0, 0, W, H);
+          wash.addColorStop(0, 'rgba(212,194,158,0.42)'); wash.addColorStop(1, 'rgba(212,194,158,0.12)');
+          g2.globalCompositeOperation = 'multiply'; g2.fillStyle = wash; g2.fillRect(0, 0, W, H);
+          g2.globalCompositeOperation = 'source-over';
+          frameOf = (u, v) => { const [x, y] = through(fwd, u, v + bend * Math.sin(u * Math.PI)); return [x / W, y / H]; };
+        }
+        const jpeg = await new Promise((go) => shot.toBlob(go, 'image/jpeg', 0.6));
+        const photo = await createImageBitmap(jpeg);
+        const held = document.createElement('canvas'); held.width = photo.width; held.height = photo.height;
+        held.getContext('2d').drawImage(photo, 0, 0);
+        let cut; const WHOLE = [[0, 0], [1, 0], [1, 1], [0, 1]];
+        // photo-soft: corners given, as import-recall-check does. photo: the app's own corner finding (straightenFile's call).
+        const square = straightenCanvas(held, held.width, held.height, kind === 'photo-soft' ? WHOLE : null, { onQuad: (q) => { cut = q; } });
+        if (!cut) { notes.push(`page ${n}: no corners found`); cut = WHOLE; }
+        const back = homography(cut.map(([x, y]) => [x * held.width, y * held.height]), [[0, 0], [1, 0], [1, 1], [0, 1]]);
+        const held2 = { w: held.width, h: held.height };
+        maps.push((u, v) => { const [fx, fy] = frameOf(u, v); return through(back, fx * held2.w, fy * held2.h); });
+        const blob = await new Promise((go) => square.toBlob(go, 'image/jpeg', 0.9));
+        files.push(new File([blob], `page${n}.jpg`, { type: 'image/jpeg' }));
+      }
+      payload = { source: 'photos', pages: files };
+    }
+    const t0 = performance.now();
+    const { layout, crops } = await readPages(payload);
+    const ms = Math.round(performance.now() - t0);
+    const place = (p, u, v) => {
+      const [x, y] = maps[p] ? maps[p](u, v) : [u, v];
+      const c = crops[p] ?? { x: 0, y: 0, w: 1, h: 1 };
+      return [(x - c.x) / c.w, (y - c.y) / c.h];
+    };
+    const placed = heads.map((h) => { const a = place(h.p, h.x, h.y); const b = place(h.p, h.x + h.dx, h.y); const c = place(h.p, h.x, h.y + h.dy); return [a[0], a[1], Math.hypot(b[0] - a[0], 0), Math.hypot(0, c[1] - a[1])]; });
+    let pngs = null;
+    if (look) {
+      const { openPaper } = await import('/src/ui/paper.js');
+      const paper = await openPaper({ ...payload, crops });
+      pngs = [];
+      for (let i = 0; i < layout.length; i++) {
+        const c = document.createElement('canvas');
+        await paper.draw(i, c, 1400, 6000, null, { plain: true });
+        pngs.push(c.toDataURL('image/jpeg', 0.8));
+      }
+    }
+    return { layout, crops, placed, ms, notes, pngs };
+  }, { b64, kind, heads, look });
+}
+
+// The real bar layer, with every box pressed once. Returns [{page,left,right,top,bottom,at,to,index,time}].
+async function pressBars(page, layout, notes) {
+  return page.evaluate(async ({ layout, notes }) => {
+    const { attachBarSync } = await import('/src/ui/bar-sync.js');
+    const box = document.createElement('div');
+    document.body.append(box);
+    for (let i = 0; i < layout.length; i++) { const d = document.createElement('div'); d.className = 'scan-page'; d.dataset.page = String(i); box.append(d); }
+    let last = null;
+    const sync = attachBarSync(box, { layout, notes, play: (t) => { last = t; }, follow: () => () => {} });
+    if (!sync) { box.remove(); return null; }
+    const out = [];
+    const buttons = [...box.querySelectorAll('.scan-bar')];
+    const byIndex = new Map(buttons.map((b) => [b.getAttribute('aria-label'), b]));
+    for (const bar of sync.bars) {
+      last = null;
+      byIndex.get(`Bar ${bar.index + 1}`)?.click();
+      out.push({ ...bar, time: last });
+    }
+    const res = { bars: out, anchors: sync.anchors, said: box.querySelector('.bar-sync-say')?.textContent ?? '' };
+    sync.destroy(); box.remove();
+    return res;
+  }, { layout, notes: notes.filter((n) => Number.isFinite(n.midi)) });
+}
+
+// --- the shipped app's own press targets on a scanned page -----------------
+async function shippedPresses(page, layout, notes, b64) {
+  await page.evaluateHandle(async ({ layout, notes, b64 }) => {
+    const { showScanScore } = await import('/src/ui/scan-view.js');
+    const score = await import('/src/ui/score.js');
+    const box = document.createElement('div');
+    box.style.width = '900px';
+    document.body.append(box);
+    const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer;
+    const view = await showScanScore(box, { payload: { source: 'pdf', data }, layout, notes });
+    window.__e2e = { box, view, barSync: score.barSyncOn() };
+    return box;
+  }, { layout, notes, b64 });
+  const client = await page.createCDPSession();
+  const listeners = async (expr) => {
+    const { result: r } = await client.send('Runtime.evaluate', { expression: expr });
+    if (!r.objectId) return null;
+    const { listeners: ls } = await client.send('DOMDebugger.getEventListeners', { objectId: r.objectId });
+    return ls.map((l) => l.type);
+  };
+  const out = await page.evaluate(() => {
+    const { box, view, barSync } = window.__e2e;
+    const css = (el) => (el ? getComputedStyle(el).pointerEvents : null);
+    return { barSync, rings: box.querySelectorAll('.scan-note').length, quiet: box.querySelectorAll('.scan-quiet').length, boxes: box.querySelectorAll('.scan-bar').length,
+      placed: view.pairing.placed, why: view.pairing.why ?? null, ringPointer: css(box.querySelector('.scan-note')), quietPointer: css(box.querySelector('.scan-quiet')) };
+  });
+  out.onRing = await listeners("window.__e2e.box.querySelector('.scan-note')");
+  out.onQuiet = await listeners("window.__e2e.box.querySelector('.scan-quiet')");
+  out.onCanvas = await listeners("window.__e2e.box.querySelector('canvas')");
+  out.onLayers = await listeners("window.__e2e.box.querySelector('.scan-marks:not(.quiet)')");
+  out.onPage = await listeners("window.__e2e.box.querySelector('.scan-page')");
+  out.onWrap = await listeners("window.__e2e.box.querySelector('.scan-score')");
+  await page.evaluate(() => { window.__e2e.view.destroy(); window.__e2e.box.remove(); });
+  return out;
+}
+
+// --- routes ----------------------------------------------------------------
+const finite = Number.isFinite;
+
+// Printed x-columns as "beats": a scanned page gives no trustworthy durations, so a column is one step of time.
+function columns(heads) {
+  const at = []; let k = -1; let prev = null;
+  for (const h of heads) {
+    if (!prev || prev.page !== h.page || prev.staff !== h.staff || Math.abs(prev.x - h.x) > h.space * 0.45 * (h.aspect ?? 1)) { k += 1; prev = h; }
+    at.push(k);
+  }
+  return at;
+}
+
+// frameEvidence normalises each pitch on its own, so one pass over every pitch serves every list of notes of a take
+// (the same numbers hybridClicks would compute itself, once instead of forty times a recording).
+function evidenceFor(audio, notes) {
+  const want = [...new Set(notes.map((n) => n.midi))].sort((a, b) => a - b);
+  const lo = Math.min(...want); const hi = Math.max(...want);
+  if (!audio.all || lo < audio.lo || hi > audio.hi) {
+    audio.lo = Math.min(30, lo); audio.hi = Math.max(80, hi);
+    audio.all = frameEvidence(audio.samples, audio.sampleRate, Array.from({ length: audio.hi - audio.lo + 1 }, (_, i) => audio.lo + i));
+  }
+  return { ...audio.all, ev: want.map((m) => audio.all.ev[m - audio.lo]) };
+}
+
+// the heads a take reached: first to last marked head, as clicksFromAlignment bounds the notation route
+function estimate(heads, played, pairing, bridge, aligner, audio, opts = {}) {
+  const out = heads.map(() => null);
+  if (!bridge.placed || !bridge.spans.length) return out;
+  const idx = bridge.spans.map((s) => s.headIndex);
+  const lo = Math.min(...idx); const hi = Math.max(...idx);
+  const part = []; for (let i = lo; i <= hi; i++) part.push(i);
+  const beats = opts.beats ?? columns(heads);
+  const usable = aligner === 'hybrid' ? part.filter((i) => finite(heads[i].midi ?? heads[i].matchMidi)) : part;
+  const positions = usable.map((i) => beats[i]);
+  const notes = usable.map((i, k) => ({ midi: heads[i].midi ?? heads[i].matchMidi, onsetBeats: positions[k], durBeats: Math.max(0.25, (positions.slice(k + 1).find((b) => b > positions[k]) ?? positions[k] + 1) - positions[k]) }));
+  const options = aligner === 'hybrid' ? { aligner: 'hybrid', audio, notes, evidence: evidenceFor(audio, notes) } : undefined;
+  const clicks = clickTimesOf({ bridge, heads: usable.map((i) => heads[i]), positions, options });
+  usable.forEach((i, k) => { if (finite(clicks[k].start)) out[i] = clicks[k].start; });
+  return out;
+}
+
+// pairNotes as shipped; `gates: false` is the same aligner with the two refusals (FLOOR, COVER_FLOOR) taken off.
+function pair(heads, played, { gates = true } = {}) {
+  if (gates) return pairNotes(heads, played);
+  const window = heads.map((h, id) => ({ ...h, id, midi: h.midi ?? h.matchMidi ?? null }));
+  const { attempts } = alignScore(played, window, { nearMiss: true });
+  const seen = new Set(); const marks = [];
+  for (const a of attempts) {
+    if (!a?.played || !a.score) continue;
+    const at = played.indexOf(a.played);
+    if (at < 0 || seen.has(at)) continue;
+    seen.add(at);
+    marks.push({ ...heads[a.score.id], note: a.played, index: at, headIndex: a.score.id, verdict: a.verdict });
+  }
+  marks.sort((a, b) => a.index - b.index);
+  return { placed: marks.length > 0, marks };
+}
+
+const landing = (h, t) => {
+  if (!finite(t)) return { ok: false, off: null };
+  let off = Infinity; let ok = false;
+  for (const o of h.occ) {
+    if (t >= o.t - EARLY && t < o.next) ok = true;
+    if (Math.abs(t - o.t) < Math.abs(off)) off = t - o.t;
+  }
+  return { ok, off };
+};
+
+// which truth head each detected head is: nearest within TAP spaces, one to one
+function match(truthHeads, placed, heads) {
+  const pairs = [];
+  truthHeads.forEach((h, ti) => {
+    const [x, y, dx, dy] = placed[ti];
+    heads.forEach((d, di) => {
+      if (d.page !== h.p) return;
+      const r = Math.hypot((d.x - x) / dx, (d.y - y) / dy);
+      if (r <= TAP) pairs.push([r, ti, di]);
+    });
+  });
+  pairs.sort((a, b) => a[0] - b[0]);
+  const t2d = new Map(); const d2t = new Map();
+  for (const [, ti, di] of pairs) { if (t2d.has(ti) || d2t.has(di)) continue; t2d.set(ti, di); d2t.set(di, ti); }
+  return { t2d, d2t };
+}
+
+function tally(list) {
+  const n = list.length; const c = (f) => (100 * list.filter(f).length) / (n || 1);
+  return { n, tappable: c((r) => r.t !== null), right: c((r) => r.ok), w100: c((r) => r.off !== null && Math.abs(r.off) <= 0.1), w250: c((r) => r.off !== null && Math.abs(r.off) <= 0.25) };
+}
+
+function variants(read, truthHeads, placed, d2t) {
+  // each variant is a list of {head, truth} in reading order
+  const seen = read.map((h, i) => ({ head: h, truth: d2t.has(i) ? d2t.get(i) : null }));
+  const fix = (h, t) => ({ ...h, midi: t.midi, matchMidi: t.midi });
+  const asHead = (ti) => {
+    const h = truthHeads[ti]; const [x, y, dx, dy] = placed[ti];
+    return { page: h.p, staff: h.system, x, y, space: dy, aspect: dx / dy, step: h.step, midi: h.midi, matchMidi: h.midi };
+  };
+  const V = {};
+  V.read = seen;
+  V.pitch = seen.map((s) => (s.truth === null ? s : { ...s, head: fix(s.head, truthHeads[s.truth]) }));
+  V.clean = seen.filter((s) => s.truth !== null);
+  const missing = (base) => {
+    const got = new Set(base.map((s) => s.truth).filter((x) => x !== null));
+    const out = base.slice();
+    for (let ti = 0; ti < truthHeads.length; ti++) {
+      if (got.has(ti)) continue;
+      let at = out.findIndex((s) => s.truth !== null && s.truth > ti); // before the first head that is printed later
+      if (at < 0) at = out.length;
+      out.splice(at, 0, { head: asHead(ti), truth: ti });
+      got.add(ti);
+    }
+    return out;
+  };
+  V.add = missing(seen);
+  V.perfect = truthHeads.map((h, ti) => ({ head: asHead(ti), truth: ti }));
+  return V;
+}
+
+// the perfect page with the reader's own pitch put back on every head it found
+function variantsMisread(items, t2d, heads) {
+  return items.map((it) => (t2d.has(it.truth) ? { ...it, head: { ...it.head, midi: heads[t2d.get(it.truth)].midi, matchMidi: heads[t2d.get(it.truth)].matchMidi } } : it));
+}
+
+// the sections of a performance plan, written twice (an unrolled repeat)
+function unroll(items, truthHeads, plan, events) {
+  if (plan.length < 2) return items.map((it) => ({ ...it, copy: 0 }));
+  const starts = [...new Set(plan.map((p) => p[0]))].sort((a, b) => a - b);
+  const real = [];
+  for (const s of starts) if (!real.length || s - real[real.length - 1] > 12) real.push(s);
+  const pos = new Map(events.map((e, i) => [e, i]));
+  const secOf = []; let cur = 0;
+  for (const it of items) {
+    if (it.truth !== null && pos.has(truthHeads[it.truth].event)) {
+      const e = pos.get(truthHeads[it.truth].event);
+      cur = 0; for (let k = 0; k < real.length; k++) if (e >= real[k]) cur = k;
+    } else if (it.truth !== null) cur = -1; // another movement printed on the same page
+    secOf.push(cur);
+  }
+  const out = [];
+  let i = 0;
+  while (i < items.length) {
+    let j = i; while (j < items.length && secOf[j] === secOf[i]) j++;
+    const run = items.slice(i, j).map((it, k) => ({ ...it, src: i + k }));
+    out.push(...run.map((it) => ({ ...it, copy: 0 })));
+    if (secOf[i] >= 0) out.push(...run.map((it) => ({ ...it, copy: 1 })));
+    i = j;
+  }
+  return out;
+}
+
+function runVariant(items, truthHeads, played, aligner, audio, { gates = true } = {}) {
+  const heads = items.map((it) => ({ ...it.head }));
+  const pairing = pair(heads, played, { gates });
+  const bridge = syncTake({ heads, played, pairing });
+  const clicks = aligner === 'marks' ? heads.map((h) => bridge.timeOf(h)?.start ?? null) : estimate(heads, played, pairing, bridge, aligner === 'est-hybrid' ? 'hybrid' : 'old', audio);
+  return { pairing, bridge, clicks, heads };
+}
+
+// --- main ------------------------------------------------------------------
+const truth = JSON.parse(readFileSync(join(SHEETS, 'truth.json'), 'utf8'));
+const set = flag('set', 'all');
+const recs = Object.keys(truth.recs).filter((r) => (has('only') ? flag('only').split(',').includes(r) : set === 'all' || truth.recs[r].split === set));
+mkdirSync(CACHE, { recursive: true });
+let results = [];
+if (has('from')) { results = flag('from').split(',').flatMap((x) => JSON.parse(readFileSync(x, 'utf8'))); recs.length = 0; }
+else { log(`hearing the takes (${recs.length})…`); await hearAll(recs); }
+const app = has('from') ? { close: async () => {} } : await openApp();
+try {
+  if (has('shipped')) {
+    const rec = recs[0];
+    const b64 = readFileSync(join(SHEETS, `parts/${rec}-vector.pdf`)).toString('base64');
+    const r = await readIn(app.page, { b64, kind: 'vector', heads: [], look: false });
+    const played = JSON.parse(readFileSync(heardFile(rec), 'utf8'));
+    log(`\nTHE APP AS SHIPPED, a scanned page with a take on it (${rec}): what takes a press`);
+    log(JSON.stringify(await shippedPresses(app.page, r.layout, played, b64), null, 2));
+    await app.close(); rmSync(join(tmpdir(), `e2e-click-vite-${process.pid}`), { recursive: true, force: true }); process.exit(0);
+  }
+  for (const rec of recs) {
+    const R = truth.recs[rec]; const S = truth.suites[R.suite];
+    const played = JSON.parse(readFileSync(heardFile(rec), 'utf8'));
+    const finitePlayed = played.filter((n) => finite(n.midi));
+    const { samples, sr } = readWav(wavOf(rec));
+    const audio = { samples, sampleRate: sr };
+    const mine = new Set(R.mvs);
+    const events = [...new Set(S.heads.filter((h) => mine.has(h.mv)).map((h) => h.event))].sort((a, b) => a - b);
+
+    for (const cond of CONDS) {
+      const pages = cond === 'suite' ? Array.from({ length: S.pages }, (_, i) => i) : R.pages;
+      const truthHeads = S.heads.filter((h) => pages.includes(h.page)).map((h) => ({ ...h, p: pages.indexOf(h.page), mine: mine.has(h.mv) }));
+      const file = join(CACHE, cond === 'suite' ? `read-${R.suite}-suite.json` : `read-${rec}-${cond}.json`);
+      let read;
+      if (existsSync(file) && !has('reread') && !has('look')) read = JSON.parse(readFileSync(file, 'utf8'));
+      else {
+        const pdf = cond === 'suite' ? join(SHEETS, S.pdf) : join(SHEETS, `parts/${rec}-${cond === 'raster' ? 'raster' : 'vector'}.pdf`);
+        read = await readIn(app.page, {
+          b64: readFileSync(pdf).toString('base64'), kind: cond, look: has('look'),
+          heads: truthHeads.map((h) => ({ p: h.p, x: h.fx, y: h.fy, dx: h.spx, dy: h.sp })),
+        });
+        const { pngs, ...keep } = read;
+        writeFileSync(file, JSON.stringify(keep));
+        if (pngs) read.pngs = pngs;
+      }
+      const layout = read.layout;
+      const heads = headsOf(layout);
+      const { t2d, d2t } = match(truthHeads, read.placed, heads);
+      const sureIdx = truthHeads.map((h, i) => i).filter((i) => truthHeads[i].mine && truthHeads[i].sure);
+      const mineIdx = truthHeads.map((h, i) => i).filter((i) => truthHeads[i].mine);
+      const found = mineIdx.filter((i) => t2d.has(i));
+      const pitchOk = found.filter((i) => heads[t2d.get(i)].midi === truthHeads[i].midi);
+      const unpriced = found.filter((i) => !finite(heads[t2d.get(i)].midi));
+      const matchOk = found.filter((i) => (heads[t2d.get(i)].midi ?? heads[t2d.get(i)].matchMidi) === truthHeads[i].midi);
+      const phantoms = heads.length - d2t.size;
+      const V = variants(heads, truthHeads, read.placed, d2t);
+
+      const row = {
+        rec, split: R.split, cond, mv: R.movement.join('+'), heads: mineIdx.length, sure: sureIdx.length, found: found.length, pitchOk: pitchOk.length, matchOk: matchOk.length, unpriced: unpriced.length,
+        detected: heads.length, phantoms, played: finitePlayed.length, chordNotes: finitePlayed.filter((n) => n.chord).length, readMs: read.ms, readNotes: read.notes,
+        staves: layout.reduce((n, l) => n + (l?.staves?.length ?? 0), 0), truthStaves: S.systems.filter((s) => pages.includes(s.page)).length,
+        clefs: layout.reduce((n, l) => n + (l?.staves ?? []).filter((s) => s.clef === 'bass').length, 0),
+        keys: layout.map((l) => (l?.key ? (l.key.sharps ? l.key.sharps : -(l.key.flats ?? 0)) : null)),
+        routes: {}, loss: {}, worth: {},
+      };
+      const scoreClicks = (clickOfTruth, idx = sureIdx) => idx.map((ti) => { const t = clickOfTruth(ti); return { ti, t, ...landing(truthHeads[ti], t) }; });
+
+      // routes on the page as read
+      const base = {};
+      for (const route of ['marks', 'est-old', 'est-hybrid']) {
+        const v = runVariant(V.read, truthHeads, finitePlayed, route, audio);
+        base[route] = v;
+        const list = scoreClicks((ti) => (t2d.has(ti) ? v.clicks[t2d.get(ti)] : null));
+        row.routes[route] = tally(list);
+        if (route === 'marks') { row.placed = v.pairing.placed; row.why = v.pairing.why ?? null; row.agree = v.pairing.exactAgreement ?? null; row.marksN = v.pairing.marks?.length ?? 0; }
+        if (route !== 'marks') {
+          // LOSSES, each head in the first thing that failed
+          const loss = { ok: 0, 'not found on page': 0, 'take refused': 0, 'no time given': 0, 'wrong pitch read': 0, 'page order wrong': 0, 'landed at the same music elsewhere or late': 0, 'aligned to other music': 0 };
+          const order = new Map(); // truth -> its rank among truth as the reader ordered them
+          heads.forEach((h, di) => { if (d2t.has(di)) order.set(d2t.get(di), di); });
+          for (const r of list) {
+            const ti = r.ti;
+            if (r.ok) { loss.ok += 1; continue; }
+            if (!t2d.has(ti)) { loss['not found on page'] += 1; continue; }
+            if (!v.pairing.placed) { loss['take refused'] += 1; continue; }
+            if (r.t === null) { loss['no time given'] += 1; continue; }
+            const d = heads[t2d.get(ti)];
+            if ((d.midi ?? d.matchMidi) !== truthHeads[ti].midi) { loss['wrong pitch read'] += 1; continue; }
+            const near = [ti - 2, ti - 1, ti + 1, ti + 2].filter((q) => order.has(q) && truthHeads[q] && truthHeads[q].event !== truthHeads[ti].event);
+            if (near.some((q) => (q < ti) !== (order.get(q) < order.get(ti)))) { loss['page order wrong'] += 1; continue; }
+            if (Math.abs(r.off) <= 1.0) loss['landed at the same music elsewhere or late'] += 1; else loss['aligned to other music'] += 1;
+          }
+          row.loss[route] = loss;
+        }
+      }
+      // counterfactuals: what each repair is worth, on the hybrid route and the old one
+      for (const route of ['est-old', 'est-hybrid']) {
+        const w = {};
+        const go = (items, opts = {}, pl = finitePlayed) => {
+          const v = runVariant(items, truthHeads, pl, route, audio, opts);
+          const by = new Map(); items.forEach((it, i) => { if (it.truth !== null && (!by.has(it.truth) || v.clicks[by.get(it.truth)] === null)) by.set(it.truth, i); });
+          const out = tally(scoreClicks((ti) => (by.has(ti) ? v.clicks[by.get(ti)] : null)));
+          out.placed = v.pairing.placed ? 100 : 0;
+          return out;
+        };
+        const noChord = finitePlayed.filter((n) => !n.chord);
+        const off = { gates: false };
+        const un = (items) => unroll(items, truthHeads, R.plan, events);
+        w['as read'] = go(V.read);
+        // ONE REPAIR AT A TIME, everything else as it is
+        w['1: refusals off'] = go(V.read, off);
+        w['1: second voice out'] = go(V.read, {}, noChord);
+        w['1: played notes sorted'] = go(V.read, {}, finitePlayed.slice().sort((x, y) => x.start - y.start || x.midi - y.midi));
+        w['1: repeats'] = go(un(V.read));
+        w['1: pitches right'] = go(V.pitch);
+        w['1: no phantoms'] = go(V.clean);
+        w['1: missing added'] = go(V.add);
+        // ONE REPAIR TAKEN AWAY from a page with all of them (repeats written out, refusals off)
+        w['all'] = go(un(V.perfect), off);
+        w['all but repeats'] = go(V.perfect, off);
+        w['all but pitches'] = go(un(variantsMisread(V.perfect, t2d, heads)), off);
+        w['all but missing heads'] = go(un(V.perfect.filter((it) => t2d.has(it.truth))), off);
+        // THE LADDER, cumulative
+        w['L1 +repeats'] = w['1: repeats'];
+        w['L2 +refusals off'] = go(un(V.read), off);
+        w['L3 +second voice out'] = go(un(V.read), off, noChord);
+        w['L4 +pitches right'] = go(un(V.pitch), off, noChord);
+        w['L5 +no phantoms'] = go(un(V.pitch.filter((it) => it.truth !== null)), off, noChord);
+        w['L6 +missing heads (perfect page)'] = go(un(V.perfect), off, noChord);
+        row.worth[route] = w;
+      }
+      // THE BAR LAYER (BAR_SYNC on), pressed for real
+      const bars = await pressBars(app.page, layout, finitePlayed);
+      row.barSaid = bars?.said ?? null;
+      const barTime = (ti, fine) => {
+        if (!bars) return null;
+        const [x, y] = read.placed[ti];
+        const h = truthHeads[ti];
+        const bi = barAtPoint(bars.bars, h.p, x, y);
+        if (bi < 0) return null;
+        const bar = bars.bars[bi];
+        if (!fine) return bar.time;
+        const next = bars.bars[bi + 1];
+        if (bar.time === null) return null;
+        if (!next || next.time === null || next.time < bar.time) return bar.time;
+        const a = (x - bar.left) / Math.max(1e-6, bar.right - bar.left);
+        return bar.time + a * (next.time - bar.time);
+      };
+      // the bar box as a control of its own: one press a box, right = inside the first printed column of that box
+      const firsts = [];
+      if (bars) for (const bar of bars.bars) {
+        const inside = mineIdx.filter((ti) => truthHeads[ti].p === bar.page && read.placed[ti][0] >= bar.left && read.placed[ti][0] <= bar.right && barAtPoint(bars.bars, bar.page, read.placed[ti][0], read.placed[ti][1]) === bar.index);
+        if (!inside.length) continue;
+        const ti = inside.reduce((m, q) => (read.placed[q][0] < read.placed[m][0] ? q : m));
+        if (truthHeads[ti].sure) firsts.push({ t: bar.time, ...landing(truthHeads[ti], bar.time) });
+      }
+      row.barStart = { ...tally(firsts), w1000: 100 * firsts.filter((r) => r.off !== null && Math.abs(r.off) <= 1).length / (firsts.length || 1) };
+      // other movements printed on the same pages: a head of music nobody played that still gets a time
+      const others = truthHeads.map((h, i) => i).filter((i) => !truthHeads[i].mine && t2d.has(i));
+      row.others = { n: others.length, timed: others.filter((i) => base['est-hybrid'].clicks[t2d.get(i)] !== null).length };
+      row.routes.bar = tally(scoreClicks((ti) => barTime(ti, false)));
+      row.routes['bar-x'] = tally(scoreClicks((ti) => barTime(ti, true)));
+
+      // BLANK SPACE: between two printed columns of one system, half way. Right = inside the left note.
+      const blanks = [];
+      const cols = [];
+      for (const ti of sureIdx) { const c = cols[cols.length - 1]; if (c && c.ev === truthHeads[ti].event) continue; cols.push({ ev: truthHeads[ti].event, ti, sys: truthHeads[ti].system }); }
+      for (let k = 0; k + 1 < cols.length; k++) {
+        const a = cols[k]; const b = cols[k + 1];
+        if (a.sys !== b.sys || b.ev !== a.ev + 1) continue;
+        if (read.placed[b.ti][0] - read.placed[a.ti][0] < 2.2 * read.placed[a.ti][2]) continue;
+        blanks.push({ a: a.ti, x: (read.placed[a.ti][0] + read.placed[b.ti][0]) / 2 });
+      }
+      const blank = (clickAt) => { const l = blanks.map((bl) => { const t = clickAt(bl); return { t, ...landing(truthHeads[bl.a], t) }; }); return tally(l); };
+      row.blank = {
+        n: blanks.length,
+        bar: blank((bl) => { if (!bars) return null; const bi = barAtPoint(bars.bars, truthHeads[bl.a].p, bl.x, read.placed[bl.a][1]); return bi < 0 ? null : bars.bars[bi].time; }),
+        // the nearest detected head at or before x in the same system, hybrid time
+        'head-to-the-left': blank((bl) => {
+          const [, y] = read.placed[bl.a];
+          let best = null;
+          heads.forEach((d, di) => { if (d.page !== truthHeads[bl.a].p || d.x > bl.x || Math.abs(d.y - y) > 8 * read.placed[bl.a][3]) return; if (best === null || d.x > heads[best].x) best = di; });
+          return best === null ? null : base['est-hybrid'].clicks[best];
+        }),
+      };
+      results.push({ ...row });
+      if (has('look')) {
+        const dir = flag('look'); mkdirSync(dir, { recursive: true });
+        const clicks = base['est-hybrid'].clicks;
+        for (let p = 0; p < layout.length; p++) {
+          const marks = truthHeads.map((h, ti) => ({ h, ti })).filter(({ h }) => h.p === p && h.mine).map(({ h, ti }) => {
+            const [x, y, dx] = read.placed[ti]; const f = t2d.has(ti);
+            const l = f ? landing(h, clicks[t2d.get(ti)]) : { ok: false };
+            return { x, y, r: dx, c: !h.sure ? '#888' : !f ? '#e00' : l.ok ? '#0a0' : clicks[t2d.get(ti)] === null ? '#a0f' : '#f80' };
+          });
+          const ghosts = heads.map((h, di) => ({ h, di })).filter(({ h, di }) => h.page === p && !d2t.has(di)).map(({ h }) => ({ x: h.x, y: h.y }));
+          const png = await app.page.evaluate(async ({ src, marks, ghosts }) => {
+            const im = new Image(); im.src = src; await im.decode();
+            const c = document.createElement('canvas'); c.width = im.width; c.height = im.height;
+            const g = c.getContext('2d'); g.drawImage(im, 0, 0);
+            for (const m of marks) { g.strokeStyle = m.c; g.lineWidth = 2.5; g.beginPath(); g.ellipse(m.x * c.width, m.y * c.height, m.r * c.width * 0.9, m.r * c.width * 0.7, 0, 0, 7); g.stroke(); }
+            g.strokeStyle = '#06f'; g.lineWidth = 2;
+            for (const b of ghosts) g.strokeRect(b.x * c.width - 7, b.y * c.height - 7, 14, 14);
+            return c.toDataURL('image/png');
+          }, { src: read.pngs[p], marks, ghosts });
+          writeFileSync(join(dir, `${rec}-${cond}-p${p + 1}.png`), Buffer.from(png.split(',')[1], 'base64'));
+        }
+      }
+      const r1 = row.routes;
+      if (R.split === 'heldout') log(`${rec} heldout ${cond} done`); else log(`${rec} ${R.split.padEnd(7)} ${cond.padEnd(10)} heads ${row.heads} found ${row.found} pitch ${row.pitchOk}/${row.matchOk} phantom ${row.phantoms} placed ${row.placed}${row.why ? ` (${row.why})` : ''} agree ${row.agree?.toFixed?.(2)} | right: marks ${r1.marks.right.toFixed(1)} old ${r1['est-old'].right.toFixed(1)} hybrid ${r1['est-hybrid'].right.toFixed(1)} bar ${r1.bar.right.toFixed(1)} bar-x ${r1['bar-x'].right.toFixed(1)}`);
+    }
+
+    // --- the imported MusicXML, which reads no page: the printed score itself, repeats unrolled as notated
+    const list = S.heads.map((h, i) => ({ h, i })).filter(({ h }) => mine.has(h.mv) && h.midiOk);
+    const items = list.map(({ h, i }) => ({ head: h, truth: i }));
+    const un = unroll(items, S.heads, R.plan, events);
+    const lastBeat = {}; let off = 0; let prevBeat = -1; const score = [];
+    for (const it of un) {
+      const b = it.head.beat;
+      const key = it.head.mv;
+      if (lastBeat.mv !== undefined && (lastBeat.mv !== key || lastBeat.copy !== it.copy || b < prevBeat - 1e-6)) off = score[score.length - 1].onsetBeats + 1 - b;
+      else if (lastBeat.mv === undefined) off = -b;
+      score.push({ id: `n${it.truth}`, truth: it.truth, pass: it.copy, midi: it.head.midi, onsetBeats: b + off, durBeats: 0.25 });
+      lastBeat.mv = key; lastBeat.copy = it.copy; prevBeat = b;
+    }
+    for (const [name, pl] of [['xml', finitePlayed], ['xml-nochord', finitePlayed.filter((n) => !n.chord)]]) {
+      const aligned = alignScore(pl, score, {});
+      const rowX = { rec, split: R.split, cond: name, mv: R.movement.join('+'), routes: {} };
+      for (const al of ['old', 'hybrid']) {
+        const clicks = clicksFromAlignment(aligned.attempts, al === 'hybrid' ? { aligner: 'hybrid', audio } : undefined);
+        const idx = list.filter(({ h }) => h.sure).map(({ i }) => i);
+        // what score-view.js does: an estimate or pin seeks to its time; otherwise the attempt's own played note
+        const t = (i) => {
+          const c = clicks.get(`n${i}`);
+          if (c?.estimated) return c.start;
+          const at = aligned.latest.get(`n${i}`);
+          return at?.played ? at.played.start : (c?.start ?? null);
+        };
+        rowX.routes[`est-${al}`] = tally(idx.map((i) => { const v = t(i); return { t: v, ...landing(S.heads[i], v) }; }));
+        rowX.routes[`map-${al}`] = tally(idx.map((i) => { const v = clicks.get(`n${i}`)?.start ?? null; return { t: v, ...landing(S.heads[i], v) }; }));
+      }
+      rowX.sure = list.filter(({ h }) => h.sure).length;
+      results.push(rowX);
+      if (R.split !== 'heldout') log(`${rec} ${R.split.padEnd(7)} ${name.padEnd(10)} right: old ${rowX.routes['est-old'].right.toFixed(1)} hybrid ${rowX.routes['est-hybrid'].right.toFixed(1)} | click map alone old ${rowX.routes['map-old'].right.toFixed(1)} hybrid ${rowX.routes['map-hybrid'].right.toFixed(1)}`);
+    }
+  }
+} finally { await app.close(); rmSync(join(tmpdir(), `e2e-click-vite-${process.pid}`), { recursive: true, force: true }); }
+
+// --- print -----------------------------------------------------------------
+const pool = (rows, get) => { // weighted by sure heads
+  let n = 0; const s = {};
+  for (const r of rows) { const v = get(r); if (!v) continue; const w = r.sure; n += w; for (const k of Object.keys(v)) if (k !== 'n') s[k] = (s[k] ?? 0) + v[k] * w; }
+  for (const k of Object.keys(s)) s[k] /= n;
+  return { n, ...s };
+};
+const sum2 = (rows, k) => rows.reduce((n, r) => n + r.others[k], 0);
+const f = (x) => (finite(x) ? x.toFixed(1).padStart(6) : '     -');
+for (const split of ['design', 'heldout']) {
+  const mineRows = results.filter((r) => r.split === split);
+  if (!mineRows.length) continue;
+  log(`\n=== ${split.toUpperCase()} (${new Set(mineRows.map((r) => r.rec)).size} movements) ===`);
+  for (const cond of [...CONDS, 'xml', 'xml-nochord']) {
+    const rows = mineRows.filter((r) => r.cond === cond);
+    if (!rows.length) continue;
+    const sum = (k) => rows.reduce((n, r) => n + (r[k] ?? 0), 0);
+    log(`\n${cond}: ${sum('sure')} sure heads${rows[0].heads ? ` of ${sum('heads')} printed; found ${f(100 * sum('found') / sum('heads'))}%, pitch named right ${f(100 * sum('pitchOk') / sum('heads'))}%, right by the clef alone or better ${f(100 * sum('matchOk') / sum('heads'))}%, phantom ${sum('phantoms')}; takes placed ${rows.filter((r) => r.placed).length} of ${rows.length}` : ''}`);
+    log('  route         tappable  right note   within100   within250');
+    for (const route of Object.keys(rows[0].routes)) {
+      const p = pool(rows, (r) => r.routes[route]);
+      log(`  ${route.padEnd(12)} ${f(p.tappable)}     ${f(p.right)}      ${f(p.w100)}      ${f(p.w250)}`);
+    }
+    if (rows[0].barStart) { const b = pool(rows, (r) => r.barStart); log(`  bar box, as a control of its own (${rows.reduce((n, r) => n + r.barStart.n, 0)} boxes): right first note ${f(b.right)}  within 250 ms ${f(b.w250)}  within 1 s ${f(b.w1000)}`); }
+    if (rows[0].others) log(`  heads of OTHER movements on these pages: ${sum2(rows, 'n')} found, ${sum2(rows, 'timed')} given a time`);
+    if (rows[0].blank) { const b = pool(rows, (r) => r.blank.bar); const h = pool(rows, (r) => r.blank['head-to-the-left']); log(`  blank space  (${rows.reduce((n, r) => n + r.blank.n, 0)} taps): bar box right ${f(b.right)}   nearest head to the left, hybrid ${f(h.right)}`); }
+    if (rows[0].loss && rows[0].loss['est-old']) {
+      for (const route of ['est-old', 'est-hybrid']) {
+        const t = {}; for (const r of rows) for (const [k, v] of Object.entries(r.loss[route])) t[k] = (t[k] ?? 0) + v;
+        const all = Object.values(t).reduce((a, b) => a + b, 0);
+        log(`  losses ${route}: ${Object.entries(t).filter(([k]) => k !== 'ok').map(([k, v]) => `${k} ${f(100 * v / all).trim()}%`).join(' | ')}`);
+      }
+      for (const route of ['est-old', 'est-hybrid']) {
+        log(`  what each repair is worth, share on the right note, ${route}: ${Object.keys(rows[0].worth[route]).map((k) => `${k} ${f(pool(rows, (r) => r.worth[route][k]).right).trim()} (${rows.filter((r) => r.worth[route][k].placed).length}/${rows.length} placed)`).join(' | ')}`);
+      }
+    }
+  }
+}
+if (has('json')) writeFileSync(flag('json'), JSON.stringify(results, null, 1));
+process.exit(0);
