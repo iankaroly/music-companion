@@ -16,9 +16,11 @@
 //                     Every number published before 2026-12-02 (93.6, 93.9, exam 87.4) is one of these.
 //   --tuning manifest hand the aligner the manifest's a4, which for urmp, bach-violin and expressive-violin was measured with
 //                     the labels' help. Default `app`: 440, the app's own setting (within 0.4 points of it on those sets)
-//   --cache <dir>     keep the segmenter's notes per recording; keyed by the audio file AND the source of src/audio,
-//                     notes.js, instruments.js, so it never has to be deleted by hand
-//   --workers N       default 14        --items  also print a line per recording
+//   --cache <dir>     where the segmenter's notes per recording are kept (default <bench>/cache, shared by every run;
+//                     `none` = off); keyed by the audio file AND the source of src/audio, notes.js, instruments.js, so it
+//                     never has to be deleted by hand. Files appear whole (temp + rename). Jobs that share a recording
+//                     wait for the first of them, so each recording is segmented once
+//   --workers N       default 6, the share of one run on this Mac (heavy.py gates the rest)        --items  also print a line per recording
 //   --controls        oracle (true times, straight into the scoring), oracle-path (true times as the HEARD notes, through
 //                     the app's own pairing; repeats and skips lose notes here and that is the pairing's, not the
 //                     audio's, ceiling), shift (audio 5 s late), wrong (another PIECE's recording against this score; a job
@@ -32,12 +34,12 @@
 // time-free score (predictInput strips the rest); truth is read only by free-bench-score.mjs after the clicks exist. How a note played twice or never
 // is scored is written at the top of free-bench-score.mjs.
 // EXAM ITEMS: per-note rows are never written or printed, only totals. DESIGN items write per-note rows to --out.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { serialize, deserialize } from 'node:v8';
-import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { Worker, isMainThread, parentPort, threadId, workerData } from 'node:worker_threads';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readWav, hearLive, appClicks, clicksFor, profileFor } from './click-accuracy.mjs';
 import { setInstrument } from '../src/analysis/instruments.js';
@@ -81,7 +83,11 @@ function hear(audio, sr, item, key, job) {
   const file = job.cache && key ? join(job.cache, `${createHash('sha1').update(`${job.srcHash}|${key}|${item.a4}|${item.profile}|${audio.length}`).digest('hex')}.v8`) : null;
   if (file && existsSync(file)) return deserialize(readFileSync(file));
   const heard = hearLive(audio, sr, item.a4);
-  if (file) { mkdirSync(job.cache, { recursive: true }); writeFileSync(file, serialize(heard)); }
+  if (file) {
+    mkdirSync(job.cache, { recursive: true });
+    const part = `${file}.${process.pid}-${threadId}.part`;
+    writeFileSync(part, serialize(heard)); renameSync(part, file);
+  }
   return heard;
 }
 
@@ -155,19 +161,38 @@ function sourceHash() {
   return h.digest('hex');
 }
 
+// Jobs of one audio file: the first runs alone and fills the cache, the rest wait for it. Without a cache there is nothing
+// to wait for. Only the order of the work changes; results keep the order of `jobs`.
+const audioOf = (job) => (job.mode === 'wrong' ? job.wrongWav : job.wav);
+export function takeJob(todo, jobs, opened, filled) {
+  const at = todo.findIndex((k) => !jobs[k].cache || !opened.has(audioOf(jobs[k])) || filled.has(audioOf(jobs[k])));
+  if (at < 0) return undefined;
+  const [k] = todo.splice(at, 1);
+  opened.add(audioOf(jobs[k]));
+  return k;
+}
+
 function runPool(jobs, size) {
   return new Promise((resolve, reject) => {
     const results = new Array(jobs.length);
-    let next = 0; let left = jobs.length;
+    const todo = jobs.map((_, k) => k); const opened = new Set(); const filled = new Set(); const idle = new Set();
+    let left = jobs.length;
     if (!left) return resolve(results);
     for (let w = 0; w < Math.min(size, jobs.length); w++) {
       const worker = new Worker(new URL(import.meta.url), { workerData: 'free-bench' });
-      const give = () => { if (next < jobs.length) { const k = next++; worker.postMessage({ k, job: jobs[k] }); } else worker.terminate(); };
+      const give = () => {
+        const k = takeJob(todo, jobs, opened, filled);
+        if (k !== undefined) worker.postMessage({ k, job: jobs[k] });
+        else if (todo.length) idle.add(give);
+        else worker.terminate();
+      };
       worker.on('message', ({ k, result, error }) => {
         results[k] = error ? { error, path: jobs[k].path } : result;
         if (error) console.error(`FAILED ${jobs[k].path}: ${error}`);
         if (--left === 0) resolve(results);
-        give();
+        filled.add(audioOf(jobs[k]));
+        const waiting = [give, ...idle]; idle.clear();
+        for (const g of waiting) g();
       });
       worker.on('error', reject);
       give();
@@ -268,12 +293,12 @@ async function main() {
   const base = {
     known, tuning,
     aligner: value('aligner') ?? 'hybrid', opts: JSON.parse(value('opts') ?? '{}'),
-    seconds: has('quick') ? Number(value('quick') ?? 90) : null, cache: value('cache') ?? null, srcHash: sourceHash(),
+    seconds: has('quick') ? Number(value('quick') ?? 90) : null, cache: value('cache') === 'none' ? null : value('cache') ?? join(bench, 'cache'), srcHash: sourceHash(),
   };
   const jobsFor = (mode) => items.map((it, k) => {
     return { ...base, mode, path: it.path, wav: it.wav, wrongWav: mode === 'wrong' ? wrongWavFor(items, k) : null, labelOffset: mode.startsWith('oracle') ? 0 : (offsetOf(it) ?? 0) / 1000, size: it.size };
   }).filter((j) => mode !== 'wrong' || j.wrongWav).sort((a, b) => b.size - a.size);
-  const workers = Number(value('workers') ?? 14);
+  const workers = Number(value('workers') ?? 6);
   const command = `node tools/free-bench.mjs ${argv.map((a) => (/[^\w./:=,-]/.test(a) ? `'${a}'` : a)).join(' ')}`;
   console.log(`FREE BENCH   ${command}`);
   console.log(`${items.length} items   split ${split}   aligner ${base.aligner} ${JSON.stringify(base.opts)}   ${base.seconds ? `first ${base.seconds} s${known ? ', EXCERPT KNOWN (score cut with the truth: easier, not a take)' : ' against the whole score'}` : 'full length'}   tuning ${tuning}   RIGHT = click in [start-30 ms, next note start) of any playing of the note`);

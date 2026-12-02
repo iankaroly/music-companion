@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { occurrencesOf, scoreItem, summarize, excerpt, head, realFast, problemsOf, lengthBin, strayBin } from '../tools/free-bench-score.mjs';
-import { predictInput, randomTruth, wrongWavFor, workOf } from '../tools/free-bench.mjs';
+import { predictInput, randomTruth, takeJob, wrongWavFor, workOf } from '../tools/free-bench.mjs';
 import { scrambleRhythm, removeRhythm, makeMistakes, planEdits, renderEdits, mapper, speedMap, warp, rng } from '../tools/bench-data/musicnet-stress.mjs';
 
 // n notes a beat apart, played half a second apart
@@ -235,5 +235,24 @@ describe('mistakes', () => {
     for (let i = 1; i < m.notes.length; i++) expect(m.notes[i].onsetBeats).toBeGreaterThanOrEqual(m.notes[i - 1].onsetBeats);
     for (const k of ['n7', 'c']) expect(by.get(k)).toEqual(notes.find((n) => n.id === k)); // a chord is left alone
     expect(new Set(m.notes.map((n) => n.id)).size).toBe(m.notes.length);
+  });
+});
+
+describe('jobs that share a recording', () => {
+  const run = (cache) => {
+    const jobs = ['a', 'a', 'b', 'a'].map((wav) => ({ wav, mode: 'real', cache }));
+    const todo = [0, 1, 2, 3]; const opened = new Set(); const filled = new Set();
+    return { todo, filled, take: () => takeJob(todo, jobs, opened, filled) };
+  };
+  it('wait for the first of them, and other recordings go ahead', () => {
+    const q = run('/c');
+    expect([q.take(), q.take(), q.take()]).toEqual([0, 2, undefined]);
+    q.filled.add('a');
+    expect([q.take(), q.take(), q.take()]).toEqual([1, 3, undefined]);
+    expect(q.todo).toEqual([]);
+  });
+  it('do not wait when nothing is kept', () => {
+    const q = run(null);
+    expect([q.take(), q.take(), q.take(), q.take()]).toEqual([0, 1, 2, 3]);
   });
 });
