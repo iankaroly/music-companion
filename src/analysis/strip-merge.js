@@ -1,0 +1,186 @@
+// The strip reader's names put onto the app's own noteheads.
+//
+// POSITIONS FROM THE APP, NAMES FROM THE READER. The reader knows a note's place to a step of 8 px along its picture,
+// which is no place to draw a ring; scan-read.js knows where the head is and often not what it is called. They are
+// matched along the staff in printed order, by x and by height. A head with no partner is left WITHOUT a name (it is
+// usually an accidental, a letter or a rest the head finder circled) and a note with no partner becomes a head at the
+// reader's own place, marked `via: 'strip'`, so that music the head finder missed can still be paired with a take.
+//
+// The page that comes out has exactly scan-read.js's shape. A staff that was named carries `named: true` and its heads
+// carry `midi` themselves; notesInOrder takes that and works nothing out from the clef and key.
+import { placeOf, staffPath, interp } from './strip-image.js';
+import { carryLines, notesOf, repaired } from './strip-tokens.js';
+
+const CLEF_NAME = { 'clef-G2': 'treble', 'clef-F4': 'bass', 'clef-C3': 'alto', 'clef-C4': 'tenor' };
+// CTC marks a note a little before its head's middle (measured, docs/strip-reader.md); in staff spaces.
+export const X_BIAS = 0.42;
+const DX = 0.9; const DSTEP = 0.9;   // how far apart a pair may usually be: staff spaces, and half spaces
+const FAR_X = 1.7; const FAR_STEP = 1.6;
+const GAP = 2.2;                     // the cost of leaving one unpaired
+// How sure the reader must be of a line, on average, for it to be music. Looked at on four photographs: real lines
+// 0.93 to 1.00 (0.85 for one cut from a staff line that had left the print), titles and wood grain 0.40 to 0.66.
+const SURE = 0.8;
+const CHORD = 0.55;                  // heads this near in x (staff spaces) are one chord
+
+/**
+ * Which head each note is. `notes` [{ x, y, chord }] and `heads` [{ x, y }] in pixels, `space` in pixels.
+ * Order-preserving, so one missed head cannot pull the rest of the line over by one. Returns head index or -1 per note.
+ */
+export function pairAlong(notes, heads, space) {
+  const order = heads.map((_, i) => i).sort((a, b) => heads[a].x - heads[b].x);
+  const sorted = [];
+  for (let i = 0; i < order.length;) {
+    let j = i + 1;
+    while (j < order.length && heads[order[j]].x - heads[order[i]].x < CHORD * space) j += 1;
+    sorted.push(...order.slice(i, j).sort((a, b) => heads[b].y - heads[a].y));
+    i = j;
+  }
+  // the notes of a chord stand at the first one's x: the reader writes them one after another
+  const firstX = new Map();
+  notes.forEach((n) => { if (!firstX.has(n.chord) || n.x < firstX.get(n.chord)) firstX.set(n.chord, n.x); });
+  const xs = notes.map((n) => firstX.get(n.chord));
+  const run = (bias) => {
+    const N = notes.length; const M = sorted.length;
+    const cost = Array.from({ length: N + 1 }, () => new Float64Array(M + 1));
+    const move = Array.from({ length: N + 1 }, () => new Uint8Array(M + 1));
+    for (let i = 1; i <= N; i++) { cost[i][0] = i * GAP; move[i][0] = 1; }
+    for (let j = 1; j <= M; j++) { cost[0][j] = j * GAP; move[0][j] = 2; }
+    for (let i = 1; i <= N; i++) for (let j = 1; j <= M; j++) {
+      const h = heads[sorted[j - 1]];
+      const dx = (h.x - xs[i - 1]) / space - bias; const ds = (h.y - notes[i - 1].y) / (space / 2);
+      const pair = Math.abs(dx) <= FAR_X && Math.abs(ds) <= FAR_STEP ? cost[i - 1][j - 1] + (dx / DX) ** 2 + (ds / DSTEP) ** 2 : Infinity;
+      const a = cost[i - 1][j] + GAP; const b = cost[i][j - 1] + GAP;
+      if (pair <= a && pair <= b) { cost[i][j] = pair; move[i][j] = 0; } else if (a <= b) { cost[i][j] = a; move[i][j] = 1; } else { cost[i][j] = b; move[i][j] = 2; }
+    }
+    const out = new Array(N).fill(-1);
+    for (let i = N, j = M; i > 0 || j > 0;) {
+      const m = i === 0 ? 2 : j === 0 ? 1 : move[i][j];
+      if (m === 0) { out[i - 1] = sorted[j - 1]; i -= 1; j -= 1; } else if (m === 1) i -= 1; else j -= 1;
+    }
+    return out;
+  };
+  // twice: the first pass says how far this line's marks really sit from its heads
+  const first = run(X_BIAS);
+  const off = first.map((h, i) => (h < 0 ? null : (heads[h].x - xs[i]) / space)).filter((v) => v !== null).sort((a, b) => a - b);
+  if (off.length < 5) return { head: first, bias: X_BIAS };
+  const bias = Math.max(0, Math.min(0.9, off[off.length >> 1]));
+  return { head: run(bias), bias };
+}
+
+const middleAt = (lines, x) => {
+  const { middle } = staffPath(lines);
+  return interp(x, middle.map((p) => p[0]), middle.map((p) => p[1]));
+};
+
+/** Which of the app's staves a traced line is, or -1. Its middle, half way along, within `near` of a space of theirs. */
+export function staffOfLine(page, lines, w, h, near = 1.5) {
+  const { middle, space } = staffPath(lines);
+  const s = space[space.length >> 1];
+  let best = -1; let dist = near;
+  (page?.staves ?? []).forEach((staff, i) => {
+    // the nearest of three places along it: the app's line can leave the print at one end of a bent page
+    for (const k of [0.25, 0.5, 0.75]) {
+      const m = middle[Math.round((middle.length - 1) * k)];
+      const at = Math.max(0, Math.min(staff.lines[2].length - 1, Math.floor((m[0] / w) * staff.lines[2].length)));
+      const d = Math.abs(staff.lines[2][at] * h - m[1]) / s;
+      if (d < dist) { best = i; dist = d; }
+    }
+  });
+  return best;
+}
+
+// a staff of the app's shape for a line the app found no staff on
+function madeStaff(line, w, h, strips) {
+  const { space } = staffPath(line.lines);
+  const s = [...space].sort((a, b) => a - b)[space.length >> 1];
+  const rows = line.lines.map((pts) => {
+    const xs = pts.map((p) => p[0]); const ys = pts.map((p) => p[1]);
+    return Array.from({ length: strips }, (_, i) => interp(((i + 0.5) / strips) * w, xs, ys) / h);
+  });
+  const mid = (row) => row[strips >> 1];
+  return {
+    clef: null, clefConfidence: 0, clefChanges: [], edge: line.lines[0][0][0] / w, clefZone: null, keyBand: null,
+    keyScanned: false, keyEmpty: false, keyWhy: null, key: null, keyConfidence: 0, lines: rows, space: s / h,
+    top: mid(rows[0]) - (4.5 * s) / h, bottom: mid(rows[4]) + (4.5 * s) / h, bars: [], heads: [], via: 'strip',
+  };
+}
+
+/** Is a line the reader was handed music at all? A title, or the grain of a table, makes tokens too. */
+export function isMusic(line) {
+  return line.tokens.some((t) => /^(note|grace)-/.test(t))
+    && line.sure.reduce((a, b) => a + b, 0) / line.sure.length >= SURE;
+}
+
+/**
+ * `page` is scan-read.js's reading (or null). `read` is [{ lines, tokens, sure, at }], the strips read off the same
+ * picture, `lines` in its pixels. Returns a page of the same shape with the names on it, or `page` where nothing read.
+ */
+export function mergeStrips(page, read, w, h, { addMissed = true } = {}) {
+  const strips = page?.strips ?? 40;
+  const lines = read.map((l) => ({ ...l, staff: l.app ?? staffOfLine(page, l.lines, w, h) })).filter(isMusic)
+    .sort((a, b) => middleAt(a.lines, w / 2) - middleAt(b.lines, w / 2));
+  if (!lines.length) return page;
+  const tokens = repaired(lines);
+  const starts = carryLines(tokens);
+  const staves = (page?.staves ?? []).map((s) => ({ ...s, heads: s.heads.map((x) => ({ ...x })) }));
+  const count = { notes: 0, paired: 0, added: 0, unnamed: 0, borrowed: 0, staves: 0, made: 0, moved: 0 };
+  const added = [];
+  lines.forEach((line, i) => {
+    let si = line.staff;
+    if (si < 0) { staves.push(madeStaff(line, w, h, strips)); si = staves.length - 1; count.made += 1; }
+    const staff = staves[si];
+    const { notes, bars } = notesOf(tokens[i], starts[i]);
+    if (!notes.length) return;
+    if (starts[i].from.length) count.borrowed += 1;
+    const spaceMid = staffPath(line.lines).space;
+    const space = [...spaceMid].sort((a, b) => a - b)[spaceMid.length >> 1];
+    const left = line.lines[0][0][0] - 2 * space; const right = line.lines[0][line.lines[0].length - 1][0] + 2 * space;
+    const spots = notes.map((n) => ({ ...n, ...placeOf(line.lines, line.at[n.token], n.place) }));
+    const mine = staff.heads.map((x, k) => ({ k, x: x.x * w, y: x.y * h })).filter((x) => x.x >= left && x.x <= right && !staff.heads[x.k].named);
+    const { head, bias } = pairAlong(spots, mine, space);
+    count.notes += notes.length;
+    const made = [];
+    spots.forEach((n, k) => {
+      const beats = n.grace ? null : n.beats;
+      if (head[k] >= 0) {
+        const target = staff.heads[mine[head[k]].k];
+        Object.assign(target, { named: true, midi: n.midi, beats, step: n.place, accidental: null, grace: n.grace || undefined, sure: line.sure[n.token] });
+        count.paired += 1;
+      } else if (addMissed) {
+        made.push({ x: (n.x + bias * n.space) / w, y: n.y / h, step: n.place, accidental: null, via: 'strip', beats, beams: 0, named: true, midi: n.midi, grace: n.grace || undefined, sure: line.sure[n.token] });
+        count.added += 1;
+      }
+    });
+    staff.heads.push(...made);
+    for (const head of made) added.push({ staff, head, space });
+    staff.clef = CLEF_NAME[starts[i].clef] ?? null;
+    staff.clefConfidence = staff.clef ? 1 : 0;
+    staff.clefChanges = [];
+    staff.borrowed = starts[i].from;
+    if (!staff.bars.length) staff.bars = bars.map((t) => placeOf(line.lines, line.at[t], 4).x / w);
+  });
+  // …and a staff the app found and the reader could make nothing of is not music on a page where it read the rest: its
+  // heads keep their places and lose their names.
+  for (const staff of staves) staff.named = true;
+  // A HEAD ON THE WRONG STAFF. A note high over one staff stands nearer the staff above it, and the app gives it to that
+  // one, so it found no partner on its own line. The same ink seen twice is one head: the app's place, this staff's name.
+  for (const { staff, head, space } of added) {
+    let best = null; let dist = 0.9;
+    for (const other of staves) for (const x of other.heads) {
+      if (x.named || other === staff) continue;
+      const d = Math.hypot((x.x - head.x) * w, (x.y - head.y) * h) / space;
+      if (d < dist) { dist = d; best = { other, x }; }
+    }
+    if (!best) continue;
+    best.other.heads.splice(best.other.heads.indexOf(best.x), 1);
+    Object.assign(head, { x: best.x.x, y: best.x.y, via: best.x.via });
+    count.added -= 1; count.paired += 1; count.moved += 1;
+  }
+  for (const staff of staves) staff.heads.sort((a, b) => a.x - b.x);
+  for (const staff of staves) if (staff.named) count.unnamed += staff.heads.filter((x) => !x.named).length;
+  count.staves = staves.filter((s) => s.heads.some((x) => x.named)).length;
+  const kept = staves.sort((a, b) => a.lines[2][strips >> 1] - b.lines[2][strips >> 1]);
+  const spaces = kept.map((s) => s.space).sort((a, b) => a - b);
+  count.lines = lines.map((l) => [l.source, l.staff, l.tokens.filter((t) => /^note-/.test(t)).length, l.tokens.slice(0, 3).join(' '), +(l.sure.reduce((a, b) => a + b, 0) / l.sure.length).toFixed(3), +[...l.sure].sort((a, b) => a - b)[l.sure.length >> 2].toFixed(3), l.strength]);
+  return { ...(page ?? { strips, key: null, keySource: null, keyAgreement: { systems: 0, read: 0, agreed: 0, scanned: 0, empty: 0 }, keyReach: null }), staves: kept, space: page?.space ?? spaces[spaces.length >> 1] ?? 0.01, names: count };
+}
