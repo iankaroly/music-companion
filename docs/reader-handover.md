@@ -6728,6 +6728,16 @@ a usable uncertainty flag and is not wired to the UI. Known weakness: a note rep
 before it (tests/gap-path.test.js). On hard accompanied material the gate keeps 7% of events as anchors, so there it
 is mostly a frame-level path, not a hybrid.
 
+OPTION `attack: true` (src/analysis/attack-snap.js, off by default; `--opts '{"attack":true}'`, in the app `hybrid: { attack: true }`
+in the click options). WHY URMP WAS WORSE THAN THE OLD ALIGNER: 3339 of its notes the segmenter HEARD are re-placed (their
+anchor is not confirmed by `confirmRise`), and the path puts a DETACHED note a median 34 ms before its attack (the 186 ms frame
+reaches into the note while the rest of it is silence) where the stamps sit at -2; one take then has two clocks. A placed note is
+now put on its own-pitch rise if that rise starts from under 0.2 of its peak (near silence), or from any foot if it repeats
+the pitch before it. Design, RIGHT0 / @50z, hybrid -> with: urmp 79.2/87.1 -> 88.6/91.5 (old 85.2), expressive-written 75.2/77.9 ->
+80.8/81.9, mn-plain 77.5/77.8 -> 77.9/77.8, rhythm07 +0.4/+0.8; worst: mn-head @50z -0.3, mn-wrong @100 -0.3, mn-skip RIGHT0
+-0.7 (its median crosses the 11.6 ms frame grid: RIGHT is unchanged). DEAD END: the same with any shallower foot (depth 0.5 / 0.7 for
+every note), or snapping to the nearest heard start: urmp 92 / 88 but mn-plain @50z 77.8 -> 72-65 (ripple of a ringing string).
+
 ## FREE BENCH (tools/free-bench.mjs) — what its numbers mean since the 2026-12-02 repair
 
 `--quick` now hands the aligner the WHOLE score and the first 90 s of audio. The old `--quick` (score cut with the truth)
