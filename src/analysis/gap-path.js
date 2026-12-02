@@ -485,8 +485,9 @@ function solveGap({ F, events, first, count, tP, tQ, bP, bQ, spb, rowsP = null, 
 // the whole refinement
 // ---------------------------------------------------------------------------
 // notes: [{ midi, onsetBeats, durBeats }]; baseline: [{ start, estimated }] one per note (what clickTimesOf returned).
+// `evidence` may be a piece of a take (jump-path.js cut): `audioFrom` is then where in `samples` (s) its clock has its zero.
 // Returns { clicks: [{ start, estimated, hybrid }], stats }.
-export function hybridClicks({ samples, sampleRate, notes, baseline, options = {}, evidence, rows } = {}) {
+export function hybridClicks({ samples, sampleRate, notes, baseline, options = {}, evidence, rows, audioFrom = 0 } = {}) {
   const o = settings(options);
   const out = baseline.map((b) => ({ start: b.start, estimated: b.estimated, hybrid: false }));
   const stats = { anchors: 0, confirmed: 0, gaps: 0, solved: 0, notesMoved: 0, events: 0 };
@@ -575,16 +576,16 @@ export function hybridClicks({ samples, sampleRate, notes, baseline, options = {
       place(lastPin + 1, tail, solveGap({ F, events, first: lastPin + 1, count: tail, tP: pinned[lastPin], tQ: null, bP: events[lastPin].beat, bQ: null, spb: back, rowsP: o.ownEvidence ? events[lastPin].pitchRows : null, o }));
     }
   }
-  if (o.attack) {
+  if (o.attack && samples) {
     const times = snapAttacks({
-      samples, sampleRate, reach: F.frameSeconds / 2, options: o.attack === true ? {} : o.attack,
+      samples, sampleRate, reach: F.frameSeconds / 2, begin: audioFrom, options: o.attack === true ? {} : o.attack,
       events: events.map((ev) => {
         const timed = ev.notes.map((i) => out[i].start).filter(Number.isFinite);
-        return { time: timed.length ? Math.min(...timed) : null, midis: [...new Set(ev.notes.map((i) => notes[i].midi))], placed: ev.notes.every((i) => out[i].hybrid) };
+        return { time: timed.length ? Math.min(...timed) + audioFrom : null, midis: [...new Set(ev.notes.map((i) => notes[i].midi))], placed: ev.notes.every((i) => out[i].hybrid) };
       }),
     });
     stats.attacks = 0;
-    times.forEach((t, e) => { if (t !== null) { stats.attacks++; for (const i of events[e].notes) out[i].start = t; } });
+    times.forEach((t, e) => { if (t !== null) { stats.attacks++; for (const i of events[e].notes) out[i].start = t - audioFrom; } });
   }
   return { clicks: out, stats };
 }

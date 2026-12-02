@@ -58,6 +58,7 @@ export const JUMP_DEFAULTS = Object.freeze({
   strayLow: 0.5, strayHigh: 0.9, // `strayOf` from "keeps the rhythm" to "does not"
   trustMin: 0.4,     // how much the written length still says then (1 = all)
   strayNear: 0.12,   // ... and a heard note this near (s) to the path is then an anchor, whatever the beat line says
+  attack: false,     // true (or attack-snap.js options): a placed note that came out of near silence is put on its own attack (gap-path.js `attack`)
   gap: {},           // options of gap-path.js
 });
 
@@ -331,7 +332,7 @@ function nominalOf(run, events, when, shift) {
 
 // The times of a run, from its own piece of the score and its own piece of the recording: pairing, estimate and gap path
 // exactly as a take of that piece alone would get them.
-function solveRun({ run, events, notes, heard, F, at, baselineOf, pins, o, whole }) {
+function solveRun({ run, events, notes, heard, F, at, samples, sampleRate, baselineOf, pins, o, whole }) {
   const ids = [];
   for (let e = run.first; e <= run.last; e++) ids.push(...events[e].notes);
   ids.sort((a, b) => a - b);
@@ -358,7 +359,7 @@ function solveRun({ run, events, notes, heard, F, at, baselineOf, pins, o, whole
   const pitches = new Map(F.midis.map((m, k) => [m, k]));
   const { clicks } = hybridClicks({
     notes: part, baseline: baseline.map((b) => ({ ...b, start: b.start === null ? null : b.start - shift })),
-    evidence: piece, rows: pitches, options: o.nominal ? { ...o.gap, nominal: nominalOf(run, events, when, shift) } : o.gap,
+    samples, sampleRate, audioFrom: shift, evidence: piece, rows: pitches, options: o.nominal ? { ...o.gap, nominal: nominalOf(run, events, when, shift) } : o.gap,
   });
   return ids.map((i, k) => ({ i, ...clicks[k], start: clicks[k].start === null ? null : clicks[k].start + shift }));
 }
@@ -397,11 +398,11 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   const how = {
     ...o,
     anchorNear: free > 0.5 ? o.strayNear : 0,
-    gap: { ...o.gap, trust: 1 - (1 - o.trustMin) * free },
+    gap: { ...o.gap, attack: o.gap.attack ?? o.attack, trust: 1 - (1 - o.trustMin) * free },
   };
   const found = notes.map(() => []);
   for (const run of runs) {
-    const part = solveRun({ run, events, notes, heard, F, at: path.at, baselineOf, pins, o: how, whole: whole ? baseline : null });
+    const part = solveRun({ run, events, notes, heard, F, at: path.at, samples, sampleRate, baselineOf, pins, o: how, whole: whole ? baseline : null });
     const silent = unheard(path, run, o);
     const event = new Map();
     for (const e of silent) for (const i of events[e].notes) event.set(i, e);

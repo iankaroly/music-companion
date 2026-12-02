@@ -79,8 +79,8 @@ export function quietAttack(samples, sampleRate, midi, from, to, options = {}) {
 }
 
 // events: [{ time, midis: [..], placed }] in score order; `placed` = this time came off the frames and may be moved, and
-// `time` may be null. `reach` (s) = half the frame it came off. Returns the new time of each event that has one, else null.
-export function snapAttacks({ samples, sampleRate, events, reach, options = {} }) {
+// `time` may be null. `reach` (s) = half the frame it came off; nothing is looked for before `begin` (s). Returns the new time of each event that has one, else null.
+export function snapAttacks({ samples, sampleRate, events, reach, begin = 0, options = {} }) {
   const out = new Array(events.length).fill(null);
   const o = { ...ATTACK_DEFAULTS, ...options };
   let before = -Infinity; // the time, as it now stands, of the last event before this one
@@ -90,7 +90,7 @@ export function snapAttacks({ samples, sampleRate, events, reach, options = {} }
     if (e.placed) {
       let after = Infinity;
       for (let j = k + 1; j < events.length; j++) if (Number.isFinite(events[j].time) && events[j].time > e.time) { after = events[j].time; break; }
-      const from = Math.max(0, e.time - reach, before + MIN_AFTER);
+      const from = Math.max(begin, e.time - reach, before + MIN_AFTER);
       const to = Math.min(e.time + reach, after, samples.length / sampleRate);
       const again = o.repeat && e.midis.every((m) => events[k - 1]?.midis.includes(m)); // not one string of a chord held on
       for (const midi of e.midis) { // a chord begins with the first of its strings

@@ -241,6 +241,28 @@ describe('the option, in scan-sync.js and the app', () => {
     expect(map.get('n35')).toMatchObject({ start: 9.5, pinned: true });
   });
 
+  it('`attack` is an option of its own: a placed note of any run, also one that begins partway through the take, is put on its own attack', () => {
+    // detached: 120 ms of silence before each next note, so the 186 ms frame reaches into the note before it begins
+    const order = [...range(0, 22), -1, ...range(12, 40)];
+    const played = play(order, () => 0.4);
+    const samples = render(played.map((p) => ({ ...p, end: p.end - 0.12 })));
+    // every third note is not heard, so it is placed by the path
+    const heard = played.filter((_, k) => k % 3 !== 1).map(({ midi, start, end }) => ({ midi, start, end: end - 0.14, cents: 0 }));
+    const of = (attack) => clickTimesOf({
+      bridge: { timesOf: () => [], timeOf: () => null }, heads: NOTES.map((n, i) => ({ page: 0, x: i, y: 0, midi: n.midi })), positions: NOTES.map((n) => n.onsetBeats),
+      options: { aligner: 'jumps', audio: { samples, sampleRate: RATE }, notes: NOTES, heard, jumps: { minRun: 3, gap: { confirmRise: 0.1 }, ...(attack === undefined ? {} : { attack }) } },
+    });
+    const errors = (clicks, from) => played.filter((p, k) => k >= from && k % 3 === 1).map((p) => Math.min(...(clicks[p.i].times ?? []).map((t) => Math.abs(t - p.start)), 9)).sort((a, b) => a - b);
+    const off = of(undefined); const on = of(true);
+    expect(of(false)).toEqual(off);
+    for (const from of [0, 24]) { // 24 = the second run only
+      const a = errors(off, from); const b = errors(on, from);
+      expect(a[a.length >> 1]).toBeGreaterThan(0.02);
+      expect(b[b.length >> 1]).toBeLessThan(0.012);
+    }
+    expect(on.map((c) => c.times.length)).toEqual(off.map((c) => c.times.length));
+  });
+
   it('is stored and handed on like the hybrid, and anything else stays old', () => {
     const store = new Map();
     const fake = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
