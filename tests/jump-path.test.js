@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { jumpClicks } from '../src/analysis/jump-path.js';
-import { clickTimesOf, clicksFromAlignment } from '../src/analysis/scan-sync.js';
+import { clickTimesOf, clicksFromAlignment, pressesOf } from '../src/analysis/scan-sync.js';
 import { loadAligner, saveAligner, clickOptionsFor } from '../src/analysis/aligner-option.js';
 
 // A bowed-like tone (tests/gap-path.test.js), one voice, each note held to the next one; `pause` = silence after it.
@@ -136,6 +136,18 @@ describe('the option, in scan-sync.js and the app', () => {
     expect(near(map.get('n16').times, played.filter((p) => p.i === 16)[1].start)).toBe(true);
     for (const i of range(31, 40)) expect(map.has(`n${i}`)).toBe(false);
     expect(map.get('n3').pinned).toBe(false);
+  });
+
+  it('pressing a note plays every playing in turn; a note nobody played is not a press, even if the pairing had it', () => {
+    const map = clicksFromAlignment(attempts, { aligner: 'jumps', audio, jumps });
+    const sounds = attempts.map((a) => a.played).filter(Boolean);
+    const twice = pressesOf(map.get('n16'), sounds);
+    expect(twice).toHaveLength(2);
+    expect(twice.map((p) => p.at)).toEqual(map.get('n16').times);
+    expect(pressesOf({ start: sounds[2].start, times: [sounds[2].start] }, sounds)[0].sound).toBe(sounds[2]);
+    expect(pressesOf({ start: sounds[2].start + 0.05, times: [] }, sounds)[0].sound).toBeNull();
+    expect(pressesOf(map.get('n35'), sounds)).toEqual([]);
+    expect(pressesOf({ start: 9.5, times: [2, 9.5], pinned: true }, sounds)).toEqual([{ at: 9.5, sound: null }, { at: 2, sound: null }]);
   });
 
   it('a note the player put somewhere by hand stays there', () => {

@@ -730,6 +730,16 @@ function estimateOf(heard, notes) {
   return estimateTimes({ positions: notes.map((n) => n.onsetBeats), times }).map(({ start, estimated }, k) => ({ start, estimated, paired: times[k] }));
 }
 
+// What pressing a note does under `aligner: 'jumps'`, one entry per playing in the order they were played: { at, sound },
+// sound = the heard note that begins exactly there, or null (a moment). Empty: nobody played it, so it is not a press.
+export function pressesOf(click, played = []) {
+  if (!Number.isFinite(click?.start)) return [];
+  const times = click.times?.length ? [...click.times] : [click.start];
+  const first = times.indexOf(click.start);
+  if (first > 0) times.push(...times.splice(0, first));
+  return times.map((at) => ({ at, sound: (!click.pinned && played.find((n) => Math.abs(n.start - at) < 1e-3)) || null }));
+}
+
 // The same, for the MusicXML notation view, where the pairing comes straight
 // from alignScore (no bridge, no heads). Returns Map scoreNoteId -> { start,
 // estimated } for every note of the first pass between the first and the last

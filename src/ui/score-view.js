@@ -16,7 +16,7 @@ import { palette } from './theme.js';
 import { intonationHue, intonationTone } from './chart-utils.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { reconcile } from '../analysis/score-map.js';
-import { clicksFromAlignment } from '../analysis/scan-sync.js';
+import { clicksFromAlignment, pressesOf } from '../analysis/scan-sync.js';
 import { repairForEngraving } from '../analysis/musicxml-repair.js';
 
 let osmdModulePromise = null;
@@ -430,7 +430,11 @@ export function paint(view, {
     const uncertain = !!click?.uncertain && !!onFixNote;
     const pinned = !!click?.pinned;
     const moment = estimated || pinned;
-    if (onPickNote && (moment || attempt?.played)) {
+    // with the path that jumps (analysis/jump-path.js) the click says what was played, not the pairing: every playing of the
+    // note in turn, and a note it found nobody played is not a press, whatever the pairing gave it
+    const presses = onPickNote && clickOptions?.aligner === 'jumps' ? pressesOf(click, playedNotes) : null;
+    let press = 0;
+    if (onPickNote && (presses ? presses.length : moment || attempt?.played)) {
       element.style.cursor = 'pointer';
       if (estimated) {
         element.setAttribute('data-estimated', 'true');
@@ -449,7 +453,11 @@ export function paint(view, {
       // reader (score-tab.js), and picking a note is not asking for that.
       element.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (moment) onPickNote({ ...(attempt ?? {}), played: nearestPlayed(click.start) }, { atTime: click.start, estimated: true });
+        if (presses) {
+          const { at, sound } = presses[press++ % presses.length];
+          if (sound) onPickNote({ ...(attempt ?? {}), played: sound });
+          else onPickNote({ ...(attempt ?? {}), played: nearestPlayed(at) }, { atTime: at, estimated: true });
+        } else if (moment) onPickNote({ ...(attempt ?? {}), played: nearestPlayed(click.start) }, { atTime: click.start, estimated: true });
         else onPickNote(attempt);
         // The second half of the fix is the player's: the page has said where it THINKS the note is.
         if ((uncertain || pinned) && onFixNote) {
