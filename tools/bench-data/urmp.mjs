@@ -8,21 +8,29 @@
 // over whole octaves and semitones and, if the whole part fits only there, applied to the SCORE so scoreNotes are sounding pitches; it is listed.
 // The players conducted themselves to a piano video, so rhythm here follows the score: this is the INSTRUMENT COVERAGE test, not the free-rhythm one.
 // Performers are not named in the dataset, so the split is by PIECE TITLE only (all versions of a title stay together).
-import { DATA, join, existsSync, readdirSync, readFileSync, readMidi, scoreNotesOf, pairByPitch, hzToMidi, median, auditLabels, attachAudit, writeItem, writeSplitSection, verdict, hash, r3 } from './common.mjs';
+import { DATA, join, existsSync, readdirSync, readFileSync, readMidi, scoreNotesOf, pairByPitch, hzToMidi, median, auditLabels, attachAudit, writeItem, dropItem, writeSplitSection, verdict, hash, r3 } from './common.mjs';
 import { statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 const ROOT = join(DATA, 'urmp/Dataset');
 const NAME = { vn: 'violin', va: 'viola', vc: 'cello', db: 'double bass', fl: 'flute', ob: 'oboe', cl: 'clarinet', sax: 'saxophone', bn: 'bassoon', tpt: 'trumpet', hn: 'horn', tbn: 'trombone', tba: 'tuba' };
 const titles = [...new Set(['Jupiter', 'Sonata', 'Dance', 'Allegro', 'Entertainer', 'GString', 'Spring', 'Jesus', 'March', 'Maria', 'Hark', 'Waltz', 'Surprise', 'Nocturne', 'Pavane', 'Rejouissance', 'Pirates', 'King', 'Fugue', 'Slavonic', 'Elise', 'Rondeau', 'Jerusalem', 'Miserere', 'Arioso', 'Chorale', 'K515'])].sort((a, b) => hash(a) - hash(b));
 const SPLIT = Object.fromEntries(titles.map((t, i) => [t, i % 2 ? 'exam' : 'design']));
+// A player's stem is reused in several versions of a piece (the tuba of 22 is the tuba of 23). The second and later uses are dropped: one recording, one item.
+const seen = new Map(), dups = [];
 const log = [], lines = [], pending = [];
 for (const d of readdirSync(ROOT).filter((x) => /^\d\d_/.test(x)).sort()) {
   const [num, title, ...ins] = d.split('_'); const dir = join(ROOT, d); const files = readdirSync(dir);
-  const mid = files.find((f) => /^Sco_.*\.mid$/.test(f)); const need = ins.map((c, i) => [`AuSep_${i + 1}_${c}_${num}_${title}.wav`, `Notes_${i + 1}_${c}_${num}_${title}.txt`]);
+  const mid = files.find((f) => /^Sco_.*\.mid$/.test(f)); // Files are found by track NUMBER: folder 15 says tbn for track 3 and its files say tpt. The folder's (and the score's) instrument is kept.
+  const pick = (kind, i, ext) => files.find((f) => f.startsWith(`${kind}_${i + 1}_`) && f.endsWith(ext)) ?? `${kind}_${i + 1} missing`;
+  const need = ins.map((c, i) => [pick('AuSep', i, '.wav'), pick('Notes', i, '.txt')]);
   const have = need.filter(([a, b]) => files.includes(a) && files.includes(b));
   const fresh = files.length && Date.now() - Math.max(...files.map((f) => statSync(join(dir, f)).ctimeMs)) < 90000; // still being unpacked
   if (!mid || have.length < need.length || fresh) { pending.push(`${d} (${have.length}/${need.length} tracks${mid ? '' : ', no score yet'}${fresh ? ', still unpacking' : ''})`); continue; }
   const tracks = readMidi(join(dir, mid)).tracks.filter((t) => t.notes.length); const bad = tracks.length < ins.length;
   ins.forEach((code, i) => {
+    const key = createHash('sha1').update(readFileSync(join(dir, need[i][1]))).digest('hex'); const id = `urmp-${num}-${i + 1}-${code}`;
+    if (seen.has(key)) { dups.push(`${id} = ${seen.get(key)}`); dropItem('urmp', id); return; }
+    seen.set(key, id);
     const lab = readFileSync(join(dir, need[i][1]), 'utf8').trim().split(/\r?\n/).map((l) => l.trim().split(/\s+/).map(Number)).filter((r) => r.length >= 3 && r.every(Number.isFinite)).map((r) => ({ start: r[0], raw: hzToMidi(r[1]), end: r[0] + r[2] }));
     const tune = median(lab.map((l) => l.raw - Math.round(l.raw))); const played = lab.map((l) => l.raw - tune);
     // The track in the player's position is the part; only if it does not fit is another track tried (and said so).
@@ -37,5 +45,5 @@ for (const d of readdirSync(ROOT).filter((x) => /^\d\d_/.test(x)).sort()) {
   });
   if (bad) log.push(`${d}: fewer score tracks (${tracks.length}) than players (${ins.length})`);
 }
-console.log(log.join('\n')); console.log(`PENDING ${pending.length}: ${pending.join(', ')}`);
-writeSplitSection('urmp', `## urmp\nSplit by PIECE TITLE (titles ordered by sha256, alternating design/exam; versions of one title stay together). Performers are unnamed in the dataset, so a player may appear on both sides.\nDesign titles: ${titles.filter((t) => SPLIT[t] === 'design').join(', ')}.\nExam titles: ${titles.filter((t) => SPLIT[t] === 'exam').join(', ')}.\n${lines.join('\n')}\nPending (folder not downloaded yet): ${pending.length}`);
+console.log(log.join('\n')); console.log(`same recording as an earlier track, dropped (${dups.length}): ${dups.join(', ')}`); console.log(`PENDING ${pending.length}: ${pending.join(', ')}`);
+writeSplitSection('urmp', `## urmp\nSplit by PIECE TITLE (titles ordered by sha256, alternating design/exam; versions of one title stay together). Performers are unnamed in the dataset, so a player may appear on both sides.\nDesign titles: ${titles.filter((t) => SPLIT[t] === 'design').join(', ')}.\nExam titles: ${titles.filter((t) => SPLIT[t] === 'exam').join(', ')}.\n${lines.join('\n')}\nSame stem reused in another version, dropped: ${dups.join(', ') || 'none'}.\nPending (folder not downloaded yet): ${pending.length}`);
