@@ -6740,7 +6740,7 @@ Bach @100 92.7 -> 93.0. Leak 0 of 185195. CPU of `frameEvidence` halves (1.2 -> 
 WORSE BY THE TABLE: rhythm07 RIGHT0 70.5 -> 67.0 (@50z 58.2 -> 65.3), head RIGHT0 -2.3 and @100 -1.1, skip RIGHT0 -0.5, mid @50z
 -2.9 and @100 -1.2, rhythm03 @50z -2.2, restart @100 -0.4, rubato @100 -0.5. The signed median moves 4-10 ms later on those, and a set's RIGHT0 is read at
 its own median; with ONE common delay taken off both runs RIGHT is up on every set (+0.8 to +15.9, rhythm07 +3.3 to +3.6; window = the note's own length); @50 so read is down on head -1.3 and mid -0.9. The
-@100 drops are real and small. REAL FAST: mn-plain under 100 ms WORSE (77.7 -> 73.9, 238 notes, mostly ornaments), urmp under
+@100 drops are real and small. REAL FAST: mn-plain under 100 ms WORSE (77.7 -> 73.9, 238 notes), urmp under
 100 ms better (91.8 -> 93.2, RIGHT 58.5 -> 86.0), Bach the same: "very fast works" still cannot be said.
 TRIED AND NOT KEPT: the short frame only where the events come closer than 0.15 / 0.25 / 0.4 s (twice the time, urmp +0.6 /
 +1.5 / +5.6 instead of +11.7); only in the gaps, or only at the anchors (gaps alone gets most of it at more than twice the time); the mean of both frames;
