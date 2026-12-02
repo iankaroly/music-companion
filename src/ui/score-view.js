@@ -422,7 +422,7 @@ export function paint(view, {
     // clicksFromAlignment). It is an ESTIMATE and is marked as one, because a
     // click that looks exact and is not would be the plausible lie again. Only
     // here, on a part imported as MusicXML, where each notehead is known by
-    // construction; a photographed page has no note-level press (owner's call).
+    // construction; a photographed page has its own press (ui/note-press.js).
     const click = onPickNote ? clicks.get(scoreNoteId) : null;
     const estimated = !!click?.estimated;
     // LOW CONFIDENCE: placed without a clean sound of its own and not vouched for by the audio. Marked with a

@@ -68,8 +68,13 @@ export function fillScreen(band, room, crop, size, target) {
     rect.x = Math.min(edge.x1 - want, Math.max(edge.x0, rect.x - (want - rect.w) / 2));
     rect.w = want;
   } else if (aspect > target) {
-    const want = Math.min(Math.max(rect.h, room.y1 - room.y0), rect.h * (aspect / target));
-    rect.y = Math.min(room.y1 - want, Math.max(room.y0, rect.y - (want - rect.h) / 2));
+    // The room is never less than the band itself. Two systems whose boxes overlap (low notes over the next line's
+    // slurs) put the room's edge INSIDE the band, and the band was moved to fit it, off the head of a page with no
+    // margin: the picture was clipped to the paper and the marks were not, so every ring sat off its note.
+    const y0 = Math.min(room.y0, band.y);
+    const y1 = Math.max(room.y1, band.y + band.h);
+    const want = Math.min(y1 - y0, rect.h * (aspect / target));
+    rect.y = Math.min(y1 - want, Math.max(y0, rect.y - (want - rect.h) / 2));
     rect.h = want;
   }
   return rect;

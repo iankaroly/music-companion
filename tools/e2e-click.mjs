@@ -5,13 +5,15 @@
 //   npm run sync:e2e -- --set design           one split       --only 2218      one recording
 //   npm run sync:e2e -- --cond vector,photo    page kinds (vector raster photo-soft photo suite)
 //   npm run sync:e2e -- --look <dir>           PNGs of the page the app read, with the heads found and missed drawn on it
-//   npm run sync:e2e -- --shipped              only: what on a scanned page takes a press in the app as shipped
+//   npm run sync:e2e -- --shipped              only: presses on printed notes in the app as shipped, what sounds and what is
+//                                              said (tools/e2e-press.mjs); --cond vector,photo  --shots <dir>  --port 5201
 //   npm run sync:e2e -- --reread / --rehear    throw away the cached page readings / heard notes
 //   npm run sync:e2e -- --no-worth             skip the repairs, which are most of the running time
 //   npm run sync:e2e -- --json <file>          every number as JSON; --from a.json,b.json prints the tables from saved runs
 //
 // WHAT A TAP IS HERE, and what is the app and what is not
-//   The app as shipped takes NO press on a scanned page (--shipped proves it in the DOM), so its own number is 0.
+//   Until wave 2 the app as shipped took NO press on a scanned page. It does now (--shipped counts the sounds); the share
+//   of taps that are right is still bounded by the pairing's refusals, which these routes measure.
 //   The routes below are the code the app already has, joined in the smallest way a press could be:
 //     marks      scan-view.js pairNotes + scan-sync.js syncTake: the moment of the sound paired to that head
 //     est-old    the same + scan-sync.js clickTimesOf (a head without a sound is placed by its neighbours)
@@ -53,6 +55,7 @@ import { syncTake, clickTimesOf, clicksFromAlignment } from '../src/analysis/sca
 import { headsOf, pairNotes } from '../src/ui/scan-view.js';
 import { frameEvidence } from '../src/analysis/gap-path.js';
 import { barAtPoint } from '../src/analysis/bar-map.js';
+import { pressCheck } from './e2e-press.mjs';
 
 const argv = process.argv.slice(2);
 const has = (n) => argv.includes(`--${n}`);
@@ -246,6 +249,7 @@ async function readIn(page, { b64, kind, heads, look }) {
       }
       payload = { source: 'photos', pages: files };
     }
+    window.__payload = payload;
     const t0 = performance.now();
     const { layout, crops } = await readPages(payload);
     const ms = Math.round(performance.now() - t0);
@@ -292,42 +296,6 @@ async function pressBars(page, layout, notes) {
     sync.destroy(); box.remove();
     return res;
   }, { layout, notes: notes.filter((n) => Number.isFinite(n.midi)) });
-}
-
-// --- the shipped app's own press targets on a scanned page -----------------
-async function shippedPresses(page, layout, notes, b64) {
-  await page.evaluateHandle(async ({ layout, notes, b64 }) => {
-    const { showScanScore } = await import('/src/ui/scan-view.js');
-    const score = await import('/src/ui/score.js');
-    const box = document.createElement('div');
-    box.style.width = '900px';
-    document.body.append(box);
-    const data = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer;
-    const view = await showScanScore(box, { payload: { source: 'pdf', data }, layout, notes });
-    window.__e2e = { box, view, barSync: score.barSyncOn() };
-    return box;
-  }, { layout, notes, b64 });
-  const client = await page.createCDPSession();
-  const listeners = async (expr) => {
-    const { result: r } = await client.send('Runtime.evaluate', { expression: expr });
-    if (!r.objectId) return null;
-    const { listeners: ls } = await client.send('DOMDebugger.getEventListeners', { objectId: r.objectId });
-    return ls.map((l) => l.type);
-  };
-  const out = await page.evaluate(() => {
-    const { box, view, barSync } = window.__e2e;
-    const css = (el) => (el ? getComputedStyle(el).pointerEvents : null);
-    return { barSync, rings: box.querySelectorAll('.scan-note').length, quiet: box.querySelectorAll('.scan-quiet').length, boxes: box.querySelectorAll('.scan-bar').length,
-      placed: view.pairing.placed, why: view.pairing.why ?? null, ringPointer: css(box.querySelector('.scan-note')), quietPointer: css(box.querySelector('.scan-quiet')) };
-  });
-  out.onRing = await listeners("window.__e2e.box.querySelector('.scan-note')");
-  out.onQuiet = await listeners("window.__e2e.box.querySelector('.scan-quiet')");
-  out.onCanvas = await listeners("window.__e2e.box.querySelector('canvas')");
-  out.onLayers = await listeners("window.__e2e.box.querySelector('.scan-marks:not(.quiet)')");
-  out.onPage = await listeners("window.__e2e.box.querySelector('.scan-page')");
-  out.onWrap = await listeners("window.__e2e.box.querySelector('.scan-score')");
-  await page.evaluate(() => { window.__e2e.view.destroy(); window.__e2e.box.remove(); });
-  return out;
 }
 
 // --- routes ----------------------------------------------------------------
@@ -501,17 +469,20 @@ else { log(`hearing the takes (${recs.length})…`); await hearAll(recs); }
 const app = has('from') ? { close: async () => {} } : await openApp();
 try {
   if (has('shipped')) {
-    const rec = recs[0];
-    const b64 = readFileSync(join(SHEETS, `parts/${rec}-vector.pdf`)).toString('base64');
-    const r = await readIn(app.page, { b64, kind: 'vector', heads: [], look: false });
-    const played = JSON.parse(readFileSync(heardFile(rec), 'utf8'));
-    log(`\nTHE APP AS SHIPPED, a scanned page with a take on it (${rec}): what takes a press`);
-    log(JSON.stringify(await shippedPresses(app.page, r.layout, played, b64), null, 2));
-    // the real take may be refused, and then there are no rings to ask about: the page's own first 60 heads, played in order
-    const made = headsOf(r.layout).slice(0, 60).map((h, i) => ({ midi: h.midi ?? h.matchMidi, start: i * 0.4, end: i * 0.4 + 0.35, cents: 0 })).filter((n) => finite(n.midi));
-    log('the same page with a take made from its own heads, so that rings are drawn:');
-    log(JSON.stringify(await shippedPresses(app.page, r.layout, made, b64), null, 2));
-    await app.close(); rmSync(join(tmpdir(), `e2e-click-vite-${process.pid}`), { recursive: true, force: true }); process.exit(0);
+    const rec = recs[0]; const R = truth.recs[rec]; const S = truth.suites[R.suite];
+    const mine = new Set(R.mvs);
+    const truthHeads = S.heads.filter((h) => R.pages.includes(h.page) && mine.has(h.mv)).map((h) => ({ ...h, p: R.pages.indexOf(h.page) }));
+    const bad = [];
+    for (const kind of has('cond') ? CONDS : ['vector', 'photo']) {
+      const b64 = readFileSync(join(SHEETS, `parts/${rec}-${kind === 'raster' ? 'raster' : 'vector'}.pdf`)).toString('base64');
+      const read = await readIn(app.page, { b64, kind, look: false, heads: truthHeads.map((h) => ({ p: h.p, x: h.fx, y: h.fy, dx: h.spx, dy: h.sp })) });
+      log(`\nTHE APP AS SHIPPED, ${rec} ${kind}: presses on printed notes, a take played from the truth`);
+      const res = await pressCheck(app.page, { kind, read, truthHeads, shots: flag('shots', null), log });
+      for (const [k, v] of Object.entries(res)) { if (Array.isArray(v)) { const n = v.filter((r) => !r.ok).length; if (n) bad.push(`${kind} ${k}: ${n} of ${v.length}`); } else if (!v.ok) bad.push(`${kind} ${k}: ${(v.failed ?? ['failed']).join(', ')}`); }
+      if (has('json')) writeFileSync(`${flag('json')}.${kind}.json`, JSON.stringify(res, null, 1));
+    }
+    log(bad.length ? `\nNOT RIGHT:\n  ${bad.join('\n  ')}` : '\nevery press answered right');
+    await app.close(); rmSync(join(tmpdir(), `e2e-click-vite-${process.pid}`), { recursive: true, force: true }); process.exit(bad.length ? 1 : 0);
   }
   for (const rec of recs) {
     const R = truth.recs[rec]; const S = truth.suites[R.suite];

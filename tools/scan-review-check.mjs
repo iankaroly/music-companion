@@ -145,7 +145,7 @@ const review = await page.evaluate(async ({ scoreId, recId }) => {
     pagesShown: document.querySelectorAll('#score-stage .scan-page').length,
     canvasWide: document.querySelector('#score-stage .scan-page canvas')?.width ?? 0,
     notes: notes.length,
-    // A note has to be big enough to press with a finger.
+    // A ring has to be big enough to see.
     // …on the page being SHOWN. The review turns pages now rather than
     // stacking them (scan-view.js), and a mark on a page nobody is looking at
     // has no box at all — measuring it says 0 and means nothing.
@@ -181,9 +181,11 @@ check('recording against a scan does NOT throw you into the full-screen reader',
 check('the photograph is in the review, drawn from the real pages',
   review.pagesShown >= 1 && review.canvasWide > 300,
   `${review.pagesShown} pages shown, canvas ${review.canvasWide}px`);
-check('every note played is a live control on the page',
-  review.notes === 50, `${review.notes} clickable notes for 50 played`);
-check('and each is big enough for a finger', review.smallest >= 22,
+check('every note played has its ring on the page',
+  review.notes === 50, `${review.notes} rings for 50 played`);
+// The ring is a mark; the finger-sized target is the page's own hit test (note-press.js), measured in
+// `npm run sync:e2e -- --shipped`.
+check('and each is big enough to see', review.smallest >= 11,
   `smallest ${review.smallest}px`);
 check('they are coloured by how the note landed',
   review.tones.length > 1, `tones: ${review.tones.join(', ')}`);

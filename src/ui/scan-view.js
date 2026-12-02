@@ -29,8 +29,12 @@ import { intonationHue } from './chart-utils.js';
 import { findStart } from '../analysis/scan-align.js';
 import { alignScore } from '../analysis/align-score.js';
 import { syncTake } from '../analysis/scan-sync.js';
+import { scanClicks } from '../analysis/scan-clicks.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { stopWrittenPitch } from '../audio/written-pitch.js';
+import {
+  NOT_FOUND, NO_RECORDING, createNoteKeys, headLabel, nearestHead, pressReach, sayAt,
+} from './note-press.js';
 
 // Every notehead the page reader found, in reading order, carrying the page it
 // is on and the staff space it was measured against.
@@ -812,27 +816,24 @@ export function writtenPitchSay(head) {
 // this whole task is about is impossible here rather than merely avoided. Any
 // future edit that wants to play "something" for one of these has to widen
 // this signature first, which is a thing a reviewer can see in a diff.
-// A MARK, NOT A CONTROL — and that is the change, not an oversight.
+// A MARK, STILL — the press belongs to the PAGE, not to the mark.
 //
-// These used to be buttons: press a notehead nobody played and hear the pitch
-// printed there, synthesised. It is gone from the scanned page at his asking:
-// "I don't want to be able to press the note head. If you press the note head,
-// I just want to start at the beginning of that bar… No going to individual
-// notes, because I know that's not possible."
+// These used to be buttons, and the press was taken out at his asking: "I don't
+// want to be able to press the note head. If you press the note head, I just
+// want to start at the beginning of that bar… No going to individual notes,
+// because I know that's not possible." The failures behind it were real
+// (`score:hear`: pressing head 116 lit 121, 122 and 123).
 //
-// He is right that it is not possible, and the two failures `score:hear` had
-// been reporting say so with numbers: pressing head 116 lit heads 121, 122 and
-// 123. A photograph gives the reader roughly one notehead where the paper has
-// one, but not reliably THE one, so a note-level control on a scan is a control
-// that is confidently about the wrong note some of the time. A bar is a
-// rectangle and is not wrong.
+// THE GOAL HAS SINCE BEEN SAID THE OTHER WAY ROUND — "click on any part or note
+// and the audio will follow" — so a press on a printed note is back, as ONE
+// listener on the page that asks which head was nearest (see `pressed` in
+// showScanScore and note-press.js). The elements here take no press of their
+// own, which is what stops two finger-sized boxes over two close notes from
+// stealing each other's.
 //
-// The rings STAY, because as a mark they are exactly right — green where you
-// were in tune, hollow where you never played it — and none of that depends on
-// being able to press them. What went is the press.
-//
-// (The notation review is untouched: a part imported as MusicXML knows which
-// note is which by construction, and there a note-level control is honest.)
+// What is sounded is the RECORDING at that head's time, or nothing at all and
+// the words "not found in this take". No synthesised pitch: that was an answer
+// to a different question.
 function silentMarkers(layer, heads, indices) {
   const nodes = [];
   for (const at of indices) {
@@ -853,7 +854,11 @@ function silentMarkers(layer, heads, indices) {
   return nodes;
 }
 
-export async function showScanScore(container, { payload, layout, notes } = {}) {
+// `play` is the app's one way into the take (report.js:playTakeFrom): seconds in,
+// false when there is no take loaded. Handed in rather than imported, because
+// this file is read by node and that one is wound round the page. Without it
+// the page is a picture with rings on it, as it was.
+export async function showScanScore(container, { payload, layout, notes, play = null } = {}) {
   const played = notes ?? [];
   const heads = headsOf(layout);
   const pairing = pairNotes(heads, played);
@@ -877,6 +882,16 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
   // twenty pages the take was on, and nineteen blank photographs under a
   // refusal is not a review either.
   const refused = !pairing.marks.length;
+
+  // Where a press on each head goes. Worked out once and after the page is on
+  // the screen: it fits a line round every head (MEASURED 224 ms for 600 heads
+  // on this laptop, several times that on a phone), and nothing needs it until
+  // the first press or the first dotted ring.
+  let clicksMade = null;
+  const clicksNow = () => {
+    clicksMade ??= scanClicks({ heads, bridge });
+    return clicksMade;
+  };
 
   const pages = await openPaper(payload);
   const wrap = document.createElement('div');
@@ -902,6 +917,7 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
   // and the light has to become an element.
   const byHead = new Map();
   const quietNodes = [];
+  const quietByHead = new Map();
 
   // The unplayed noteheads that get a control, as indices into `heads`.
   //
@@ -999,8 +1015,8 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
 
     for (const mark of pairing.marks) {
       if (mark.page !== index) continue;
-      // A mark and not a control — see the note on silentMarkers. Every tap on
-      // a scanned page goes to the bar under it.
+      // A mark and not a control — see the note on silentMarkers. The press is
+      // the page's.
       const dot = document.createElement('span');
       dot.className = 'scan-note';
       dot.style.left = `${(mark.x * 100).toFixed(3)}%`;
@@ -1018,6 +1034,22 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
     }
   }
 
+  // A PLACE THAT IS A GUESS WEARS THE SAME SMALL DOTTED RING AS ON NOTATION
+  // (score-view.js): a head with no clean sound of its own, put where the notes
+  // either side of it say. Off the main path — see clicksNow.
+  let guessing = false;
+  function markGuesses(nodesNow) {
+    if (!guessing) return;
+    const clicks = clicksNow();
+    for (const node of nodesNow) {
+      const click = clicks[Number(node.dataset.head)];
+      if (!click?.estimated || node.dataset.estimated) continue;
+      node.dataset.estimated = 'true';
+      const said = node.getAttribute('aria-label');
+      node.setAttribute('aria-label', `${said ? `${said}, ` : ''}position in the recording estimated`);
+    }
+  }
+
   const drew = new Set();
   const quieted = new Set();
   async function paint(index) {
@@ -1025,11 +1057,14 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
     if (!holder) return;
     if (!quieted.has(index)) {
       quieted.add(index);
-      quietNodes.push(...silentMarkers(
+      const made = silentMarkers(
         quiets[index],
         heads,
         [...quietWanted].filter((at) => heads[at]?.page === index),
-      ));
+      );
+      quietNodes.push(...made);
+      for (const node of made) quietByHead.set(Number(node.dataset.head), node);
+      markGuesses(made);
     }
     if (drew.has(index)) return;
     drew.add(index);
@@ -1087,8 +1122,106 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
     wrap.append(pager);
   }
 
+  // --- pressing a note -------------------------------------------------------
+  //
+  // ONE LISTENER PER PAGE, and it is `click`: the browser has already decided it
+  // was not a scroll, a pinch or the end of a drag, and a click is what unlocks
+  // sound on a phone. The elements over the page (rings, dashed heads) take no
+  // press themselves, so every one of them lands here.
+  const headsOn = Array.from({ length: total }, () => []);
+  for (const [at, head] of heads.entries()) headsOn[head?.page]?.push(at);
+
+  const spot = (at, box) => ({ at, x: heads[at].x * box.width, y: heads[at].y * box.height });
+
+  function headUnder(index, e, pointerType) {
+    const box = holders[index].getBoundingClientRect();
+    const here = headsOn[index];
+    if (!box.width || !here.length) return null;
+    const clicks = clicksNow();
+    const reach = pressReach(pointerType, (heads[here[0]].space ?? 0) * box.height);
+    return nearestHead(
+      here.map((at) => ({ ...spot(at, box), timed: clicks[at] !== null })),
+      e.clientX - box.left,
+      e.clientY - box.top,
+      reach,
+    )?.at ?? null;
+  }
+
+  // Answered on the spot, before the audio is: a page that sits still under a
+  // press reads as a press that did not land.
+  function flash(at) {
+    const node = byHead.get(at) ?? quietByHead.get(at);
+    if (!node) return;
+    node.classList.remove('pressed');
+    void node.offsetWidth;   // so a second press on the same note flashes again
+    node.classList.add('pressed');
+  }
+
+  function pressHead(at) {
+    const click = clicksNow()[at];
+    const index = heads[at].page ?? 0;
+    const box = holders[index].getBoundingClientRect();
+    const { x, y } = spot(at, box);
+    // NO TIME IS NOT THE NEAREST TIME. Nothing is played and it says why.
+    if (!click) { sayAt(holders[index], NOT_FOUND, x, y); return false; }
+    flash(at);
+    if (play(click.start) === false) { sayAt(holders[index], NO_RECORDING, x, y); return false; }
+    return true;
+  }
+
+  let keys = null;
+  if (play) {
+    for (const [index, holder] of holders.entries()) {
+      let down = null;
+      holder.addEventListener('pointerdown', (e) => {
+        down = { x: e.clientX, y: e.clientY, type: e.pointerType };
+      });
+      holder.addEventListener('click', (e) => {
+        const from = down;
+        down = null;
+        // A drag that ends on the page it started on is a click to the browser
+        // and not to the hand.
+        if (from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > 10) return;
+        const at = headUnder(index, e, e.pointerType || from?.type || 'mouse');
+        if (at === null) return;
+        e.stopPropagation();
+        pressHead(at);
+      });
+      // The hand says it can be pressed, where it can.
+      holder.addEventListener('pointermove', (e) => {
+        if (e.pointerType !== 'mouse' || e.buttons) return;
+        holder.style.cursor = headUnder(index, e, 'mouse') === null ? '' : 'pointer';
+      });
+    }
+    if (heads.length) {
+      keys = createNoteKeys({
+        indices: () => headsOn.flat(),
+        label: (at) => headLabel(heads[at], clicksNow()[at]),
+        press: pressHead,
+        // On this page's first note that plays: the reader finds heads in a
+        // title too, and those are first.
+        start: (at) => (heads[at]?.page === shown ? at
+          : headsOn[shown].find((i) => clicksNow()[i]) ?? headsOn[shown][0] ?? null),
+        place: (at, button) => {
+          const index = heads[at].page ?? 0;
+          if (index !== shown) showPage(index);
+          const had = document.activeElement === button;
+          if (button.parentNode !== holders[index]) {
+            holders[index].append(button);
+            if (had) button.focus({ preventScroll: true });
+          }
+          button.style.left = `${(heads[at].x * 100).toFixed(3)}%`;
+          button.style.top = `${(heads[at].y * 100).toFixed(3)}%`;
+          button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        },
+      });
+    }
+  }
+
   // Landing where the take is, not at the front of the part.
   await showPage(wanted[0] ?? 0);
+  // …and the keyboard starts there too.
+  if (keys) holders[shown].append(keys.button);
 
   // The rings, by the notehead they are ON rather than by the note that was
   // played — which is what the playhead needs, because the bridge answers
@@ -1107,10 +1240,24 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
     if (!byHead.has(span.headIndex)) byHead.set(span.headIndex, dot);
   }
 
+  let gone = false;
+  if (play && bridge.placed) {
+    setTimeout(() => {
+      if (gone) return;
+      guessing = true;
+      markGuesses([...nodes, ...quietNodes]);
+    }, 60);
+  }
+
   return {
     pages: nodes,
     pairing,
     bridge,
+    heads,
+    // Where a press on each head goes, or null: what the page will do, asked
+    // rather than inferred from what it drew.
+    get clicks() { return clicksNow(); },
+    press: pressHead,
     // The part, page by page. `showPage` is how a check turns one and how
     // anything else ever will; `page` is the one being looked at.
     pageCount: total,
@@ -1158,6 +1305,7 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
       return null;
     },
     destroy() {
+      gone = true;
       // A tone this view started outlives this view otherwise: it is a
       // timeout, not a button, so nothing else would ever switch it off.
       stopWrittenPitch();

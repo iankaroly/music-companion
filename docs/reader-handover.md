@@ -315,6 +315,31 @@ any two goes; calling it an improvement would make every session look like
 progress, and a practice tool that cannot say "not measurably" is one that
 flatters.
 
+## A PRESS ON A PRINTED NOTE — back on the page, and what it goes by
+
+A press on a notehead of a scanned page seeks the take to it, in the review and in the full-screen reader
+(`src/ui/note-press.js`, `src/analysis/scan-clicks.js`; `npm run sync:e2e -- --shipped` presses real pages and counts the
+sounds). The August decision was the opposite ("No going to individual notes"); the goal since is any note. The bar layer
+stays off.
+
+- **One hit test, not a target per ring.** Nearest head within a finger (22 px, mouse 12); a head with no time is never
+  handed to the neighbour that has one: it says "Not found in this take" and plays nothing.
+- **In the reader the page turn keeps its zones.** In the outer thirds and the top strip a press must be within 10 px of a
+  head that HAS a time; anything else turns or raises the bars as before. Only while the take's marks are showing, never
+  while recording, on a locked page or with a tool in hand.
+- **`clickTimesOf` demotes on printed columns, and a phantom head moves them.** A take played exactly as printed had its
+  first twelve notes sent one note early (2217). A head whose sound matched its pitch exactly keeps its sound and is
+  marked as a guess. Design, refusals off, share of sure heads right: 58.9 -> 60.3 (vector), 53.4 -> 54.6 (photo). NOT
+  better: every heard head keeps its sound (57.0, 51.5); the ones near the line keep it (56.4-57.2, 50.3-51.9).
+- **The light on a photograph was never painted.** `soundingMark` was not in the dry layer's stamp, so the reader worked out
+  which note was lit and drew it only when something else spoilt the layer. And a note in the lower band of a cut page
+  turned back to the upper one.
+- **A page cut in two could show its first band 0.7% off the paper** (`bands.js`, where two systems' boxes overlap and the
+  page has no margin): the picture was clipped and the marks were not. On the photographed 2217 at desktop size only 6 of
+  20 aimed notes had ink under them; 20 of 20 now.
+- **It does not make takes agree with pages.** `pairNotes` still refuses nearly every real take on these pages, and there
+  every press says "Not found in this take".
+
 ## THE LATEST ROUND — THE SCAN, not the reader, and the three complaints it came from
 
 Nothing below this section moved. This round is about the pipe between the

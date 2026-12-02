@@ -1343,16 +1343,9 @@
     /* The marks sit in the same box as the picture and are placed in
        fractions of it, so they cannot drift from the music at any width. */
     .scan-marks { position: absolute; inset: 0; }
-    /* THE BARS, for tapping, and they take EVERY tap on the page now.
-       They used to sit under the marks so that a ring — a note you played,
-       with something particular to say about it — answered where a finger
-       covered both. The rings have stopped answering: on a photograph the
-       reader finds roughly one notehead where the paper has one but not
-       reliably THE one, so a note-level control on a scan is about the wrong
-       note some of the time (`score:hear`: pressing head 116 lit 121, 122 and
-       123). "I don't want to be able to press the note head. If you press the
-       note head, I just want to start at the beginning of that bar."
-       So the marks are marks, and the bar under them is the control.
+    /* THE BARS, for tapping (bar layer, off: BAR_SYNC). The marks never take a
+       press themselves: a press on a note is one hit test over the whole page
+       (src/ui/note-press.js), so a neighbour's box cannot steal it.
        Invisible until there is a reason to see one: a page covered in boxes is
        a page you cannot read the music off. */
     /* Scoped to a page on purpose. Loose, this rule turns anything that
@@ -1420,25 +1413,27 @@
       width: var(--ring);
       aspect-ratio: 1.3;
       transform: translate(-50%, -50%);
-      /* At least a finger, whatever the page is being shown at: a notehead on
-         a page scaled to a phone is two millimetres across, and this is a
-         control. The ring you SEE is the border; the target is the box. */
-      min-width: 22px;
-      min-height: 22px;
+      /* A mark's size and not a target's. These had a 22 px floor because they
+         WERE the control; the press now belongs to the page and reaches a
+         finger's width whatever the ring is (note-press.js), and on a phone the
+         floor laid a row of overlapping hoops over the notes one was trying to
+         press. */
+      min-width: 11px;
+      min-height: 9px;
       padding: 0;
       border-radius: 50%;
       border: 2px solid currentColor;
       background: none;
-      cursor: pointer;
       color: var(--muted);
       transition: background 120ms, color 120ms;
     }
     .scan-note[data-tone="good"] { color: var(--good); }
     .scan-note[data-tone="sharp"] { color: var(--sharp); }
     .scan-note[data-tone="flat"] { color: var(--flat); }
-    /* Neither a ring nor a silent marker takes a press: they are marks on the
-       music, and the bar box over them is what a finger is for. No hover, no
-       press state — an affordance for something that does not happen. */
+    /* Neither a ring nor a silent marker takes a press OF ITS OWN: the page
+       under them does, and asks which head was nearest (scan-view.js). Two
+       finger-sized boxes round notes four pixels apart would each take the
+       other's press, whichever was drawn last. */
     .scan-note, .scan-quiet { pointer-events: none; }
     /* Lit by WEIGHT and a halo rather than by colour: the ring is already
        saying how the note landed, and a light that recoloured it would be two
@@ -1448,13 +1443,10 @@
       background: color-mix(in srgb, currentColor 22%, transparent);
       box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 28%, transparent);
     }
-    /* A notehead nobody played. It is a control — press it and the page says
-       so and sounds what is WRITTEN there, synthesised — but it is drawn as
-       faintly as a control can be and still be found: dashed, thin, and a
-       fraction of the ring's opacity. The rings are the take; these are the
-       page around it, and if they read as loudly as the rings the review stops
-       being about what was played. Neither layer takes a press any more; both
-       sit under the bars. */
+    /* A notehead nobody is known to have played, drawn as faintly as a mark can
+       be and still be found: dashed, thin, and a fraction of the ring's opacity.
+       The rings are the take; these are the page around it, and if they read as
+       loudly as the rings the review stops being about what was played. */
     .scan-marks.quiet { z-index: 0; }
     .scan-quiet {
       position: absolute;
@@ -1472,6 +1464,81 @@
       color: var(--muted);
       opacity: 0.42;
       transition: opacity 120ms, background 120ms;
+    }
+
+    /* The same small dotted ring an uncertain note wears on notation (see
+       .score-mark.unsure): its place in the recording is worked out from the
+       notes either side. Scaled with the ring, because a photograph on a phone
+       has noteheads smaller than the dot is. */
+    .scan-note[data-estimated] { opacity: 0.75; }
+    .scan-quiet[data-estimated] { opacity: 0.75; }
+    .scan-note[data-estimated]::after, .scan-quiet[data-estimated]::after {
+      content: '';
+      position: absolute;
+      left: 50%;
+      top: calc(100% + 2px);
+      width: clamp(3px, 45%, 0.42rem);
+      aspect-ratio: 1;
+      transform: translate(-50%, 0);
+      border: 1.5px dotted var(--muted);
+      border-radius: 50%;
+    }
+    /* The press, answered before the sound is. */
+    .scan-note.pressed, .scan-quiet.pressed { animation: note-press 420ms ease-out; }
+    @keyframes note-press {
+      from {
+        opacity: 1;
+        background: color-mix(in srgb, var(--primary) 35%, transparent);
+        box-shadow: 0 0 0 5px color-mix(in srgb, var(--primary) 35%, transparent);
+      }
+    }
+    /* What a press on a note with no place in the take comes back with. */
+    .note-say {
+      position: absolute;
+      z-index: 6;
+      transform: translateX(-50%);
+      padding: 0.3rem 0.7rem;
+      border-radius: 999px;
+      background: var(--surface-solid);
+      color: var(--ink);
+      border: 1px solid var(--line-strong);
+      box-shadow: 0 0.2rem 0.7rem rgb(var(--sh) / 0.18);
+      font-size: 0.8rem;
+      line-height: 1.3;
+      white-space: nowrap;
+      pointer-events: none;
+      transition: opacity 200ms ease-out;
+    }
+    .note-say.gone { opacity: 0; }
+    /* The one tab stop over the notes: invisible until a keyboard is on it, and
+       never in the way of a finger. */
+    .note-keys {
+      position: absolute;
+      z-index: 5;
+      width: 24px; height: 24px;
+      min-width: 0; min-height: 0;
+      padding: 0; border: 0; border-radius: 50%;
+      background: transparent;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      outline: none;
+    }
+    .note-keys:focus-visible { outline: 3px solid var(--primary); outline-offset: 1px; }
+    .note-ping {
+      position: absolute;
+      z-index: 3;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      border: 2px solid var(--primary);
+      background: color-mix(in srgb, var(--primary) 25%, transparent);
+      pointer-events: none;
+      animation: note-ping 420ms ease-out both;
+    }
+    @keyframes note-ping { to { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) {
+      .note-ping { animation: none; }
+      .scan-note.pressed, .scan-quiet.pressed { animation: none; box-shadow: 0 0 0 3px var(--primary); }
+      .note-say { transition: none; }
     }
 
     .scan-pairing { display: block; color: var(--muted); font-size: 0.76rem; margin-top: 0.25rem; }

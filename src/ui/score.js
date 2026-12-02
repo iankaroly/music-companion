@@ -25,6 +25,7 @@ import { showScore, paint } from './score-view.js';
 import { Pins, outlineOf } from '../analysis/click-correction.js';
 import { createClickFix, formatClock } from './click-fix.js';
 import { showScanScore } from './scan-view.js';
+import { playTakeFrom } from './report.js';
 import { openReader, standAside as readerStandAside, transpositionOf } from './reader.js';
 import { intonationBounds } from './chart-utils.js';
 import { takeStats } from '../analysis/score-history.js';
@@ -1289,6 +1290,8 @@ async function renderScanTab() {
       payload,
       layout: payload.layout,
       notes: ready.played,
+      // A press on a printed note seeks the one player to that note's time.
+      play: playTakeFrom,
     });
   } catch (err) {
     view = null;
@@ -1308,7 +1311,7 @@ async function renderScanTab() {
   // …AND IT IS OFF, ON PURPOSE, FOR THIS RELEASE. See BAR_SYNC.
   if (BAR_SYNC) try {
     const { attachBarSync } = await import('./bar-sync.js');
-    const { playTakeFrom, followPlayback } = await import('./report.js');
+    const { followPlayback } = await import('./report.js');
     const { saveBarAnchors } = await import('../store/db.js');
     // The marks belong to THIS take: an anchor is a second of one recording,
     // and yesterday's run of the same page was a different set of seconds. A
@@ -1452,11 +1455,8 @@ async function renderScanTab() {
   //
   // Inside the passage you played there are noteheads no note landed on —
   // either you skipped them, or the aligner could not place a note there. They
-  // are drawn, faintly, and they are pressable, and a mark on a page that
-  // nothing accounts for reads as a bug. Said in the same breath as what
-  // pressing one does, because the honest half of that answer is the surprising
-  // half: it sounds what is WRITTEN, synthesised, and never anything out of the
-  // recording — there is no recording of a note nobody played.
+  // are drawn, faintly, and a mark on a page that nothing accounts for reads as
+  // a bug.
   if (view.quiet > 0) {
     const line = el('score-tab-summary');
     if (line) {
@@ -1466,10 +1466,8 @@ async function renderScanTab() {
       // are now every head on the pages being shown that this take did not
       // play, not only the ones beside it. See the note above quietWanted.
       //
-      // The second half of this used to be "Press one to hear what is written
-      // there, synthesised" — an instruction, and a stale one: pressing a
-      // notehead on a scan does nothing at all any more, every tap on a page
-      // goes to the bar under it.
+      // Nothing about pressing is said here: a press on one that has a place in
+      // the recording plays it, and one that has none says so itself.
       extra.textContent = ` ${view.quiet} noteheads on these pages were not played in this take`
         + ' — the dashed ones.';
       line.append(extra);
