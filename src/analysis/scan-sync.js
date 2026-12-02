@@ -740,6 +740,20 @@ export function pressesOf(click, played = []) {
   return times.map((at) => ({ at, sound: (!click.pinned && played.find((n) => Math.abs(n.start - at) < 1e-3)) || null }));
 }
 
+// Where the fix opens for a note that has no time (a Map id -> seconds, for those only): at the sound the pairing gave it, or
+// else at the time of the nearest note in the score that has one, or else at the beginning. A place to look, not a time.
+export function lookFor(ids, clicks, soundOf = () => null) {
+  const times = ids.map((id) => clicks.get(id)?.start);
+  const out = new Map();
+  ids.forEach((id, k) => {
+    if (Number.isFinite(times[k])) return;
+    let at = soundOf(id);
+    for (let d = 1; !Number.isFinite(at) && d < ids.length; d++) at = [times[k - d], times[k + d]].find(Number.isFinite);
+    out.set(id, at ?? 0);
+  });
+  return out;
+}
+
 // The same, for the MusicXML notation view, where the pairing comes straight
 // from alignScore (no bridge, no heads). Returns Map scoreNoteId -> { start,
 // estimated } for every note of the first pass between the first and the last

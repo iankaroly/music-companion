@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { jumpClicks } from '../src/analysis/jump-path.js';
-import { clickTimesOf, clicksFromAlignment, pressesOf } from '../src/analysis/scan-sync.js';
+import { clickTimesOf, clicksFromAlignment, lookFor, pressesOf } from '../src/analysis/scan-sync.js';
 import { loadAligner, saveAligner, clickOptionsFor } from '../src/analysis/aligner-option.js';
 
 // A bowed-like tone (tests/gap-path.test.js), one voice, each note held to the next one; `pause` = silence after it.
@@ -227,6 +227,12 @@ describe('the option, in scan-sync.js and the app', () => {
     expect(pressesOf({ start: sounds[2].start + 0.05, times: [] }, sounds)[0].sound).toBeNull();
     expect(pressesOf(map.get('n35'), sounds)).toEqual([]);
     expect(pressesOf({ start: 9.5, times: [2, 9.5], pinned: true }, sounds)).toEqual([{ at: 9.5, sound: null }, { at: 2, sound: null }]);
+  });
+
+  it('a note with no time still has somewhere for the fix to open', () => {
+    const clicks = new Map([['b', { start: 2 }], ['e', { start: 5 }]]);
+    expect([...lookFor(['a', 'b', 'c', 'd', 'e', 'f'], clicks, (id) => (id === 'c' ? 3.3 : null))]).toEqual([['a', 2], ['c', 3.3], ['d', 5], ['f', 5]]);
+    expect([...lookFor(['a'], new Map())]).toEqual([['a', 0]]);
   });
 
   it('a note the player put somewhere by hand stays there', () => {
