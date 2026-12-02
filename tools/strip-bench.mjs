@@ -42,6 +42,7 @@ const queue = [...files];
 async function one() {
   const page = await browser.newPage();
   page.on('pageerror', (e) => console.log('  page error:', String(e).slice(0, 200)));
+  page.on('console', (m) => { if (/strip reader/.test(m.text())) console.log('  ', m.text().slice(0, 200)); });
   await page.goto(server.resolvedUrls.local[0], { waitUntil: 'load' });
   await new Promise((r) => setTimeout(r, 2000));
   while (queue.length) {

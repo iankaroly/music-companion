@@ -78,6 +78,12 @@ function opening(tokens) {
   }
   return found;
 }
+/** The line with its opening clef and key unread; every other token keeps its place. */
+export function withoutOpening(tokens) {
+  const first = tokens.findIndex((t) => ['note', 'grace', 'rest', 'multirest'].includes(kindOf(t)));
+  return tokens.map((t, i) => ((first < 0 || i < first) && (kindOf(t) === 'clef' || kindOf(t) === 'key') ? 'unread' : t));
+}
+
 const closing = (tokens, test, start) => tokens.reduce((now, t) => (test(t) ? t : now), start);
 
 /**

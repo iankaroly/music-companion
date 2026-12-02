@@ -8,8 +8,8 @@
 //
 // The page that comes out has exactly scan-read.js's shape. A staff that was named carries `named: true` and its heads
 // carry `midi` themselves; notesInOrder takes that and works nothing out from the clef and key.
-import { placeOf, staffPath, interp } from './strip-image.js';
-import { carryLines, notesOf, repaired } from './strip-tokens.js';
+import { placeOf, staffPath, interp, SIDE, LONG } from './strip-image.js';
+import { carryLines, notesOf, repaired, withoutOpening } from './strip-tokens.js';
 
 const CLEF_NAME = { 'clef-G2': 'treble', 'clef-F4': 'bass', 'clef-C3': 'alto', 'clef-C4': 'tenor' };
 // CTC marks a note a little before its head's middle (measured, docs/strip-reader.md); in staff spaces.
@@ -20,6 +20,11 @@ const GAP = 2.2;                     // the cost of leaving one unpaired
 // How sure the reader must be of a line, on average, for it to be music. Looked at on four photographs: real lines
 // 0.93 to 1.00 (0.85 for one cut from a staff line that had left the print), titles and wood grain 0.40 to 0.66.
 const SURE = 0.8;
+// A LINE THAT STARTS AT THE PAGE'S EDGE HAS LOST ITS START. Straightening a bent or slanted photograph can cut the left of
+// the page off, clef and key with it, and the reader then makes a clef of whatever it sees first. Measured on 113 lines'
+// worth of such photographs (docs/strip-reader.md): staves starting in the first 6 px of the finder's picture, 134 of 190
+// opening clefs wrong; staves starting further in, 0 of 203. So those openings are not believed, only their neighbours'.
+const CUT = 6;
 const CHORD = 0.55;                  // heads this near in x (staff spaces) are one chord
 
 /**
@@ -120,7 +125,8 @@ export function mergeStrips(page, read, w, h, { addMissed = true } = {}) {
   const lines = read.map((l) => ({ ...l, staff: l.app ?? staffOfLine(page, l.lines, w, h) })).filter(isMusic)
     .sort((a, b) => middleAt(a.lines, w / 2) - middleAt(b.lines, w / 2));
   if (!lines.length) return page;
-  const tokens = repaired(lines);
+  const edge = CUT / Math.min(SIDE / w, LONG / h);
+  const tokens = repaired(lines).map((t, i) => (Math.min(...lines[i].lines.map((l) => l[0][0])) < edge ? withoutOpening(t) : t));
   const starts = carryLines(tokens);
   const staves = (page?.staves ?? []).map((s) => ({ ...s, heads: s.heads.map((x) => ({ ...x })) }));
   const count = { notes: 0, paired: 0, added: 0, unnamed: 0, borrowed: 0, staves: 0, made: 0, moved: 0 };

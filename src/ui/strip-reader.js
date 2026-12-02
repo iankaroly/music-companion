@@ -7,7 +7,12 @@ import { mergeStrips } from '../analysis/strip-merge.js';
 // systems about 13, and more is thrown away again.
 export const STRIP_WIDE = 2200;
 
+// The worker's memory never shrinks (about 450 MB after the staff finder has run, 60 with the line reader alone,
+// docs/strip-reader.md), so it is put down when the pages stop coming.
+const IDLE_MS = 15000;
+
 let worker = null;
+let idle = null;
 let broken = false;
 let ticket = 0;
 const waiting = new Map();
@@ -49,6 +54,7 @@ export function stripsWanted() {
 export async function nameStrips(page, sheet, wanted) {
   const w = stripWorker();
   if (!w) return page;
+  clearTimeout(idle);
   try {
     const image = sheet.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sheet.width, sheet.height);
     const photo = greyOf(image.data, sheet.width, sheet.height);
@@ -62,8 +68,16 @@ export async function nameStrips(page, sheet, wanted) {
     if (merged?.names) merged.names.ms = ms;
     return merged;
   } catch (err) {
+    console.warn('strip reader:', err?.message ?? err);
     // Missing files are not going to appear: stop asking for the rest of the session.
     if (/^no /.test(String(err?.message))) broken = true;
     return page;
+  } finally {
+    clearTimeout(idle);
+    idle = setTimeout(() => {
+      if (waiting.size) return;
+      worker?.terminate?.();
+      worker = null;
+    }, IDLE_MS);
   }
 }

@@ -208,6 +208,14 @@ describe('names onto heads', () => {
     p.staves.push({ ...staff([{ x: 0.3, y: 0.9, step: 1, beats: 1 }]), lines: [0, 1, 2, 3, 4].map((k) => new Array(40).fill((330 + k * 10) / 400)) });
     expect(notesInOrder(mergeStrips(p, [read], 1000, 400)).filter((n) => n.staff === 1).map((n) => n.midi)).toEqual([null]);
   });
+  it('does not believe the clef of a line that starts at the edge of the page', () => {
+    const cut = lines.map((l) => l.map(([x, y]) => [x - 47, y]));
+    const below = { ...read, lines: cut.map((l) => l.map(([x, y]) => [x, y + 150])), tokens: ['clef-C3', 'key-3b', ...tokens.slice(2)] };
+    const notes = notesInOrder(mergeStrips(null, [read, below], 1000, 400));
+    expect(notes.map((n) => n.midi)).toEqual([54, 45, 50, 54, 45, 50]);
+    // and where nothing else on the page says, it is not named at all
+    expect(notesInOrder(mergeStrips(null, [below], 1000, 400)).map((n) => n.midi)).toEqual([null, null, null]);
+  });
   it('takes a head the app gave to the staff above', () => {
     const p = page();
     const far = where(3, 1);
