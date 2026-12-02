@@ -7,6 +7,7 @@
 //   npm run sync:e2e -- --look <dir>           PNGs of the page the app read, with the heads found and missed drawn on it
 //   npm run sync:e2e -- --shipped              only: what on a scanned page takes a press in the app as shipped
 //   npm run sync:e2e -- --reread / --rehear    throw away the cached page readings / heard notes
+//   npm run sync:e2e -- --no-worth             skip the repairs, which are most of the running time
 //   npm run sync:e2e -- --json <file>          every number as JSON; --from a.json,b.json prints the tables from saved runs
 //
 // WHAT A TAP IS HERE, and what is the app and what is not
@@ -506,6 +507,10 @@ try {
     const played = JSON.parse(readFileSync(heardFile(rec), 'utf8'));
     log(`\nTHE APP AS SHIPPED, a scanned page with a take on it (${rec}): what takes a press`);
     log(JSON.stringify(await shippedPresses(app.page, r.layout, played, b64), null, 2));
+    // the real take may be refused, and then there are no rings to ask about: the page's own first 60 heads, played in order
+    const made = headsOf(r.layout).slice(0, 60).map((h, i) => ({ midi: h.midi ?? h.matchMidi, start: i * 0.4, end: i * 0.4 + 0.35, cents: 0 })).filter((n) => finite(n.midi));
+    log('the same page with a take made from its own heads, so that rings are drawn:');
+    log(JSON.stringify(await shippedPresses(app.page, r.layout, made, b64), null, 2));
     await app.close(); rmSync(join(tmpdir(), `e2e-click-vite-${process.pid}`), { recursive: true, force: true }); process.exit(0);
   }
   for (const rec of recs) {
@@ -551,7 +556,7 @@ try {
         staves: layout.reduce((n, l) => n + (l?.staves?.length ?? 0), 0), truthStaves: S.systems.filter((s) => pages.includes(s.page)).length,
         clefs: layout.reduce((n, l) => n + (l?.staves ?? []).filter((s) => s.clef === 'bass').length, 0),
         keys: layout.map((l) => (l?.key ? (l.key.sharps ? l.key.sharps : -(l.key.flats ?? 0)) : null)),
-        routes: {}, loss: {}, worth: {},
+        routes: {}, loss: {}, lossOff: {}, worth: {},
       };
       const scoreClicks = (clickOfTruth, idx = sureIdx) => idx.map((ti) => { const t = clickOfTruth(ti); return { ti, t, ...landing(truthHeads[ti], t) }; });
 
@@ -564,27 +569,32 @@ try {
         row.routes[route] = tally(list);
         if (route === 'marks') { row.placed = v.pairing.placed; row.why = v.pairing.why ?? null; row.agree = v.pairing.exactAgreement ?? null; row.marksN = v.pairing.marks?.length ?? 0; }
         if (route !== 'marks') {
-          // LOSSES, each head in the first thing that failed
-          const loss = { ok: 0, 'not found on page': 0, 'take refused': 0, 'no time given': 0, 'wrong pitch read': 0, 'page order wrong': 0, 'landed at the same music elsewhere or late': 0, 'aligned to other music': 0 };
-          const order = new Map(); // truth -> its rank among truth as the reader ordered them
-          heads.forEach((h, di) => { if (d2t.has(di)) order.set(d2t.get(di), di); });
-          for (const r of list) {
-            const ti = r.ti;
-            if (r.ok) { loss.ok += 1; continue; }
-            if (!t2d.has(ti)) { loss['not found on page'] += 1; continue; }
-            if (!v.pairing.placed) { loss['take refused'] += 1; continue; }
-            if (r.t === null) { loss['no time given'] += 1; continue; }
-            const d = heads[t2d.get(ti)];
-            if ((d.midi ?? d.matchMidi) !== truthHeads[ti].midi) { loss['wrong pitch read'] += 1; continue; }
-            const near = [ti - 2, ti - 1, ti + 1, ti + 2].filter((q) => order.has(q) && truthHeads[q] && truthHeads[q].event !== truthHeads[ti].event);
-            if (near.some((q) => (q < ti) !== (order.get(q) < order.get(ti)))) { loss['page order wrong'] += 1; continue; }
-            if (Math.abs(r.off) <= 1.0) loss['landed at the same music elsewhere or late'] += 1; else loss['aligned to other music'] += 1;
-          }
-          row.loss[route] = loss;
+          const breakdown = (v2, list2) => {
+            // each head in the first thing that failed
+            const loss = { ok: 0, 'not found on page': 0, 'take refused': 0, 'no time given': 0, 'wrong pitch read': 0, 'page order wrong': 0, 'landed at the same music elsewhere or late': 0, 'aligned to other music': 0 };
+            const order = new Map(); // truth -> its rank among truth as the reader ordered them
+            heads.forEach((h, di) => { if (d2t.has(di)) order.set(d2t.get(di), di); });
+            for (const r of list2) {
+              const ti = r.ti;
+              if (r.ok) { loss.ok += 1; continue; }
+              if (!t2d.has(ti)) { loss['not found on page'] += 1; continue; }
+              if (!v2.pairing.placed) { loss['take refused'] += 1; continue; }
+              if (r.t === null) { loss['no time given'] += 1; continue; }
+              const d = heads[t2d.get(ti)];
+              if ((d.midi ?? d.matchMidi) !== truthHeads[ti].midi) { loss['wrong pitch read'] += 1; continue; }
+              const near = [ti - 2, ti - 1, ti + 1, ti + 2].filter((q) => order.has(q) && truthHeads[q] && truthHeads[q].event !== truthHeads[ti].event);
+              if (near.some((q) => (q < ti) !== (order.get(q) < order.get(ti)))) { loss['page order wrong'] += 1; continue; }
+              if (Math.abs(r.off) <= 1.0) loss['landed at the same music elsewhere or late'] += 1; else loss['aligned to other music'] += 1;
+            }
+            return loss;
+          };
+          row.loss[route] = breakdown(v, list);
+          const vo = runVariant(V.read, truthHeads, finitePlayed, route, audio, { gates: false });
+          row.lossOff[route] = breakdown(vo, scoreClicks((ti) => (t2d.has(ti) ? vo.clicks[t2d.get(ti)] : null)));
         }
       }
       // counterfactuals: what each repair is worth, on the hybrid route and the old one
-      for (const route of ['est-old', 'est-hybrid']) {
+      for (const route of has('no-worth') ? [] : ['est-old', 'est-hybrid']) {
         const w = {};
         const go = (items, opts = {}, pl = finitePlayed) => {
           const v = runVariant(items, truthHeads, pl, route, audio, opts);
@@ -764,11 +774,13 @@ for (const split of ['design', 'heldout']) {
     if (rows[0].blank) { const b = pool(rows, (r) => r.blank.bar); const h = pool(rows, (r) => r.blank['head-to-the-left']); log(`  blank space  (${rows.reduce((n, r) => n + r.blank.n, 0)} taps): bar box right ${f(b.right)}   nearest head to the left, hybrid ${f(h.right)}`); }
     if (rows[0].loss && rows[0].loss['est-old']) {
       for (const route of ['est-old', 'est-hybrid']) {
-        const t = {}; for (const r of rows) for (const [k, v] of Object.entries(r.loss[route])) t[k] = (t[k] ?? 0) + v;
+        for (const which of ['', ', refusals off']) {
+        const t = {}; for (const r of rows) for (const [k, v] of Object.entries((which ? r.lossOff : r.loss)?.[route] ?? {})) t[k] = (t[k] ?? 0) + v;
         const all = Object.values(t).reduce((a, b) => a + b, 0);
-        log(`  losses ${route}: ${Object.entries(t).filter(([k]) => k !== 'ok').map(([k, v]) => `${k} ${f(100 * v / all).trim()}%`).join(' | ')}`);
+        log(`  losses ${route}${which}: ${Object.entries(t).filter(([k]) => k !== 'ok').map(([k, v]) => `${k} ${f(100 * v / all).trim()}%`).join(' | ')}`);
+        }
       }
-      for (const route of ['est-old', 'est-hybrid']) {
+      if (Object.keys(rows[0].worth).length) for (const route of ['est-old', 'est-hybrid']) {
         log(`  what each repair is worth, share on the right note, ${route}: ${Object.keys(rows[0].worth[route]).map((k) => `${k} ${f(pool(rows, (r) => r.worth[route][k]).right).trim()} (${rows.filter((r) => r.worth[route][k].placed).length}/${rows.length} placed)`).join(' | ')}`);
       }
     }
