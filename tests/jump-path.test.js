@@ -81,6 +81,19 @@ describe('one path with jumps (jump-path.js)', () => {
     for (const p of played) expect(near(clicks[p.i].times, p.start)).toBe(true);
   });
 
+  it('a long jump back, further than any short one, is followed too', () => {
+    // 240 notes, no passage the same as another: each is a fixed walk on the numbers 57-74
+    const notes = []; let x = 7;
+    for (let k = 0; k < 240; k++) { x = (x * 73 + 41) % 1009; notes.push({ midi: 57 + (x % 18), onsetBeats: k, durBeats: 1 }); }
+    for (let k = 1; k < 240; k++) if (notes[k].midi === notes[k - 1].midi) notes[k].midi += k % 2 ? 1 : -1;
+    const order = [...range(150, 180), -1, ...range(20, 50)];
+    let t = 0.4; const played = [];
+    order.forEach((i, k) => { if (i < 0) { t += 0.6; return; } const d = 0.2 + 0.1 * ((k * 7) % 3); played.push({ i, midi: notes[i].midi, start: t, end: t + d }); t += d; });
+    const clicks = solve(played, { notes });
+    for (const p of played.slice(2)) expect(near(clicks[p.i].times, p.start)).toBe(true);
+    for (const i of [...range(0, 19), ...range(52, 149), ...range(182, 240)]) expect(clicks[i].start).toBeNull();
+  });
+
   it('another piece: nothing', () => {
     const other = [81, 79, 83, 84, 80, 86, 77, 82, 78, 85, 76, 83, 79, 88, 81, 84, 77, 80];
     const played = other.map((midi, k) => ({ midi, start: 0.4 + k * 0.3, end: 0.7 + k * 0.3 }));

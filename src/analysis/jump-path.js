@@ -40,7 +40,7 @@ export const JUMP_DEFAULTS = Object.freeze({
   rest: 0.6,         // stopping
   near: 20,          // a jump of at most `nearSpan` notes: about six well-heard notes' worth
   nearSpan: 96,
-  jump: 60,          // a longer one
+  jump: 80,          // a longer one: under this the wrong notes of one take (mn-wrong-2222) sent it to another copy of the passage
   startAt: 6,        // beginning anywhere but at the first note
   // belief
   takeQuality: 0.95, runQuality: 0.7, minRun: 6,
