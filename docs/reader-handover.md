@@ -6744,7 +6744,7 @@ is LOWER on the MusicNet sets at their own speed (mn-plain 51.1 -> 49.8, head 44
 WORSE BY THE TABLE: rhythm07 RIGHT0 70.5 -> 67.2 (@50z 58.2 -> 65.3, @100 +1.3), head RIGHT0 -2.3 and @100 -0.9, mid @50z -2.8 and @100 -0.7,
 restart @100 -0.3. rhythm07 is a lumpy median; head and restart are down at any delay. Recording 2220 (cello) is unstable: @100 head
 56.5 -> 23.5 (85 notes, the click a steady 220 ms late), rhythm03 63.8 -> 55.5, norhythm 52.5 -> 44.7, skip 50.4 -> 44.3, mix 57.6 -> 50.8,
-mistakes 62.7 -> 57.1, restart 38.9 -> 34.8, but x1.5, x2 and x2-norhythm-mistakes +0.5 to +5. "A player who ignores the written rhythm, on that take" is not shown to work.
+mistakes 62.7 -> 57.1, restart 38.9 -> 34.8, accel 59.4 -> 55.3, but x1.5, x2 and x2-norhythm-mistakes +0.5 to +5. "A player who ignores the written rhythm, on that take" is not shown to work.
 LOW NOTES. 93 ms ALONE loses low notes whose upper partials are weak (synthetic, 3 partials, top pitch right of 32: E1 31 -> 19, G1 32 -> 28, A1
 32 -> 25, C2 32 -> 29) and urmp under MIDI 47 (@100 92.8 -> 87.6 under MIDI 40, n 97; 90.1 -> 87.6 from 40 to 46, n 395; tuba 97.3 -> 95.0). With the
 long frame under 130 Hz: synthetic E1 31 and 32 of 32 elsewhere, urmp 91.8 and 92.9, tuba 97.7. No real double bass and no voice measured. The cutoff is the pitch below
