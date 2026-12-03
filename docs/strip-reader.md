@@ -71,7 +71,9 @@ was checked.
   photographs (synthetic), so the straightening cuts lines, 99.04% right, 0.12% wrong (78.7 and 20.2 with every opening believed).
 - Not believed, so left to the neighbours or to the app's own reading: one line alone at the edge of a page; a page where
   one line at the edge has no clef, or an unannounced change; a page whose lines at the edge all open in a TENOR clef
-  with no whole line further in to say so; a page whose accidentals do not fit the clef and key its edge lines read (at
+  with no whole line further in to say so and no tenor clef's bar to see at the opening of more than half of them (the
+  worker measures the tallest upright stroke at each line's opening, `openingStroke` in `strip-image.js`: a tenor clef's
+  bars run from the second line to a space above the top line, and nothing else there does); a page whose accidentals do not fit the clef and key its edge lines read (at
   least two that change nothing and that nothing earlier on the page explains, and at least half as many as those that
   do change a note: `accidentalsFit` in `strip-tokens.js`). A scrap further in, shorter than a tenth of the page's
   longest line (a line of words the finder traced as a staff), is no witness either way.
@@ -82,12 +84,20 @@ was checked.
   spaces and then as TENOR (the treble clef's remains or the key signature taken for a C clef); alto and bass clefs read
   as each other from 1.8. With the rules, wrong names the strip reader makes itself (not counting pages it gives back as
   the app read them), on 75 pages of three sets the rules were NOT chosen on (24 survey pages nobody used before, the
-  reviewer's 24, 27 LilyPond pages): at 2.7 spaces 0.1 / 5.3 / 3.9% (were 22.6 / 33.0 / 9.8), at 2.4 0.1 / 9.9 / 7.4
+  reviewer's 24, which had been looked at under the old code before the rules were set, 27 LilyPond pages): at 2.7 spaces 0.1 / 5.3 / 3.9% (were 22.6 / 33.0 / 9.8), at 2.4 0.1 / 9.9 / 7.4
   (0.1 / 26.1 / 14.2), at 1.8 4.8 / 7.9 / 13.3 (14.1 / 15.4 / 27.7). Uncut and tight pages (A, B0, B2) and pages cut half
   a space or a space in: no name changes. What is left is alto read as bass and bass as alto between 1.8 and 2.7 spaces
   where the page prints too few accidentals to say. The page's total wrong names at those depths are now about the app's
   own reading of the same page, which is what the app shows there with this option off (at 2.7: 22.2 / 26.3 / 31.1%
-  against the app's 22.1 / 21.0 / 27.2). Full tables: `~/data/sync-bench/wave3/reader/REPORT.md`.
+  against the app's 22.1 / 21.0 / 27.2). These figures are against each page's own uncut reading; against the real
+  notes of the MusicXML the 24 fresh pages at 2.7 spaces go from 27.6 to 18.6% wrong (the app alone 18.5).
+- PARTS REALLY IN TENOR CLEF (cello, bassoon, trombone) cropped tight read right and are believed: on 29 tenor pages
+  (LilyPond at five sizes, verovio in five fonts) cropped at the staff's start or half a space in, every page holds and
+  no name changes. Cut a space in, 25 of 29 hold. Cut 1.5 spaces in or more, the clef's bars are gone, the page cannot
+  be told from a treble page cut through its clef, and it is given back as the app read it: between 1.5 and 3 spaces,
+  right names (against the real notes) fall from 9-73% to 0-23%, and wrong names rise by up to 13 points, to the app's
+  own. The tenor rule costs these pages; the cut treble and bass pages, far more common, are what it is for.
+  Full tables: `~/data/sync-bench/wave3/reader/REPORT.md`.
 - A page on which no line keeps a clef comes back exactly as the app read it.
 - `strips:app`: the app's staves often start to the right of the clef, so the reader guesses a clef.
 - Two-staff (piano) parts are not supported; a page that does not read as music is left as the app read it.

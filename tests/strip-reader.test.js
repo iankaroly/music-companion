@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { decode, lengthOf, notesOf, carryLines, repaired, placeSteps, accidentalsFit } from '../src/analysis/strip-tokens.js';
-import { straighten, refine, traceStaves, resize, placeOf, staffPath, HEIGHT, WIDTH, PX, LONG, SIDE } from '../src/analysis/strip-image.js';
+import { straighten, refine, traceStaves, resize, placeOf, staffPath, openingStroke, HEIGHT, WIDTH, PX, LONG, SIDE, MARGIN } from '../src/analysis/strip-image.js';
 import { pairAlong, mergeStrips, isMusic, openingsHold } from '../src/analysis/strip-merge.js';
 import { loadReader, saveReader } from '../src/analysis/reader-option.js';
 import { notesInOrder } from '../src/analysis/scan-read.js';
@@ -281,6 +281,22 @@ describe('names onto heads', () => {
     // and a tenor clef among other clefs at the edge is not the cut's
     expect(all(tight([bass, bass, ['clef-C4', 'key-1#']], { end: [[], ['clef-C4']] }))).toBe(true);
   });
+  it('believes a part really in tenor clef, cropped tight, where the clef’s bar stands at the opening of most lines', () => {
+    // MEASURED: a LilyPond tenor clef's bar runs -1.05 to +3.06 spaces from the middle; a cut treble clef read as tenor
+    // leaves at most a sharp (-0.7 to +2.2) or the clef's remains
+    const tenor = ['clef-C4', 'key-2#'];
+    const bar = { bottom: -1.05, top: 3.06 }; const sharp = { bottom: -0.7, top: 2.19 };
+    const read = (strokes) => tight([tenor, tenor, tenor]).map((l, i) => ({ ...l, stroke: strokes[i] }));
+    expect(all(read([bar, bar, bar]))).toBe(true);
+    expect(names(read([bar, bar, bar]))).toEqual([57, 59, 57, 59, 57, 59]);
+    expect(all(read([bar, bar, sharp]))).toBe(true);
+    // not where the bar is on half the lines or fewer, nor where it is a barline (up to the top line only), nor unmeasured
+    expect(all(read([bar, sharp, null]))).toBe(false);
+    expect(all(read([{ bottom: -2, top: 2 }, { bottom: -2, top: 2 }, { bottom: -2, top: 2 }]))).toBe(false);
+    expect(all(read([undefined, undefined, undefined]))).toBe(false);
+    // and the bar says tenor, not anything else: a page read as treble on every line is judged as before
+    expect(all(tight([['clef-G2'], ['clef-G2'], ['clef-G2']]).map((l) => ({ ...l, stroke: bar })))).toBe(true);
+  });
   it('does not believe openings that the page’s accidentals contradict', () => {
     // in a key of one sharp, a sharp printed on F changes nothing: twice, and nothing earlier explains it
     const idle = tight([bass, bass, bass], { end: [['acc-#', 'note-L4_4'], ['acc-#', 'note-L4_4'], []] });
@@ -343,5 +359,31 @@ describe('the worker’s handle', () => {
     expect(made[0].dead).toBe(true);
     // and it is not asked again this session
     expect(stripsWanted()).toBe(null);
+  });
+});
+
+describe('the tallest stroke at a line’s opening', () => {
+  // a level picture as straighten makes it: white paper, five staff lines one space apart about the middle row
+  const picture = () => {
+    const data = new Uint8Array(HEIGHT * WIDTH).fill(250);
+    for (let k = -2; k <= 2; k++) data.fill(20, Math.round(HEIGHT / 2 - k * PX) * WIDTH, Math.round(HEIGHT / 2 - k * PX) * WIDTH + WIDTH);
+    return data;
+  };
+  const stroke = (data, from, to, at) => { // from..to in spaces above the middle, `at` spaces past the staff's start
+    const c = Math.round((MARGIN + at) * PX);
+    for (let r = Math.round(HEIGHT / 2 - to * PX); r < Math.round(HEIGHT / 2 - from * PX); r++) { data[r * WIDTH + c] = 10; data[r * WIDTH + c + 1] = 10; }
+  };
+  it('finds a tenor clef’s bar, from the second line to a space above the top', () => {
+    const data = picture(); stroke(data, -1, 3, 0.3);
+    const s = openingStroke(data);
+    expect(s.bottom).toBeCloseTo(-1, 0); expect(s.top).toBeCloseTo(3, 0);
+  });
+  it('reads a sharp as a sharp, and looks no further than two spaces past the start', () => {
+    const data = picture(); stroke(data, -0.7, 2.2, 0.3); stroke(data, -1, 3, 2.5);
+    const s = openingStroke(data);
+    expect(s.top - s.bottom).toBeLessThan(3);
+    const lines = openingStroke(picture()); // staff lines alone are no stroke: each is a pixel or two tall
+    expect(lines.top - lines.bottom).toBeLessThan(0.2);
+    expect(openingStroke(new Uint8Array(HEIGHT * WIDTH).fill(250))).toBe(null); // nor is blank paper
   });
 });

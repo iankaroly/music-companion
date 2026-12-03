@@ -161,17 +161,30 @@ const lengthOf = (l) => Math.max(...l.lines.map((k) => k[k.length - 1][0])) - Ma
 // PAGES CUT EVENLY THROUGH THEIR CLEFS read surely and alike on every line, so the rules above believe them. Measured on
 // 88 survey pages cut 1.5 to 4.5 spaces in, in steps of 0.3 (docs/strip-reader.md): treble clefs read right to 2.1 spaces
 // and then, cut further, as a TENOR clef made of the treble clef's remains or of the key signature; bass and alto clefs
-// read as each other from 1.8. Two things on such a page say so, with no measure of the picture:
-//   A TENOR CLEF ON EVERY LINE AT THE EDGE AND NO WHOLE LINE TO SAY SO. On those cut pages 74 pages were believed in a
-//   tenor clef and all 74 were cuts; on the same pages uncut, and on the photographs, PDFs and phone pictures, no page
-//   at the edge opens in one. A part in tenor clef cropped tight with no line further in loses its names to this: it is
-//   given back as the app read it. A line further in that opens in a tenor clef too is a witness, and then it holds.
+// read as each other from 1.8. Two things on such a page say so:
+//   A TENOR CLEF ON EVERY LINE AT THE EDGE, NO WHOLE LINE TO SAY SO, AND NO TENOR CLEF TO SEE. On those cut pages 74
+//   pages were believed in a tenor clef and all 74 were cuts; on the same pages uncut, and on the photographs, PDFs and
+//   phone pictures, no page at the edge opens in one. But a part really in tenor clef (cello, bassoon, trombone) cropped
+//   tight opens in one on every line too, and reads right. What tells them apart is in the picture: a C clef stands on
+//   two upright bars as tall as the clef, and a tenor clef's run from the second line to a space above the top line
+//   (-1 to +3 spaces from the middle). The worker measures the tallest stroke at each line's opening (openingStroke in
+//   strip-image.js) and sends it as `stroke`; the bar is there where it reaches from at most -0.8 to at least +2.5, a
+//   margin of a fifth and a half of a space set from the clef's shape before anything was measured. A barline stops at
+//   the top line (+2), a sharp is under three spaces tall, a stem ends near the middle line. Measured (REPORT, wave 3):
+//   29 tenor pages (LilyPond at five sizes, verovio in five fonts), cropped tight or cut half a space in: 508 of 510 lines
+//   show it, about -1.05 to +3.06, and every page holds; cut a space in, 25 of 29 hold (the bars of a Leland clef go
+//   first); cut 1.5 spaces or more, the bars are gone and so is the tell, and those pages are given back as the app read
+//   them. 507 survey and LilyPond pages cut through their treble or bass clefs and read as tenor: 2 of 3752 lines show it,
+//   both on a cello page whose last lines really are in tenor, and no page holds. More than half the lines at the edge
+//   must show it: one is not enough, as that page shows. A line with no `stroke` (an older worker) shows none. A line
+//   further in that opens in a tenor clef is a witness too.
 //   THE ACCIDENTALS DO NOT FIT THE CLEF AND KEY (accidentalsFit in strip-tokens.js): at least two that change nothing and
 //   that nothing earlier on the page explains, and at least half as many as those that do change a note. On the same
 //   pages, believed: 0 of 444 pages read right were caught, 41 of 103 read wrong were (a third instead of a half caught
 //   47, but one page read right stood exactly at a third: 3 idle to 9). It needs accidentals to say anything, so a page
 //   with few is believed as before.
 const IDLE = 2; const IDLE_SHARE = 1 / 2;
+const TENOR_BAR = { bottom: -0.8, top: 2.5 };
 export function openingsHold(lines, atEdge) {
   if (lines.length < 2) return false;
   const longest = Math.max(...lines.map(lengthOf));
@@ -189,15 +202,17 @@ export function openingsHold(lines, atEdge) {
     return ok;
   });
   if (!agree) return false;
-  const edge = lines.filter((_, i) => atEdge[i]).map(({ tokens }) => ({ tokens, ...opening(tokens) }));
-  if (!witness && edge.length && edge.every((l) => l.clef === 'clef-C4')) return false;
+  const edge = lines.filter((_, i) => atEdge[i]).map(({ tokens, stroke }) => ({ tokens, stroke, ...opening(tokens) }));
+  const seen = edge.filter(({ stroke }) => stroke && stroke.bottom <= TENOR_BAR.bottom && stroke.top >= TENOR_BAR.top);
+  if (!witness && edge.length && edge.every((l) => l.clef === 'clef-C4') && !(2 * seen.length > edge.length)) return false;
   const fit = accidentalsFit(edge);
   return !(fit.idle >= IDLE && fit.idle >= IDLE_SHARE * fit.need);
 }
 
 /**
- * `page` is scan-read.js's reading (or null). `read` is [{ lines, tokens, sure, at }], the strips read off the same
- * picture, `lines` in its pixels. Returns a page of the same shape with the names on it, or `page` where nothing read.
+ * `page` is scan-read.js's reading (or null). `read` is [{ lines, tokens, sure, at, stroke }], the strips read off the
+ * same picture, `lines` in its pixels, `stroke` the tallest stroke at the line's opening (openingStroke). Returns a page
+ * of the same shape with the names on it, or `page` where nothing read.
  */
 export function mergeStrips(page, read, w, h, { addMissed = true } = {}) {
   const strips = page?.strips ?? 40;

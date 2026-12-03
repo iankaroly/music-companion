@@ -7,7 +7,7 @@
 //
 // The runtime is fetched and imported from a blob because it lives in public/ with the models (it is not a package of
 // this app), and Vite will not let source code import from there.
-import { HEIGHT, WIDTH, LONG, SIDE, finderPicture, traceStaves, refine, straighten, appStaff } from './strip-image.js';
+import { HEIGHT, WIDTH, LONG, SIDE, finderPicture, traceStaves, refine, straighten, appStaff, openingStroke, squeezeOf, staffPath } from './strip-image.js';
 import { decode } from './strip-tokens.js';
 import { staffOfLine } from './strip-merge.js';
 
@@ -68,7 +68,7 @@ async function readStrips({ base, photo, page, staves: mode }, say) {
     const out = await kit.reader.run({ picture: new kit.ort.Tensor('float32', x, [1, 1, HEIGHT, WIDTH]) });
     const [, steps, classes] = out.out.dims;
     const d = decode(out.out.data, steps, classes);
-    lines.push({ ...f, tokens: d.tokens.map((n) => kit.tokens[n]), sure: d.sure, at: d.at });
+    lines.push({ ...f, tokens: d.tokens.map((n) => kit.tokens[n]), sure: d.sure, at: d.at, stroke: openingStroke(data, squeezeOf(staffPath(f.lines).along)) });
     say();
   }
   t.end = performance.now();
