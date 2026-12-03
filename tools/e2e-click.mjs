@@ -470,9 +470,11 @@ function runVariant(items, truthHeads, played, aligner, audio, { gates = true } 
   const heads = items.map((it) => ({ ...it.head }));
   const pairing = pair(heads, played, { gates });
   const bridge = syncTake({ heads, played, pairing });
-  if (aligner === 'press') { // the app's own: scan-clicks.js, what a press on this head is answered with
+  if (aligner === 'press' || aligner === 'press-heard') { // the app's own: scan-clicks.js, what a press on this head is answered with
     const clicks = scanClicks({ heads, bridge, pairing });
-    return { pairing, bridge, heads, times: clicks.map((c) => c?.times?.map((t) => t.start) ?? (c ? [c.start] : [])), clicks: clicks.map((c) => c?.start ?? null) };
+    // press-heard: the first press on a head played twice would go to the first time that has a sound of its own instead
+    const first = (c) => (aligner === 'press-heard' ? (c?.times?.find((t) => !t.estimated) ?? c) : c)?.start ?? null;
+    return { pairing, bridge, heads, times: clicks.map((c) => c?.times?.map((t) => t.start) ?? (c ? [c.start] : [])), clicks: clicks.map(first) };
   }
   if (pairing.passes) { // the path's own pairing: a head may have several times
     const at = aligner === 'marks' ? null
@@ -510,7 +512,7 @@ try {
       else if (flag('read-at') === 'phone') { await app.page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true }); await app.page.reload({ waitUntil: 'load' }); await new Promise((r) => setTimeout(r, 1500)); }
       const read = await readIn(app.page, { b64, kind, look: false, heads: truthHeads.map((h) => ({ p: h.p, x: h.fx, y: h.fy, dx: h.spx, dy: h.sp })) });
       log(`\nTHE APP AS SHIPPED, ${rec} ${kind}: presses on printed notes, a take played from the truth`);
-      const res = await pressCheck(app.page, { kind, read, truthHeads, shots: flag('shots', null), log, events: Number(flag('events', 150)), again: Number(flag('again', 0)) });
+      const res = await pressCheck(app.page, { kind, read, truthHeads, shots: has('shots') ? join(flag('shots'), rec) : null, log, events: Number(flag('events', 150)), again: Number(flag('again', 0)) });
       for (const [k, v] of Object.entries(res)) { if (Array.isArray(v)) { const n = v.filter((r) => !r.ok).length; if (n) bad.push(`${rec} ${kind} ${k}: ${n} of ${v.length}`); } else if (!v.ok) bad.push(`${rec} ${kind} ${k}: ${(v.failed ?? ['failed']).join(', ')}`); }
       if (has('json')) writeFileSync(`${flag('json')}.${rec}.${kind}.json`, JSON.stringify(res, null, 1));
     }
@@ -567,7 +569,7 @@ try {
 
       // routes on the page as read
       const base = {};
-      for (const route of ['marks', 'press', 'est-old', 'est-hybrid']) {
+      for (const route of ['marks', 'press', ...(PAIRING.match === 'path' ? ['press-heard'] : []), 'est-old', 'est-hybrid']) {
         const v = runVariant(V.read, truthHeads, finitePlayed, route, audio);
         base[route] = v;
         const every = (list, v2) => {

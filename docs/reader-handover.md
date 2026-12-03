@@ -355,6 +355,20 @@ stays off.
 - **It does not make takes agree with pages.** `pairNotes` still refuses nearly every real take on these pages, and there
   every press says "Not found in this take".
 
+- **A note played twice (wave 3, w3-scan).** With `pairing` = `path` the pairing's `passes` reach the press: scan-clicks.js
+  writes the passes out in the order played and runs the rules above over that line, so a head has `times`; the first
+  press plays the first time, the next the second, and round again (as notation does with several times; `createPressTurns`
+  in note-press.js). One ring per head, coloured by the latest time through (`oncePerHead`); before, the review drew two
+  rings on one spot. With the default pairing nothing changes (the answer has no `times`). Checked in the app on 2218 with a
+  take that goes back for 60 notes (`npm run sync:e2e -- --shipped --pairing path --again 60`): 8 of 8 heads played twice
+  answer first then second time in all four views; with the old pairing 0 of 8, and the second time through lands on
+  heads further on (191 rings, a head the take never reached plays).
+- **A photo is read differently at another device scale.** paper.js reads a page drawn at 1400 / devicePixelRatio CSS px, so
+  a phone (2x) and a desktop (1x) do not read the same pixels: 2218 photo gave 153 rings at phone scale and 144 at desktop
+  scale, and 14/14 against 12/14 right presses. That is the "photo after vector" order effect of wave 2: the check left the
+  browser at phone scale. e2e-click now reads every page fresh at 1500x2000, 1x (`--read-at fresh`, default; `phone` to
+  compare). Not fixed in the app.
+
 ## THE LATEST ROUND — THE SCAN, not the reader, and the three complaints it came from
 
 Nothing below this section moved. This round is about the pipe between the
