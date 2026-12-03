@@ -140,3 +140,14 @@ export function stretchOf(notes) {
   });
 }
 export const fitsWritten = (s) => s !== null && s >= STRETCH_FIT[0] && s <= STRETCH_FIT[1];
+
+// LENGTH FLOOR IN PERIODS of the PRINTED pitch (the app knows it from the score). A low note needs more time than a high one
+// before its cents can be read: on urmp's absolute truth the error falls with the number of periods heard, not with the
+// milliseconds (gated notes, all instruments: 30-35 periods |p90| 11.7, 40-50 6.8, 50-60 3.7). 50 periods is 100 ms at
+// B4, 191 ms at C4, 382 ms at C3, 764 ms at C2. Never below MIN_MS: under 100 ms even violin reads 4.6-8.5 |p90|.
+export const MIN_MS = 100;
+export const MIN_PERIODS = 50;
+export const hzOf = (midi, a4 = 440) => a4 * 2 ** ((midi - 69) / 12);
+export const periodsIn = (ms, midi, a4 = 440) => (ms / 1000) * hzOf(midi, a4);
+export const floorMs = (midi, { periods = MIN_PERIODS, least = MIN_MS, a4 = 440 } = {}) => Math.max(least, (1000 * periods) / hzOf(midi, a4));
+export const longEnough = (ms, midi, opts) => Number.isFinite(ms) && Number.isFinite(midi) && ms >= floorMs(midi, opts);

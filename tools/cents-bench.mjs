@@ -34,7 +34,7 @@ import { alignScore } from '../src/analysis/align-score.js';
 import { tuningOffset, retuneNotes, centreHz } from '../src/analysis/tuning-offset.js';
 import { noteLanding } from '../src/analysis/landing.js';
 import { intonationHue } from '../src/ui/chart-utils.js';
-import { LENGTH_BINS, LOUD_BINS, lengthBin, loudBin, ratioOf, fold, printedCents, centreCents, quantile, median, share, summarizeErrors, flips, overlap, trackCents, resample, tone, noise, stretchOf, fitsWritten } from './cents-bench-math.mjs';
+import { LENGTH_BINS, LOUD_BINS, lengthBin, loudBin, ratioOf, fold, printedCents, centreCents, quantile, median, share, summarizeErrors, flips, overlap, trackCents, resample, tone, noise, stretchOf, fitsWritten, periodsIn, longEnough, MIN_PERIODS } from './cents-bench-math.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const VARIANTS = [{ key: '0', c: 0 }, { key: 'grid', c: 0, pad: 193 }, { key: '+10', c: 10 }, { key: '-10', c: -10 }, { key: '+25', c: 25 }, { key: '-25', c: -25 }];
@@ -363,6 +363,9 @@ function report(items, rep) {
     [GATE_NAME]: GATE,
     'match, >=100 ms, alone, IQR<40, conf>=.9, fits written': (x) => GATE(x) && x.h.trk.conf >= 0.9,
     'match, >=150 ms, alone, IQR<40, fits written': (x) => at(150)(x) && alone(x) && steady(x, 40) && fitsWritten(x.st),
+    [MID_GATE_NAME]: MID_GATE,
+    'match, >=max(100 ms, 40 periods), alone, IQR<40, fits written': (x) => at(100)(x) && periodsIn(x.h.dur, x.r.midi) >= 40 && alone(x) && steady(x, 40) && fitsWritten(x.st),
+    'match, >=max(100 ms, 60 periods), alone, IQR<40, fits written': (x) => at(100)(x) && periodsIn(x.h.dur, x.r.midi) >= 60 && alone(x) && steady(x, 40) && fitsWritten(x.st),
   };
   for (const [what, pool] of [['ABSOLUTE', abs], ['SHIFT', all]]) for (const g of groups) {
     const a = pool.filter((x) => groupOf(x.it) === g); if (!a.length) continue;
@@ -370,12 +373,12 @@ function report(items, rep) {
     print(`5. GATES, ${what}, all shifts pooled, share of the paired notes that stay in brackets: ${g}`, keep(`gates ${what} ${g}`, rows), 68);
   }
 
-  // 6. one gate for every set. The first one (fitted on urmp) against the one that keeps its quality where the music is fast.
+  // 6. one gate for every set: OLD (fitted on urmp), MID (a flat 100 ms floor, first review), GATE (the period floor, second review).
   const both = (pool) => groups.flatMap((g) => {
     const a = pool.filter((x) => groupOf(x.it) === g); if (!a.length) return [];
-    return [['old', OLD_GATE], ['new', GATE]].map(([k, f]) => { const r = a.filter(f); return [`${g}  ${k} (${f1((100 * r.length) / a.length)}%)`, { ...cell(r), coverage: (100 * r.length) / a.length }]; });
+    return [['old', OLD_GATE], ['mid', MID_GATE], ['new', GATE]].map(([k, f]) => { const r = a.filter(f); return [`${g}  ${k} (${f1((100 * r.length) / a.length)}%)`, { ...cell(r), coverage: (100 * r.length) / a.length }]; });
   });
-  console.log(`\n6. ONE GATE ACROSS THE SETS.  old = "${OLD_GATE_NAME}" (fitted on urmp)   new = "${GATE_NAME}"`);
+  console.log(`\n6. ONE GATE ACROSS THE SETS.  old = "${OLD_GATE_NAME}" (fitted on urmp)   mid = "${MID_GATE_NAME}" (first review)   new = "${GATE_NAME}"`);
   console.log('   fits written = the heard length is 0.7-1.3 times the written length at the local tempo (cents-bench-math.mjs stretchOf)');
   print('6a. SHIFT, all shifts pooled, share of the paired notes kept in brackets', keep('acrossShift', both(all)), 56);
   if (abs.length) print('6b. ABSOLUTE, all shifts pooled', keep('acrossAbs', both(abs)), 56);
@@ -389,14 +392,35 @@ function report(items, rep) {
   const half = new Map(); for (const g of groups) items.filter((it) => groupOf(it) === g).map((it) => it.id).sort().forEach((id, k) => half.set(`${g}|${id}`, k % 2 ? 'odd' : 'even'));
   print('6g. SHIFT, the new gate, the items of each set in two halves', keep('across HALVES', by(all.filter(GATE), (x) => `${groupOf(x.it)} ${half.get(`${groupOf(x.it)}|${x.it.id}`)}`)), 56);
   if (abs.length) print('6h. ABSOLUTE, the new gate, in two halves', keep('across ABS HALVES', by(abs.filter(GATE), (x) => `${groupOf(x.it)} ${half.get(`${groupOf(x.it)}|${x.it.id}`)}`)), 56);
+  // the three gates side by side for every instrument, where there is a truth and in the shift response: a gate that helps the
+  // set and hurts one instrument shows it here (the 100 ms floor did, to cello and viola)
+  const byInst = (pool) => [...new Set(pool.map((x) => `${groupOf(x.it)} ${x.it.instrument}`))].sort().flatMap((k) => {
+    const a = pool.filter((x) => `${groupOf(x.it)} ${x.it.instrument}` === k);
+    return [['old', OLD_GATE], ['mid', MID_GATE], ['new', GATE]].map(([g, f]) => { const r = a.filter(f); return [`${k}  ${g} (${f1((100 * r.length) / a.length)}%)`, { ...cell(r), coverage: (100 * r.length) / a.length }]; });
+  });
+  if (abs.length) print('6i. ABSOLUTE by instrument, old / mid / new gate, all shifts pooled', keep('acrossAbsInstr', byInst(abs)), 56);
+  print('6j. SHIFT by instrument, old / mid / new gate, all shifts pooled', keep('acrossShiftInstr', byInst(all)), 56);
+  // the evidence for the period floor: the gate without any length floor, by the periods of the printed pitch in the heard note
+  const parts = (x) => matched(x) && alone(x) && steady(x, 40) && fitsWritten(x.st);
+  const PER_BINS = ['<20', '20-30', '30-40', '40-50', '50-60', '60-80', '80-120', '>=120'];
+  const perBin = (p) => (p < 20 ? '<20' : p < 30 ? '20-30' : p < 40 ? '30-40' : p < 50 ? '40-50' : p < 60 ? '50-60' : p < 80 ? '60-80' : p < 120 ? '80-120' : '>=120');
+  if (abs.length) {
+    print('6k. ABSOLUTE, the gate with a 100 ms floor and no period floor, by periods of the printed pitch: all instruments', keep('abs PERIODS', by(abs.filter((x) => parts(x) && x.h.dur >= 100), (x) => perBin(periodsIn(x.h.dur, x.r.midi)), PER_BINS)));
+    for (const inst of ['cello', 'viola', 'violin']) { const a = abs.filter((x) => x.it.instrument === inst && parts(x) && x.h.dur >= 100); if (a.length) print(`6k. the same: ${inst}`, keep(`abs PERIODS ${inst}`, by(a, (x) => perBin(periodsIn(x.h.dur, x.r.midi)), PER_BINS))); }
+  }
 }
 // The gates of section 6. OLD = the first conclusion, fitted on urmp; GATE = the one this bench recommends now.
 const alone_ = (x) => !x.h.chord && x.h.trk.second <= 0.3 && x.h.trk.over <= 0.3;
 const steady_ = (x, c) => x.h.trk.iqr !== null && x.h.trk.iqr < c;
 export const OLD_GATE_NAME = 'match, >=150 ms, alone, IQR<40, conf>=.9';
 export const OLD_GATE = (x) => x.h.verdict === 'match' && x.h.dur >= 150 && alone_(x) && steady_(x, 40) && x.h.trk.conf >= 0.9;
-export const GATE_NAME = 'match, >=100 ms, alone, IQR<40, fits written';
-export const GATE = (x) => x.h.verdict === 'match' && x.h.dur >= 100 && alone_(x) && steady_(x, 40) && fitsWritten(x.st);
+// MID = the gate of the first review (a flat 100 ms floor). The second review found it made urmp cello and viola WORSE
+// than OLD on the absolute truth (|p90| 10.5 -> 16.1, 7.9 -> 11.7): a 100 ms cello note is 13 periods at C2. GATE asks for
+// MIN_PERIODS periods of the printed pitch, and never less than 100 ms (cents-bench-math.mjs floorMs).
+export const MID_GATE_NAME = 'match, >=100 ms, alone, IQR<40, fits written';
+export const MID_GATE = (x) => x.h.verdict === 'match' && x.h.dur >= 100 && alone_(x) && steady_(x, 40) && fitsWritten(x.st);
+export const GATE_NAME = `match, >=max(100 ms, ${MIN_PERIODS} periods of the printed pitch), alone, IQR<40, fits written`;
+export const GATE = (x) => x.h.verdict === 'match' && longEnough(x.h.dur, x.r.midi) && alone_(x) && steady_(x, 40) && fitsWritten(x.st);
 const STRETCH_BINS = ['<0.5', '0.5-0.7', '0.7-1.0', '1.0-1.3', '1.3-1.5', '1.5-2', '>2', 'unknown'];
 const stretchBin = (s) => (s === null || s === undefined ? 'unknown' : s < 0.5 ? '<0.5' : s < 0.7 ? '0.5-0.7' : s < 1 ? '0.7-1.0' : s <= 1.3 ? '1.0-1.3' : s < 1.5 ? '1.3-1.5' : s < 2 ? '1.5-2' : '>2');
 const alone = (x) => !x.h.chord && x.h.trk.second <= 0.3 && x.h.trk.over <= 0.3;

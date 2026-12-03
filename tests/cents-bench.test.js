@@ -1,8 +1,8 @@
 // The maths of tools/cents-bench.mjs: the shift that is applied is the shift that is meant, the truth is the truth, and the
 // tables count what they say. A bench that is wrong by five cents would say the app is.
 import { describe, it, expect } from 'vitest';
-import { lengthBin, loudBin, ratioOf, fold, printedCents, centreCents, quantile, median, share, summarizeErrors, flips, overlap, trackCents, resample, tone, noise, stretchOf, fitsWritten } from '../tools/cents-bench-math.mjs';
-import { VARIANTS, shiftRows, absRows, offeredA, hearTones, pairTake, GATE, OLD_GATE } from '../tools/cents-bench.mjs';
+import { lengthBin, loudBin, ratioOf, fold, printedCents, centreCents, quantile, median, share, summarizeErrors, flips, overlap, trackCents, resample, tone, noise, stretchOf, fitsWritten, periodsIn, floorMs, longEnough } from '../tools/cents-bench-math.mjs';
+import { VARIANTS, shiftRows, absRows, offeredA, hearTones, pairTake, GATE, OLD_GATE, MID_GATE } from '../tools/cents-bench.mjs';
 
 // The frequency of a nearly pure tone: the phase advance of a windowed DFT at `near` between two places.
 function frequencyOf(x, sr, near) {
@@ -48,6 +48,13 @@ describe('stretch: the heard length against the written one at the local tempo',
   it('the tempo comes from the next clean match only, chords count once', () => {
     const notes = [{ beats: 0, pair: pair(0, 400) }, { beats: 0, pair: null }, { beats: 1, pair: pair(0.4, 100, 'wrong') }, { beats: 2, pair: pair(1.6, 300) }, { beats: 3, pair: pair(2.2, 300) }];
     expect(stretchOf(notes)[0]).toBeCloseTo(400 / (1000 * 1 * 0.8), 9); // 1.6 s over 2 beats; the wrong note does not set the tempo
+  });
+  it('periods and the length floor', () => {
+    expect(periodsIn(100, 69)).toBeCloseTo(44, 9); // 0.1 s of 440 Hz
+    expect(floorMs(69)).toBeCloseTo(1000 * 50 / 440, 9); expect(floorMs(81)).toBe(100); // A5: 57 ms of periods, 100 ms floor
+    expect(floorMs(36)).toBeCloseTo(1000 * 50 / 65.406, 1); // C2: 764 ms
+    expect(floorMs(57, { periods: 40, least: 150 })).toBeCloseTo(1000 * 40 / 220, 9);
+    expect([longEnough(400, 48), longEnough(380, 48), longEnough(NaN, 48), longEnough(400, null)]).toEqual([true, false, false, false]);
   });
   it('fits written is 0.7 to 1.3; unknown does not fit', () => {
     expect([0.69, 0.7, 1, 1.3, 1.31, null].map(fitsWritten)).toEqual([false, true, true, true, false, false]);
@@ -102,12 +109,21 @@ describe('rows', () => {
   it('with the reference on, the change itself is the error', () => { for (const x of shiftRows(item([row()]), { ref: 'on' })) expect(x.err).toBeCloseTo(0); });
   it('a suspect note and a note played twice are left out', () => { expect(shiftRows(item([row({ suspect: true }), row({ plays: 2 }), row({ plays: 0 })]))).toHaveLength(0); });
   it('the recommended gate wants a heard note that fits its written length; the old one wanted 150 ms and conf .9', () => {
-    const x = (over) => ({ h: { ...h(69, 0), ...over.h, trk: { ...trk, ...over.trk } }, st: 'st' in over ? over.st : 1 });
-    expect(GATE(x({ h: { dur: 110 } }))).toBe(true); expect(OLD_GATE(x({ h: { dur: 110 } }))).toBe(false);
+    const x = (over) => ({ r: { midi: over.midi ?? 69 }, h: { ...h(over.midi ?? 69, 0), ...over.h, trk: { ...trk, ...over.trk } }, st: 'st' in over ? over.st : 1 });
+    expect(GATE(x({ midi: 76, h: { dur: 110 } }))).toBe(true); expect(OLD_GATE(x({ midi: 76, h: { dur: 110 } }))).toBe(false);
     expect(GATE(x({ h: { dur: 600 }, st: 2.1 }))).toBe(false); expect(OLD_GATE(x({ h: { dur: 600 }, st: 2.1 }))).toBe(true);
     expect(GATE(x({ h: { dur: 300 }, st: null }))).toBe(false);
     expect(GATE(x({ h: { dur: 300 }, trk: { iqr: 45 } }))).toBe(false); expect(GATE(x({ h: { dur: 300, chord: true } }))).toBe(false);
     expect(GATE(x({ h: { dur: 300, verdict: 'near' } }))).toBe(false);
+  });
+  it('the recommended gate asks a low note for more time: 50 periods of the PRINTED pitch, never under 100 ms', () => {
+    const x = (midi, dur) => ({ r: { midi }, h: { ...h(midi, 0), dur }, st: 1 });
+    // C3 (130.8 Hz): 50 periods = 382 ms. The flat 100 ms floor of the first review let a 200 ms C3 through; this does not.
+    expect(MID_GATE(x(48, 200))).toBe(true); expect(GATE(x(48, 200))).toBe(false); expect(GATE(x(48, 390))).toBe(true);
+    // E5 (659 Hz): the 100 ms floor binds, not the periods
+    expect(GATE(x(76, 99))).toBe(false); expect(GATE(x(76, 101))).toBe(true);
+    // the floor is read off the printed note, not the heard one: an E5 heard where a C3 is printed still needs 382 ms
+    expect(GATE({ r: { midi: 48 }, h: { ...h(76, 0), dur: 200 }, st: 1 })).toBe(false);
   });
   it('rows carry the stretch of their own pairing', () => {
     const at = (start) => Object.fromEntries(VARIANTS.map((v) => [v.key, { off: { ...h(69, 5 + v.c), start, dur: 500 }, on: null }]));
