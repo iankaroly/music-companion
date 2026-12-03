@@ -181,6 +181,12 @@ describe('a phrase practised over and over (scan-match)', () => {
     expect(apart.accepted).toBe(true);
   });
 
+  it('places a few notes played again as notes played again, not as a pass of their own', () => {
+    const wobble = play([...PIECE.slice(0, 50), ...PIECE.slice(46)].map((s) => sound(s)));
+    expect(pairNotes(heads, wobble, { match: 'path' }).passes.map((p) => [p.from, p.to])).toEqual([[0, 119]]);
+    expect(pairNotes(heads, wobble, { match: 'path', backPlaced: true }).passes).toHaveLength(2);
+  });
+
   it('refuses the same loop on a page of other music', () => {
     for (const [from, len, times] of [[30, 12, 4], [70, 16, 3], [10, 8, 6]]) {
       expect(pairNotes(page(OTHER), loop(from, len, times), { match: 'path' }).placed).toBe(false);

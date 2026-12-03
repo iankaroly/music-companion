@@ -31,14 +31,15 @@ export const MATCH = Object.freeze({
   gapOpen: 7, gapNote: 0.2, gapHead: 0.3,             // bits: losing the thread, then per note and per head until it is found
   clefIn: 7, clefNew: 3,                              // bits: another clef inside a system / from the start of one
   jump: 15,                                           // bits on top of log2(heads), when the sounds are placed
-  back: 10, backWithin: 64,                          // bits on top of log2(backWithin) to go back at most that many heads (null: off)
+  back: 10, backWithin: 64, backPlaced: false,       // bits on top of log2(backWithin) to go back at most that many heads,
+                                                      // when the take is judged (null: off); `backPlaced` also when it is placed
   proofJump: 40,                                      // the same when the take is judged: dearer, so that scraps of the music out of order are not proof
   otherClef: 0.5,                                     // the share of sounds that may rest on a clef the page did not read there
   blind: -1,                                          // bits for sitting on a head nobody could price
   margin: 3, floor: 12,                               // the refusal
   keys: Object.freeze([-5, -3, -2, 2, 3, 5]),         // the take moved by these many semitones is a rival
   apart: true,                                        // the take's pieces shuffled so that no two follow each other as played
-  keyTest: true,                                      // refused where the take moved by 1-11 semitones fits the page as read better
+  keyTest: true,                                      // refused where the take moved (not by octaves) fits the page as read better
   whole: 0.6,                                         // the share of the most any page could say, that is believed as it stands
   maxCells: 80e6,                                    // above this the path is not traced: the caller keeps its old answer
   clefs: Object.freeze(['bass', 'treble', 'tenor', 'alto']),
@@ -280,7 +281,11 @@ export function matchTake(heads, played, options = {}) {
     answer.key = key; answer.keyBits = keyBits;
     if (keyBits >= verdict.bits) return answer;
   }
-  const { segs } = bestPath(page, P, o.repeats === false ? { ...o, jump: 1e9 } : o, true);
+  // The sounds are placed without the step back unless asked (`backPlaced`): on whole takes it cut passes into slivers a
+  // few heads long where a figure comes round again (2220 raster: right note 59.7 -> 50.7), and a phrase practised
+  // over and over earns a jump anyway once it is believed.
+  const placed = { ...o, back: o.backPlaced && o.repeats !== false ? o.back : null };
+  const { segs } = bestPath(page, P, o.repeats === false ? { ...placed, jump: 1e9 } : placed, true);
   // A TAKE IN ANOTHER KEY IS THE SAME MUSIC READ IN ANOTHER CLEF: a fifth up from a bass stave is that stave in tenor
   // clef. So the path may correct the reader here and there and may not overrule it on most of the page. Where the page
   // read no clef there is nothing to overrule.
