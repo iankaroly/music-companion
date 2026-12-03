@@ -6803,3 +6803,13 @@ A passage written twice in the score and played once goes to either copy: about 
 have no click on the copy the label names, and no refusal either. The audio cannot say; only the player can.
 Known weak: a handful of chord-dense notes over and over, a tone written many times at one pitch from the middle of a piece,
 single left-out notes inside a run (not refused).
+
+JUMPS + ATTACK + SHORT, COMBINED (branch w3-sync, 2026-12-02). w2-aligner-b, w2-onset and w2-fast merged; `old` and `hybrid` give the same
+click on every row of every design set (full length and --quick 20/40/60/90) as ba05d82, `jumps` the same as w2-aligner-b, hybrid
+`attack` the same as w2-onset, hybrid `preset: 'short'` the same as w2-fast. `jumps: { attack: true }` puts the placed notes of every
+run on their own attack (hybridClicks `audioFrom`: a run's evidence is a piece of the take). Design, RIGHT0 / @50z, jumps -> jumps+attack:
+urmp 79.1/87.2 -> 88.7/91.6, expressive-written 76.0/78.9 -> 81.5/83.0, expressive 75.4/73.5 -> 79.0/76.2; MusicNet sets within
+-0.6..+0.8 RIGHT0 (skip -0.6, restart -0.3), @100 -0.3 on wrong/extra/mistakes; raw @50 (no delay removed, as the app plays it)
+about -0.5 on MusicNet (labels 25-40 ms early) and +6.5 on urmp. urmp-12-3-vc still 79.4 -> 71.5. Loops (aligner-a review benches):
+u-* RIGHT0 +3..+9, mn-* within 0.5. Leak 0 of 185195; wrong-piece nulls unchanged (100% mn-*, 89.4% urmp). Off by default.
+Not tuned for jumps: the attack and short numbers are wave 2's, tuned under the hybrid.
