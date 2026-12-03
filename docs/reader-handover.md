@@ -6980,3 +6980,21 @@ crosses at the same coverage: not understood. tools/tuning-display-check.mjs wit
 notation checks fail on the synthetic take, the same way every run: the note played an octave up (its sound is G5) gets no
 press on its sound, so the page draws no 8ve and the sound's tile still speaks cents ("not on the page, not judged");
 the two unplayed last notes get dotted guess rings, not refusals (the take ends before them). Not fixed.
+
+## SCAN ALIGNER (src/analysis/scan-clicks.js, option `scan-aligner` in aligner-option.js; default 'old', unchanged)
+A scanned page's press times can now come from the audio: 'hybrid' (gap-path.js on the page's heads, printed columns as
+steps) or 'jumps' / 'jumps+attack' (jump-path.js on the page's heads as the score; names 'heard'; refuse 'both' = the
+pairing must place the take AND the path must believe it). Design e2e 2217-2222, pairing path, right note of sure heads:
+- app reader (shapes) vector / photo: today's press 72.9 / 69.7, hybrid 85.0 / 82.0, jumps 80.4 / 78.5, jumps 'heard'
+  83.7 / 78.8. Strip reader: press 77.0 / 77.7, hybrid 90.4 / 91.3, jumps 91.6 / 92.3.
+- USE THE PAIRING'S PITCHES. The path pairing's `passes[].midis` (the staff read in another clef where the sound said so)
+  must reach the aligner (packClicks carries them under the option). Without them the app reader's 2219 photo was 54.4
+  under jumps and 62.9 under hybrid (est-hybrid, which had them, 88.2).
+- DEAD END: names 'wild' (every estimated head also a semitone either side): 2219 vector 84.3 against 90.8, raster 50.7.
+  It only wins when the key was not read (key-off control), where 'heard' is nearly as good without the loss.
+- DEAD END: the path's belief alone as the refusal (refuse 'jumps'). It keeps practice loops (197 of 324 on the app reader
+  against 5 under 'both') and short takes, but it also gives times to 117 of 1014 foreign takes, 941 of 2808 foreign
+  loops and 65 of 156 20-note stretches of another movement (scan-pairing path: 0, 0, 0). No threshold on its quality or
+  believed-note count separates the two (tools/scan-times-check.mjs rows). Loops need another witness.
+- With names as estimated alone ('clef'), jumps lost nearly every page whose key was not read (key-off: 8.0 right note).
+- Report: ~/data/sync-bench/wave3/scan-times/REPORT.md.

@@ -14,6 +14,10 @@
 //   npm run sync:e2e -- --pairing path          the pairing of src/analysis/scan-match.js (default old); --no-repeats: the same without
 //                                              its jumps. Routes *-off are the old pairing with its refusals removed.
 //   npm run sync:e2e -- --json <file>          every number as JSON; --from a.json,b.json prints the tables from saved runs
+//   npm run sync:e2e -- --press p-hybrid,p-jumps   more press routes: scan-clicks.js with the scan aligner option (PRESS below):
+//                                              the app's press with the audio. --routes marks,press,...: only these of the
+//                                              routes before them; --no-off: no '-off' twin; --no-bars: no bar layer
+//                                              (none of these change a number of the routes that are run)
 //
 // WHAT A TAP IS HERE, and what is the app and what is not
 //   Until wave 2 the app as shipped took NO press on a scanned page. It does now (--shipped counts the sounds); the share
@@ -61,6 +65,7 @@ import { headsOf, pairNotes } from '../src/ui/scan-view.js';
 import { frameEvidence } from '../src/analysis/gap-path.js';
 import { barAtPoint } from '../src/analysis/bar-map.js';
 import { scanClicks } from '../src/analysis/scan-clicks.js';
+import { frameEvidence as evidenceOfPitches } from '../src/analysis/gap-path.js';
 import { pressCheck } from './e2e-press.mjs';
 
 const argv = process.argv.slice(2);
@@ -77,6 +82,34 @@ const SHELL = process.env.CHROME_SHELL
   ?? `${homedir()}/.cache/puppeteer/chrome-headless-shell/mac_arm-150.0.7871.115/chrome-headless-shell-mac-arm64/chrome-headless-shell`;
 const PAIRING = { match: flag('pairing', 'old'), ...(has('no-repeats') ? { repeats: false } : {}) };
 const CONDS = flag('cond', 'vector,raster,photo-soft,photo,suite').split(',');
+// THE SCAN ALIGNER (scan-clicks.js options, aligner-option.js `scan-aligner`): press routes that hear the audio
+const PRESS = {
+  'p-hybrid': { aligner: 'hybrid' },
+  'p-hybrid-o': { aligner: 'hybrid', own: true },
+  'p-jumps': { aligner: 'jumps' },
+  'p-jumps-a': { aligner: 'jumps', jumps: { attack: true } },
+  'p-jumps-w': { aligner: 'jumps', names: 'wild' },
+  'p-jumps-wa': { aligner: 'jumps', names: 'wild', jumps: { attack: true } },
+  'p-jumps-s': { aligner: 'jumps', names: 'sure' },
+  'p-jumps-h': { aligner: 'jumps', names: 'heard' },
+  'p-jumps-ha': { aligner: 'jumps', names: 'heard', jumps: { attack: true } },
+  'p-jumps-J': { aligner: 'jumps', refuse: 'jumps' },
+  'p-jumps-aJ': { aligner: 'jumps', refuse: 'jumps', jumps: { attack: true } },
+  'p-jumps-E': { aligner: 'jumps', refuse: 'either' },
+  'p-jumps-aE': { aligner: 'jumps', refuse: 'either', jumps: { attack: true } },
+};
+const PRESSES = has('press') ? flag('press').split(',') : [];
+for (const p of PRESSES) if (!PRESS[p]) throw new Error(`--press ${p}: one of ${Object.keys(PRESS).join(', ')}`);
+// THE KEY THE READER DID NOT READ, as a control (`--key-off`): every estimated name (clef alone) on E, A or B is read a
+// semitone high, as a page in three flats whose signature nobody read would be. Sure names are left alone.
+const KEY_OFF = has('key-off');
+// frame evidence for one set of pitches of one take, computed once (deterministic: the same as the aligner computes itself)
+const evidenceShared = (audio) => (pitches) => {
+  audio.byPitches ??= new Map();
+  const key = pitches.join(',');
+  if (!audio.byPitches.has(key)) audio.byPitches.set(key, evidenceOfPitches(audio.samples, audio.sampleRate, pitches));
+  return audio.byPitches.get(key);
+};
 const EARLY = 0.03;
 const TAP = 0.75; // staff spaces: how near a detected head must be to the printed one for a tap on it to mean that head
 const log = (...a) => console.log(...a);
@@ -470,6 +503,12 @@ function runVariant(items, truthHeads, played, aligner, audio, { gates = true } 
   const heads = items.map((it) => ({ ...it.head }));
   const pairing = pair(heads, played, { gates });
   const bridge = syncTake({ heads, played, pairing });
+  if (PRESS[aligner]) { // the app's press, with the scan aligner option: the take's audio and what was heard go along
+    const t0 = performance.now();
+    const clicks = scanClicks({ heads, bridge, pairing, options: { ...PRESS[aligner], audio, heard: played, evidenceOf: evidenceShared(audio) } });
+    const ms = performance.now() - t0;
+    return { pairing, bridge, heads, ms, accepted: clicks.some((c) => finite(c?.start)), times: clicks.map((c) => c?.times?.map((t) => t.start) ?? (c ? [c.start] : [])), clicks: clicks.map((c) => c?.start ?? null) };
+  }
   if (aligner === 'press' || aligner === 'press-heard') { // the app's own: scan-clicks.js, what a press on this head is answered with
     const clicks = scanClicks({ heads, bridge, pairing });
     // press-heard: the first press on a head played twice would go to the first time that has a sound of its own instead
@@ -547,6 +586,7 @@ try {
       }
       const layout = read.layout;
       const heads = headsOf(layout);
+      if (KEY_OFF) for (const h of heads) if (!finite(h.midi) && finite(h.matchMidi) && [4, 9, 11].includes(((h.matchMidi % 12) + 12) % 12)) h.matchMidi += 1;
       const { t2d, d2t } = match(truthHeads, read.placed, heads);
       const sureIdx = truthHeads.map((h, i) => i).filter((i) => truthHeads[i].mine && truthHeads[i].sure);
       const mineIdx = truthHeads.map((h, i) => i).filter((i) => truthHeads[i].mine);
@@ -569,9 +609,15 @@ try {
 
       // routes on the page as read
       const base = {};
-      for (const route of ['marks', 'press', ...(PAIRING.match === 'path' ? ['press-heard'] : []), 'est-old', 'est-hybrid']) {
+      const ROUTES = ['marks', 'press', ...(PAIRING.match === 'path' ? ['press-heard'] : []), 'est-old', 'est-hybrid'];
+      const only = has('routes') ? flag('routes').split(',') : null;
+      row.ms = {}; row.accepted = {}; row.back = {};
+      for (const route of [...ROUTES.filter((r) => !only || only.includes(r) || r === 'marks' || r === 'est-hybrid'), ...PRESSES]) {
         const v = runVariant(V.read, truthHeads, finitePlayed, route, audio);
         base[route] = v;
+        if (v.ms !== undefined) { row.ms[route] = v.ms; row.accepted[route] = v.accepted; }
+        // backward steps: printed neighbours with one time each whose times go back (the order a walk along a row hears)
+        { let back = 0; let prev = null; for (let i = 0; i < heads.length; i++) { const t = v.times ? v.times[i] : [v.clicks[i]]; if (!t || t.length !== 1 || !finite(t[0])) { prev = null; continue; } if (prev !== null && heads[i - 1]?.staff === heads[i].staff && heads[i - 1]?.page === heads[i].page && t[0] < prev - 1e-6) back++; prev = t[0]; } row.back[route] = back; }
         const every = (list, v2) => {
           for (const r of list) {
             const h = truthHeads[r.ti]; const di = t2d.get(r.ti);
@@ -604,6 +650,7 @@ try {
             return loss;
           };
           row.loss[route] = breakdown(v, list);
+          if (has('no-off')) continue;
           const vo = runVariant(V.read, truthHeads, finitePlayed, route, audio, { gates: false });
           const offList = scoreClicks((ti) => (t2d.has(ti) ? vo.clicks[t2d.get(ti)] : null));
           row.lossOff[route] = breakdown(vo, offList);
@@ -647,7 +694,7 @@ try {
         row.worth[route] = w;
       }
       // THE BAR LAYER (BAR_SYNC on), pressed for real
-      const bars = await pressBars(app.page, layout, finitePlayed);
+      const bars = has('no-bars') ? null : await pressBars(app.page, layout, finitePlayed);
       row.barSaid = bars?.said ?? null;
       const barTime = (ti, fine) => {
         if (!bars) return null;
@@ -724,7 +771,7 @@ try {
         }
       }
       const r1 = row.routes;
-      if (R.split === 'heldout') log(`${rec} heldout ${cond} done`); else log(`${rec} ${R.split.padEnd(7)} ${cond.padEnd(10)} heads ${row.heads} found ${row.found} pitch ${row.pitchOk}/${row.matchOk} phantom ${row.phantoms} placed ${row.placed}${row.why ? ` (${row.why})` : ''} agree ${row.agree?.toFixed?.(2)} | right: marks ${r1.marks.right.toFixed(1)} old ${r1['est-old'].right.toFixed(1)} hybrid ${r1['est-hybrid'].right.toFixed(1)} bar ${r1.bar.right.toFixed(1)} bar-x ${r1['bar-x'].right.toFixed(1)}`);
+      if (R.split === 'heldout') log(`${rec} heldout ${cond} done`); else log(`${rec} ${R.split.padEnd(7)} ${cond.padEnd(10)} heads ${row.heads} found ${row.found} pitch ${row.pitchOk}/${row.matchOk} phantom ${row.phantoms} placed ${row.placed}${row.why ? ` (${row.why})` : ''} agree ${row.agree?.toFixed?.(2)} | right: ${Object.entries(r1).map(([k, v]) => `${k} ${v.right.toFixed(1)}`).join(' ')}`);
     }
 
     // --- the imported MusicXML, which reads no page: the printed score itself, repeats unrolled as notated
@@ -786,6 +833,13 @@ for (const split of ['design', 'heldout']) {
       const p = pool(rows, (r) => r.routes[route]);
       log(`  ${route.padEnd(14)} ${f(p.tappable)}     ${f(p.right)}      ${f(p.w100)}      ${f(p.w250)}${route.startsWith('bar') || cond.startsWith('xml') ? '' : `      ${f((100 * p.soundsOk) / p.sounds)}      ${f((100 * p.twiceOk) / p.twice)}`}`);
     }
+    if (rows[0].ms && Object.keys(rows[0].ms).length) {
+      for (const route of Object.keys(rows[0].ms)) {
+        const ms = rows.map((r) => r.ms[route]).sort((a, b) => a - b);
+        log(`  ${route.padEnd(14)} takes given a time ${rows.filter((r) => r.accepted[route]).length} of ${rows.length}; ms per take median ${ms[ms.length >> 1].toFixed(0)}, max ${ms[ms.length - 1].toFixed(0)} (shared evidence, busy machine: not a speed figure); backward steps ${rows.reduce((n, r) => n + r.back[route], 0)}`);
+      }
+    }
+    if (rows[0].back) log(`  backward steps: ${Object.keys(rows[0].back).map((k) => `${k} ${rows.reduce((n, r) => n + r.back[k], 0)}`).join(' | ')}`);
     if (rows[0].barStart) { const b = pool(rows, (r) => r.barStart); log(`  bar box, as a control of its own (${rows.reduce((n, r) => n + r.barStart.n, 0)} boxes): right first note ${f(b.right)}  within 250 ms ${f(b.w250)}  within 1 s ${f(b.w1000)}`); }
     if (rows[0].others) log(`  heads of OTHER movements on these pages: ${sum2(rows, 'n')} found, ${sum2(rows, 'timed')} given a time`);
     if (rows[0].blank) { const b = pool(rows, (r) => r.blank.bar); const h = pool(rows, (r) => r.blank['head-to-the-left']); log(`  blank space  (${rows.reduce((n, r) => n + r.blank.n, 0)} taps): bar box right ${f(b.right)}   nearest head to the left, hybrid ${f(h.right)}`); }

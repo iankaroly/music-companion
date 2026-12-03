@@ -7554,7 +7554,8 @@ function drawGuesses(ctx, state, style) {
 function clicksSoonOf(state) {
   if (state.clicksAsked) return;
   state.clicksAsked = true;
-  clicksSoon({ heads: state.heads, bridge: state.bridge, pairing: state.pairing }).then((clicks) => {
+  const options = take?.scanOptions ? { ...take.scanOptions, heard: state.played } : null;
+  clicksSoon({ heads: state.heads, bridge: state.bridge, pairing: state.pairing, options }).then((clicks) => {
     if (scanPair !== state) return;
     state.clicks = clicks;
     // the rings' verdicts, from the same press times (note-verdict.js): one source of truth per note, as the review

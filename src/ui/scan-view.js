@@ -931,7 +931,7 @@ function silentMarkers(layer, heads, indices) {
 // this file is read by node and that one is wound round the page. Without it
 // the page is a picture with rings on it, as it was.
 export async function showScanScore(container, {
-  payload, layout, notes, play = null, readings = null, a4 = 440, family = null,
+  payload, layout, notes, play = null, readings = null, a4 = 440, family = null, clickOptions = null,
 } = {}) {
   const played = notes ?? [];
   const heads = headsOf(layout);
@@ -1419,7 +1419,7 @@ export async function showScanScore(container, {
 
   let gone = false;
   // Asked for even with nothing to play: the colours need the press times as much as a press does.
-  const timed = clicksSoon({ heads, bridge, pairing }).then((found) => {
+  const timed = clicksSoon({ heads, bridge, pairing, options: clickOptions && { ...clickOptions, heard: played } }).then((found) => {
     if (gone) return;
     judgeRings(found);
     if (!play) return;

@@ -8,7 +8,7 @@
 // can see the whole take before it decides anything, which is why a false start
 // or a skipped repeat comes out right.
 
-import { clickOptionsFor } from '../analysis/aligner-option.js';
+import { clickOptionsFor, scanClickOptionsFor } from '../analysis/aligner-option.js';
 import { MARK, clearPageVerdicts } from './page-verdicts.js';
 import { scanShortLines } from './scan-summary.js';
 import { parseScore } from '../analysis/musicxml.js';
@@ -615,7 +615,8 @@ async function readPaperScore(row) {
     // can — how in tune each one was — onto the noteheads read off the page.
     await openReader(row, {
       // …judged as the review judges them (note-verdict.js), so it needs the readings and the A as well
-      take: pending ? { notes: pending.notes, readings: pending.readings ?? null, a4: pending.a4 ?? 440 } : null,
+      // …and, where a scan aligner is chosen (aligner-option.js `scan-aligner`), the take's audio for the press times
+      take: pending ? { notes: pending.notes, readings: pending.readings ?? null, a4: pending.a4 ?? 440, scanOptions: scanClickOptionsFor(pending.recording) } : null,
       setlist: programme,
       onSetlistMove: playFromSetlist,
     });
@@ -1307,6 +1308,8 @@ async function renderScanTab() {
       // what the rings are judged from (note-verdict.js): how steady and how alone each note was, and the A it was heard at
       readings: pending?.readings ?? null,
       a4: pending?.a4 ?? 440,
+      // the press times from the scan aligner chosen (aligner-option.js `scan-aligner`); null = the old estimate
+      clickOptions: scanClickOptionsFor(pending?.recording),
     });
   } catch (err) {
     view = null;

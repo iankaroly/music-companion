@@ -38,7 +38,9 @@
 // SO A TIME HERE IS NOT A PROMISE. A head shown solid is right 73% of the time on real takes; a dotted one (a guess:
 // demoted, or never heard) LESS THAN HALF the time, 49.0% vector and 43.5% photo.
 
-import { clickTimesOf } from './scan-sync.js';
+import { clickTimesOf, estimateOf } from './scan-sync.js';
+import { jumpClicks } from './jump-path.js';
+import { estimateOffset } from './align-score.js';
 
 // Printed columns as steps of time: a page gives no durations that can be trusted, so heads stacked in one column
 // are one moment and each new column is one step. The same rule tools/e2e-click.mjs measured with.
@@ -150,10 +152,19 @@ function keepOrder(rows, columns) {
  * @param {object} bridge   syncTake(...)
  * @param {object} [pairing] pairNotes(...), asked only for its `passes`
  */
-export function packClicks({ heads, bridge, pairing } = {}) {
-  const passes = bridge?.placed && pairing?.passes?.length ? pairing.passes.map(({ from, to }) => ({ from, to })) : null;
+export function packClicks({ heads, bridge, pairing, options } = {}) {
+  const aligned = ALIGNERS.includes(options?.aligner) && options.audio?.samples;
+  // with an aligner that listens, each pass also carries the pitch the pairing took each of its heads for (`midis`,
+  // scan-match.js: another clef than the page's where the sound said so); the old estimate does not use it
+  const passes = bridge?.placed && pairing?.passes?.length
+    ? pairing.passes.map(({ from, to, midis }) => ({
+      from, to, ...(aligned && Array.isArray(midis) ? { midis: midis.map((m) => (Number.isFinite(m) ? m : null)) } : {}),
+    }))
+    : null;
   return {
-    heads: (heads ?? []).map(({ page, staff, x, space, aspect, matchMidi }) => ({ page, staff, x, space, aspect, matchMidi })),
+    heads: (heads ?? []).map(({ page, staff, x, space, aspect, matchMidi, midi }) => ({
+      page, staff, x, space, aspect, matchMidi, ...(aligned ? { midi: Number.isFinite(midi) ? midi : null } : {}),
+    })),
     spans: bridge?.placed
       ? bridge.spans.map((s) => ({
         headIndex: s.headIndex, start: s.start, verdict: s.verdict ?? null, midi: s.played?.midi ?? null,
@@ -161,6 +172,16 @@ export function packClicks({ heads, bridge, pairing } = {}) {
       }))
       : [],
     ...(passes ? { passes } : {}),
+    // OPTION (scan-aligner, aligner-option.js): the take's audio and what was heard go along. Without it the pack is as it was.
+    ...(aligned ? {
+      options: {
+        ...options,
+        heard: (options.heard ?? []).filter((n) => Number.isFinite(n?.midi) && Number.isFinite(n?.start))
+          .map(({ midi, start, end }) => ({ midi, start, end: end ?? start })),
+        placed: !!bridge?.placed,
+        shift: pairing?.octaveShift ?? 0,
+      },
+    } : {}),
   };
 }
 
@@ -181,7 +202,8 @@ function unrolled({ spans, passes }) {
 }
 
 /** @returns {Array<{start:number, estimated:boolean, times?:Array<{start:number, estimated:boolean}>}|null>} one per head; `times` where there are several */
-export function clicksOfPack({ heads, spans, passes }) {
+export function clicksOfPack({ heads, spans, passes, options }) {
+  if (options?.aligner === 'jumps' && options.audio?.samples) return jumpsOfPack({ heads, spans, passes, options });
   const out = heads.map(() => null);
   if (!spans.length) return out;
   const key = (pass, at) => `${passes ? pass ?? 0 : 0}|${at}`;
@@ -198,10 +220,15 @@ export function clicksOfPack({ heads, spans, passes }) {
     const s = heard[at.get(head)];
     return s && s.matchVerdict ? { ...s, verdict: s.matchVerdict } : s;
   };
-  const clicks = clickTimesOf({ bridge: { timeOf }, heads: part, positions: columns });
+  const hybrid = options?.aligner === 'hybrid' && !!options.audio?.samples;
+  const clicks = hybrid
+    ? hybridOf({ timeOf, part, columns, options, taken: list.map(({ at, pass }) => takenAt(passes, pass, at)) })
+    : clickTimesOf({ bridge: { timeOf }, heads: part, positions: columns });
   const rows = clicks.map((click, k) => {
     if (!Number.isFinite(click?.start) || skipped.has(k)) return null;
-    const own = !!click.estimated && exact(heard[k], part[k]);
+    // NOT UNDER THE HYBRID (`own`, default off there): it re-places a heard note on purpose where the audio does not confirm
+    // the sound's start, and giving the sound back undid it (design e2e, 2217+2220 vector: right note 80.0 with, 85.9 without)
+    const own = (options?.own ?? !hybrid) && !!click.estimated && exact(heard[k], part[k]);
     return { start: own ? heard[k].start : click.start, estimated: !!click.estimated, own };
   });
   keepOrder(rows, columns);
@@ -220,3 +247,153 @@ export function clicksOfPack({ heads, spans, passes }) {
 
 /** The answer, here and now. A page asks through ui/scan-times.js, which does not hold up the hand. */
 export const scanClicks = (take) => clicksOfPack(packClicks(take));
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// THE ALIGNER CHOICE ON A SCANNED PAGE (option `scan-aligner`, aligner-option.js; 'old', the default, is everything above).
+//
+// The page gives pitch order and printed columns, nothing else: a column of heads is one step of time, as above. What a
+// head may sound at, for an aligner that listens to the audio:
+//   - a SURE name (`midi`: clef, the page's agreed key and the bar's accidentals all read) is that pitch;
+//   - an ESTIMATED one (`matchMidi` without `midi`: the clef alone, no key) is that pitch, or with names 'wild' that pitch or a
+//     semitone either side of it (an unread key signature moves a degree by a semitone; the path takes the best of the three,
+//     as it takes the best of a chord's pitches). names 'sure' leaves estimated heads out of the score. names 'heard' (the
+//     app's choice, aligner-option.js) asks an estimated head also at the pitch of the sound the pairing put on it, where that
+//     is a semitone or two away, and at the page's own name where the pairing took the head for another.
+//   - where the path pairing placed the take, a head is asked first at the pitch the pairing TOOK it for (its `midis`: the
+//     staff read in another clef where the sound said so), as clickTimesOfPasses does; `taken: false` turns that off.
+// MEASURED (design e2e 2217-2222, pairing path, right note of sure heads, vector / photo): app reader: today's press 72.9 /
+// 69.7, hybrid 85.0 / 82.0, jumps 80.4 / 78.5, jumps 'heard' 83.7 / 78.8; strip reader: press 77.0 / 77.7, hybrid 90.4 /
+// 91.3, jumps 91.6 / 92.3. Before the pairing's pitches were used, the app reader's 2219 photo was 54.4 under jumps.
+// A head with no pitch at all is not in the score: it gets no time from the audio.
+const ALIGNERS = ['hybrid', 'jumps'];
+
+// The pitch the pairing took the head at `at` for in pass `pass` (scan-match.js `midis`), or null.
+function takenAt(passes, pass, at) {
+  const p = passes?.[pass ?? 0];
+  const m = p?.midis?.[at - p.from];
+  return Number.isFinite(m) ? m : null;
+}
+
+// The pitch a head is asked at, or null; and its other pitches for 'wild'. `taken`: the pitch the pairing took it for,
+// which wins over the page's own name where there is one (the path read that staff in another clef because the sound said
+// so); names 'sure' still asks only heads whose name was read.
+function pitchOfHead(head, names, shift, taken = null) {
+  if (Number.isFinite(head.midi)) return { midi: (Number.isFinite(taken) ? taken : head.midi) - shift, alts: null };
+  if (names === 'sure') return null;
+  const read = Number.isFinite(taken) ? taken : head.matchMidi;
+  if (!Number.isFinite(read)) return null;
+  const midi = read - shift;
+  return { midi, alts: names === 'wild' ? [midi - 1, midi + 1] : null };
+}
+
+// The printed columns of a list of heads as score notes { midi, onsetBeats, durBeats } (one column = one beat).
+function notesOf(list, columns) {
+  return list.map((e, k) => {
+    let next = k + 1;
+    while (next < list.length && columns[next] === columns[k]) next += 1;
+    return { midi: e.midi, onsetBeats: columns[k], durBeats: next < list.length ? columns[next] - columns[k] : 1, ...(e.alts ? { alts: e.alts } : {}) };
+  });
+}
+
+// 'hybrid': the same line as the old estimate, and the notes it did not hear cleanly placed from the audio frame by frame
+// (gap-path.js), on the heads that have a pitch; a head with none keeps the old estimate.
+function hybridOf({ timeOf, part, columns, options, taken }) {
+  const old = clickTimesOf({ bridge: { timeOf }, heads: part, positions: columns });
+  const shift = options.shift ?? 0;
+  const usable = [];
+  part.forEach((head, k) => {
+    const p = pitchOfHead(head, options.names === 'sure' ? 'sure' : 'clef', shift, options.taken === false ? null : taken[k]);
+    if (p) usable.push({ k, midi: p.midi });
+  });
+  if (usable.length < 2) return old;
+  const positions = usable.map(({ k }) => columns[k]);
+  const notes = notesOf(usable, positions);
+  const evidence = options.evidenceOf?.([...new Set(notes.map((n) => n.midi))].sort((a, b) => a - b));
+  const solved = clickTimesOf({
+    bridge: { timeOf }, heads: usable.map(({ k }) => part[k]), positions,
+    options: { aligner: 'hybrid', audio: options.audio, notes, hybrid: options.hybrid, ...(evidence ? { evidence } : {}) },
+  });
+  usable.forEach(({ k }, j) => { old[k] = solved[j]; });
+  return old;
+}
+
+// 'jumps': one path through the WHOLE page (jump-path.js), in printed order, which may begin and stop anywhere, go back
+// and skip: the page's other movements and phantom heads are notes nobody played, a repeat is a jump back. It gives a head
+// every time it was played (`times`, earliest first: the press goes to the first) and null to a head it does not believe
+// was played. WHO MAY REFUSE THE TAKE (`refuse`):
+//   'both'   (default) the pairing must have placed the take (pairNotes, 'old' or 'path') AND the path must believe it;
+//   'jumps'  the path's belief alone (a take the pairing refused is still asked);
+//   'either' the path's answer where it believes the take, else the old answer above where the pairing placed it.
+function jumpsOfPack(pack) {
+  const { heads, options } = pack;
+  const nothing = () => heads.map(() => null);
+  const refuse = options.refuse ?? 'both';
+  const placed = options.placed && pack.spans.length > 0;
+  const fallback = () => (refuse === 'either' && placed ? clicksOfPack({ ...pack, options: null }) : nothing());
+  if (refuse === 'both' && !placed) return nothing();
+  const shift = options.shift ?? 0;
+  // the pitch the pairing took each head for, first pass that reached it (where the pairing placed the take)
+  const taken = new Map();
+  if (placed && options.taken !== false) {
+    (pack.passes ?? []).forEach((p, pass) => {
+      for (let at = p.from; at <= p.to; at += 1) {
+        const m = takenAt(pack.passes, pass, at);
+        if (m !== null && !taken.has(at)) taken.set(at, m);
+      }
+    });
+  }
+  // names 'heard': an estimated head is also asked at the pitch of the sound the pairing put on it, where that is a
+  // semitone or two from its estimated name (an accidental or a key the reader did not read), and at the page's own name
+  // where the pairing took it for another; nothing for a head with a sure name, nor for one the pairing did not reach
+  const near = new Map();
+  if (options.names === 'heard' && placed) {
+    for (const s of pack.spans) {
+      if (!Number.isFinite(s.midi)) continue;
+      if (!near.has(s.headIndex)) near.set(s.headIndex, new Set());
+      near.get(s.headIndex).add(s.midi);
+    }
+  }
+  const list = [];
+  heads.forEach((head, i) => {
+    const p = pitchOfHead(head, options.names === 'heard' ? 'clef' : options.names ?? 'clef', shift, taken.get(i) ?? null);
+    if (!p) return;
+    if (options.names === 'heard' && !Number.isFinite(head.midi)) {
+      const alts = new Set();
+      for (const m of near.get(i) ?? []) if (m !== p.midi && Math.abs(m - p.midi) <= 2) alts.add(m);
+      if (Number.isFinite(head.matchMidi) && head.matchMidi - shift !== p.midi) alts.add(head.matchMidi - shift);
+      if (alts.size) p.alts = [...alts];
+    }
+    list.push({ i, ...p });
+  });
+  const heard = options.heard ?? [];
+  if (list.length < 2 || heard.length < 2) return fallback();
+  const columns = columnsOf(list.map(({ i }) => heads[i]));
+  let notes = notesOf(list, columns);
+  // a part written for another transposition (as the notation route does it): the path listens for what was played
+  const { offset } = estimateOffset(heard, notes, { nearMiss: true });
+  if (offset) notes = notes.map((n) => ({ ...n, midi: n.midi + offset, ...(n.alts ? { alts: n.alts.map((m) => m + offset) } : {}) }));
+  // what the press would say without the audio, where the pairing placed the take: the path's baseline for a whole take
+  // (where it did not: the estimate of the notation route, the take paired with these notes alone; with no baseline a take
+  // the path believes whole had no anchor and every head came back null)
+  const old = placed ? clicksOfPack({ ...pack, options: null }) : null;
+  const baseline = old
+    ? list.map(({ i }) => (old[i] ? { start: old[i].start, estimated: old[i].estimated } : { start: null, estimated: true }))
+    : estimateOf(heard, notes).map(({ start, estimated }) => ({ start: Number.isFinite(start) ? start : null, estimated }));
+  const pitches = [...new Set(notes.flatMap((n) => [n.midi, ...(n.alts ?? [])]))].sort((a, b) => a - b);
+  const evidence = options.evidenceOf?.(pitches);
+  const { clicks, stats } = jumpClicks({
+    samples: options.audio.samples, sampleRate: options.audio.sampleRate, notes, heard,
+    baseline, baselineOf: estimateOf, options: options.jumps, ...(evidence ? { evidence } : {}),
+  });
+  options.onStats?.({ ...stats, offset });
+  if (!clicks.some((c) => Number.isFinite(c.start))) return fallback();
+  const out = nothing();
+  list.forEach(({ i }, k) => {
+    const c = clicks[k];
+    if (!Number.isFinite(c.start)) return;
+    const all = c.playings?.length ? c.playings : [{ start: c.start, estimated: !!c.estimated }];
+    out[i] = { start: all[0].start, estimated: all[0].estimated, ...(all.length > 1 ? { times: all } : {}) };
+  });
+  return out;
+}

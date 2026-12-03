@@ -544,11 +544,14 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   const o = { ...JUMP_DEFAULTS, ...options };
   const none = () => notes.map(() => ({ start: null, estimated: true, times: [] }));
   if (!notes.length) return { clicks: [], stats: { runs: [], wrongRuns: 0 } };
-  const pitches = [...new Set(notes.map((n) => n.midi))].sort((a, b) => a - b);
+  // `alts` (a scanned page's note whose name was estimated: scan-clicks.js) are other pitches the note may sound at; the path
+  // takes the best of them as it takes the best of a chord's. Without them nothing here changes.
+  const sounds = (n) => (n.alts?.length ? [n.midi, ...n.alts] : [n.midi]);
+  const pitches = [...new Set(notes.flatMap(sounds))].sort((a, b) => a - b);
   const row = new Map(pitches.map((p, i) => [p, i]));
   const F = evidence ?? frameEvidence(samples, sampleRate, pitches, o.gap);
   const events = eventsOf(notes);
-  for (const ev of events) ev.pitchRows = [...new Set(ev.notes.map((i) => row.get(notes[i].midi)))];
+  for (const ev of events) ev.pitchRows = [...new Set(ev.notes.flatMap((i) => sounds(notes[i]).map((m) => row.get(m))))];
   let path = jumpPath({ F, events, heard, samples, sampleRate, options: o });
   if (!path) return { clicks: none(), stats: { runs: [], wrongRuns: 0 } };
   const first = path;
@@ -601,10 +604,11 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   const clicks = found.map((list, i) => {
     // where the player put it by hand is where it is, whatever the path says
     if (Number.isFinite(pins?.[i])) return { start: pins[i], estimated: false, times: [pins[i], ...list.map((c) => c.start).filter((t) => Math.abs(t - pins[i]) > 1)].sort((a, b) => a - b) };
-    if (!list.length) return { start: null, estimated: true, times: [] };
+    if (!list.length) return { start: null, estimated: true, times: [], playings: [] };
     list.sort((a, b) => a.start - b.start);
     const pick = list[0];
-    return { ...pick, times: list.map((c) => c.start) };
+    // `playings`: every time with whether it is a guess (a scanned page marks each one; scan-clicks.js)
+    return { ...pick, times: list.map((c) => c.start), playings: list.map((c) => ({ start: c.start, estimated: !!c.estimated })) };
   });
   return { clicks, stats: { runs: runs.map(({ visits, ...r }) => ({ ...r, events: visits.length })), stray, quality, score: path.score, wrongRuns } };
 }

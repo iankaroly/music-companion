@@ -21,11 +21,27 @@ function inWorker(pack) {
   });
 }
 
-/** @returns {Promise<Array<{start:number, estimated:boolean}|null>>} one per head, as scanClicks */
-export function clicksSoon({ heads, bridge, pairing }) {
-  const pack = packClicks({ heads, bridge, pairing });
-  if (!pack.spans.length) return Promise.resolve(pack.heads.map(() => null));
-  const key = JSON.stringify(pack);
+// The take's audio is not written into the question's key (millions of numbers): which recording it is, is.
+const recordings = new WeakMap();
+let recordingsSeen = 0;
+const recordingId = (samples) => {
+  if (!recordings.has(samples)) { recordingsSeen += 1; recordings.set(samples, recordingsSeen); }
+  return recordings.get(samples);
+};
+const keyOf = (pack) => JSON.stringify(pack.options
+  ? { ...pack, options: { ...pack.options, audio: { id: recordingId(pack.options.audio.samples), rate: pack.options.audio.sampleRate } } }
+  : pack);
+
+/**
+ * @param {object} [options] scanClickOptionsFor(...) (aligner-option.js) and `heard`, the take's notes; null = the old estimate
+ * @returns {Promise<Array<{start:number, estimated:boolean}|null>>} one per head, as scanClicks
+ */
+export function clicksSoon({ heads, bridge, pairing, options = null }) {
+  const pack = packClicks({ heads, bridge, pairing, options });
+  // with nothing placed only the path with jumps, asked to judge the take itself, has anything to say
+  const asks = pack.options?.aligner === 'jumps' && pack.options.refuse === 'jumps';
+  if (!pack.spans.length && !asks) return Promise.resolve(pack.heads.map(() => null));
+  const key = keyOf(pack);
   if (last.key !== key) {
     last = {
       key,

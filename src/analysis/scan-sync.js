@@ -789,7 +789,7 @@ function jumpedByAudio(clicks, options) {
 }
 
 // The old estimate, from the segmenter's notes and a piece of score: the pairing and the line, nothing from the audio.
-function estimateOf(heard, notes) {
+export function estimateOf(heard, notes) {
   const spans = notes.map(() => null);
   if (notes.length >= 2 && heard.length >= 2) {
     const { attempts } = alignScore(heard, notes.map((n, id) => ({ id, midi: n.midi })), { nearMiss: true, estimateOffset: true });

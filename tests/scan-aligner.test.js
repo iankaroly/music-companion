@@ -1,0 +1,269 @@
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { pairNotes } from '../src/ui/scan-view.js';
+import { syncTake } from '../src/analysis/scan-sync.js';
+import { packClicks, scanClicks, clicksOfPack } from '../src/analysis/scan-clicks.js';
+import { jumpClicks } from '../src/analysis/jump-path.js';
+import { estimateOf } from '../src/analysis/scan-sync.js';
+import { loadScanAligner, saveScanAligner, scanClickOptionsFor, loadAligner } from '../src/analysis/aligner-option.js';
+
+// THE SCAN ALIGNER OPTION (scan-clicks.js): a scanned page's press times from the audio, by the hybrid or by the path with
+// jumps run on the page's heads as the score. The tone and the forty notes are tests/jump-path.test.js's.
+const RATE = 22050;
+const hz = (m) => 440 * 2 ** ((m - 69) / 12);
+function render(played) {
+  const out = new Float32Array(Math.ceil((played[played.length - 1].end + 0.5) * RATE));
+  for (const { midi, start, end } of played) {
+    const a = Math.floor(start * RATE); const b = Math.min(out.length, Math.floor(end * RATE));
+    for (let i = a; i < b; i++) {
+      const t = (i - a) / RATE;
+      const env = Math.min(1, t / 0.02) * Math.exp(-t * 0.8) * Math.min(1, (b - i) / RATE / 0.03);
+      let s = 0;
+      for (let h = 1; h <= 8; h++) s += Math.sin(2 * Math.PI * hz(midi) * h * (i / RATE)) / h;
+      out[i] += 0.25 * env * s;
+    }
+  }
+  return out;
+}
+const MIDIS = [57, 60, 64, 62, 65, 59, 69, 67, 71, 66, 64, 72, 70, 62, 57, 68, 65, 73, 61, 60, 67, 63, 70, 58, 66, 69, 74, 62, 71, 59, 64, 68, 61, 72, 65, 57, 63, 69, 60, 66];
+function play(order, each = (k) => 0.16 + 0.13 * ((k * 7) % 3)) {
+  let t = 0.4; const played = [];
+  order.forEach((i, k) => {
+    if (i < 0) { t += 0.6; return; }
+    const d = each(k);
+    played.push({ i, midi: MIDIS[i], start: t, end: t + d });
+    t += d;
+  });
+  return played;
+}
+const range = (a, b) => Array.from({ length: b - a }, (_, k) => a + k);
+// the page: one head a column, two staves of twenty, every head named (sure) unless `estimated` says it is not
+const pageOf = (estimated = () => false) => MIDIS.map((midi, i) => ({
+  page: 0, staff: i < 20 ? 0 : 1, x: 0.05 + (i % 20) * 0.04, y: i < 20 ? 0.2 : 0.4, space: 0.01, aspect: 1,
+  midi: estimated(i) ? null : midi, matchMidi: midi,
+}));
+const heardOf = (played) => played.map(({ midi, start, end }) => ({ midi, start, end: end - 0.02, cents: 0 }));
+const JUMPS = { minRun: 3, gap: { confirmRise: 0.1 } };
+function ask(played, { heads = pageOf(), options = {}, take = heardOf(played) } = {}) {
+  const pairing = pairNotes(heads, take);
+  const bridge = syncTake({ heads, played: take, pairing });
+  const audio = { samples: render(played), sampleRate: RATE };
+  return { heads, pairing, bridge, clicks: scanClicks({ heads, bridge, pairing, options: { aligner: 'jumps', audio, heard: take, jumps: JUMPS, ...options } }) };
+}
+const near = (c, t) => [c?.start, ...(c?.times ?? []).map((x) => x.start)].some((x) => Math.abs(x - t) < 0.15);
+
+describe('a scanned page with the path with jumps (scan aligner option)', () => {
+  it('a take that goes back: the heads played twice carry both times, each with whether it is a guess, the first first', () => {
+    const played = play([...range(0, 24), -1, ...range(12, 40)]);
+    const { clicks, bridge } = ask(played, { options: { refuse: 'jumps' } });
+    void bridge;
+    for (const i of range(13, 23)) {
+      const twice = played.filter((p) => p.i === i);
+      expect(clicks[i].times).toHaveLength(2);
+      for (const p of twice) expect(near(clicks[i], p.start)).toBe(true);
+      expect(clicks[i].start).toBe(clicks[i].times[0].start);
+      expect(clicks[i].times[0].start).toBeLessThan(clicks[i].times[1].start);
+      for (const t of clicks[i].times) expect(typeof t.estimated).toBe('boolean');
+    }
+    for (const i of [...range(0, 11), ...range(25, 40)]) expect(clicks[i].times).toBeUndefined();
+    // and the old answer has one time per head: the path is what gives the second
+    const { heads, pairing, bridge: b } = ask(played);
+    expect(scanClicks({ heads, bridge: b, pairing }).some((c) => c?.times)).toBe(false);
+  });
+
+  it('a take that stops partway: the heads it never reached are not found in this take', () => {
+    const played = play(range(0, 18));
+    const { clicks } = ask(played, { options: { refuse: 'jumps' } });
+    for (const p of played.slice(1)) expect(Math.abs(clicks[p.i].start - p.start)).toBeLessThan(0.15);
+    for (const i of range(20, 40)) expect(clicks[i]).toBeNull();
+  });
+
+  it('who refuses: another piece is nothing; a take the pairing refused is nothing under "both" and timed under "jumps"', () => {
+    const other = [81, 79, 83, 84, 80, 86, 77, 82, 78, 85, 76, 83, 79, 88, 81, 84, 77, 80];
+    const wrong = other.map((midi, k) => ({ midi, start: 0.4 + k * 0.3, end: 0.7 + k * 0.3 }));
+    expect(ask(wrong, { options: { refuse: 'jumps' } }).clicks.every((c) => c === null)).toBe(true);
+    // the right music with the take handed to the PAIRING as nothing it can place: refused there, believed by the path
+    const played = play(range(0, 40));
+    const silent = [{ midi: 30, start: 0.1, end: 0.2 }, { midi: 31, start: 0.3, end: 0.4 }];
+    const heads = pageOf();
+    const pairing = pairNotes(heads, silent);
+    const bridge = syncTake({ heads, played: silent, pairing });
+    expect(bridge.placed).toBe(false);
+    const audio = { samples: render(played), sampleRate: RATE };
+    const options = { aligner: 'jumps', audio, heard: heardOf(played), jumps: JUMPS };
+    expect(scanClicks({ heads, bridge, pairing, options: { ...options, refuse: 'both' } }).every((c) => c === null)).toBe(true);
+    const alone = scanClicks({ heads, bridge, pairing, options: { ...options, refuse: 'jumps' } });
+    expect(alone.filter((c) => c !== null).length).toBeGreaterThan(30);
+  });
+
+  it('"either": where the path believes nothing, the old answer of a take the pairing placed', () => {
+    const played = play(range(0, 40));
+    const { heads, pairing, bridge } = ask(played);
+    expect(bridge.placed).toBe(true);
+    const audio = { samples: render(played), sampleRate: RATE };
+    const never = { ...JUMPS, takeQuality: 99, againAlone: 99 };
+    const options = { aligner: 'jumps', audio, heard: heardOf(played), jumps: never };
+    expect(scanClicks({ heads, bridge, pairing, options: { ...options, refuse: 'either' } })).toEqual(scanClicks({ heads, bridge, pairing }));
+    expect(scanClicks({ heads, bridge, pairing, options: { ...options, refuse: 'both' } }).every((c) => c === null)).toBe(true);
+  });
+
+  it('names: an estimated head (clef alone) is asked at that pitch; with "sure" it is left out and gets no time', () => {
+    const played = play(range(0, 40));
+    const estimated = (i) => i % 4 === 1;
+    const clef = ask(played, { heads: pageOf(estimated), options: { refuse: 'jumps', names: 'clef' } }).clicks;
+    const sure = ask(played, { heads: pageOf(estimated), options: { refuse: 'jumps', names: 'sure' } }).clicks;
+    for (const p of played.slice(1, -1)) {
+      expect(Math.abs(clef[p.i].start - p.start)).toBeLessThan(0.15);
+      if (estimated(p.i)) expect(sure[p.i]).toBeNull();
+    }
+  });
+});
+
+describe('the pitch the pairing took a head for (path pairing `midis`)', () => {
+  it('a staff the page named in the wrong clef is asked at the pitch the pairing took it for, by both listening aligners', () => {
+    const played = play(range(0, 40));
+    const take = heardOf(played);
+    const estimated = () => true; // clef alone: what the app's own reader gives
+    const right = pageOf(estimated);
+    const pairing = pairNotes(right, take, { match: 'path' });
+    expect(pairing.placed).toBe(true);
+    expect(pairing.passes.length).toBeGreaterThan(0);
+    const bridge = syncTake({ heads: right, played: take, pairing });
+    // the same page with the second staff named a fourth too low (an unread clef change); the pairing's `midis` hold the
+    // pitches the path took the heads for, which is what the scan-match path does where the sound says another clef
+    const wrong = right.map((h) => (h.staff === 1 ? { ...h, matchMidi: h.matchMidi - 5 } : h));
+    const audio = { samples: render(played), sampleRate: RATE };
+    for (const aligner of ['jumps', 'hybrid']) {
+      const base = { aligner, audio, heard: take, jumps: JUMPS };
+      const err = (clicks) => played.slice(21, 39).reduce((a, p) => a + Math.min(1, Math.abs((clicks[p.i]?.start ?? 99) - p.start)), 0) / 18;
+      const withTaken = scanClicks({ heads: wrong, bridge, pairing, options: base });
+      const without = scanClicks({ heads: wrong, bridge, pairing, options: { ...base, taken: false } });
+      expect(err(withTaken)).toBeLessThan(0.05);
+      expect(err(without)).toBeGreaterThan(err(withTaken));
+    }
+  });
+});
+
+describe('names "heard": an estimated name a semitone off is also asked at the sound the pairing put on it', () => {
+  it('heads whose accidental the reader did not read are found more often than with names "clef"', () => {
+    const played = play(range(0, 40));
+    const take = heardOf(played);
+    const off = (i) => i % 5 === 2; // an unread sharp: the page says a semitone lower than was played
+    const heads = MIDIS.map((midi, i) => ({
+      page: 0, staff: i < 20 ? 0 : 1, x: 0.05 + (i % 20) * 0.04, y: i < 20 ? 0.2 : 0.4, space: 0.01, aspect: 1,
+      midi: null, matchMidi: off(i) ? midi - 1 : midi,
+    }));
+    const pairing = pairNotes(heads, take);
+    expect(pairing.placed).toBe(true);
+    const bridge = syncTake({ heads, played: take, pairing });
+    const audio = { samples: render(played), sampleRate: RATE };
+    const base = { aligner: 'jumps', audio, heard: take, jumps: JUMPS };
+    const landed = (clicks) => played.filter((p) => off(p.i) && p.i > 0 && p.i < 39 && Number.isFinite(clicks[p.i]?.start) && Math.abs(clicks[p.i].start - p.start) < 0.06).length;
+    const heard = scanClicks({ heads, bridge, pairing, options: { ...base, names: 'heard' } });
+    const clef = scanClicks({ heads, bridge, pairing, options: { ...base, names: 'clef' } });
+    const n = played.filter((p) => off(p.i) && p.i > 0 && p.i < 39).length;
+    // (measured: 5 of 8 against 2 of 8; the rest were not paired with their sound, so nothing says what they sound at)
+    expect(landed(heard)).toBeGreaterThanOrEqual(n / 2);
+    expect(landed(heard)).toBeGreaterThanOrEqual(landed(clef) + 2);
+  });
+});
+
+describe('a scanned page with the hybrid (scan aligner option)', () => {
+  it('a note the segmenter merged into the one before is placed from the audio, nearer than the line of columns puts it', () => {
+    // uneven lengths: a column is one step, so the line is a poor guess where lengths differ
+    const played = play(range(0, 40), (k) => (k % 5 === 2 ? 0.5 : 0.18));
+    const lost = new Set([7, 12, 22, 27]);
+    const take = heardOf(played).filter((_, k) => !lost.has(k));
+    const heads = pageOf();
+    const pairing = pairNotes(heads, take);
+    const bridge = syncTake({ heads, played: take, pairing });
+    const audio = { samples: render(played), sampleRate: RATE };
+    const old = scanClicks({ heads, bridge, pairing });
+    const hybrid = scanClicks({ heads, bridge, pairing, options: { aligner: 'hybrid', audio, heard: take } });
+    let errOld = 0; let errHybrid = 0;
+    for (const k of lost) {
+      expect(hybrid[k].estimated).toBe(true);
+      errOld += Math.abs(old[k].start - played[k].start);
+      errHybrid += Math.abs(hybrid[k].start - played[k].start);
+    }
+    expect(errHybrid / lost.size).toBeLessThan(0.05);
+    expect(errHybrid).toBeLessThan(errOld);
+  });
+
+  it('without audio, or with the old choice, every answer is the old one, and the question is packed as it was', () => {
+    const played = play(range(0, 40));
+    const { heads, pairing, bridge } = ask(played);
+    const old = scanClicks({ heads, bridge, pairing });
+    expect(scanClicks({ heads, bridge, pairing, options: { aligner: 'hybrid' } })).toEqual(old);
+    expect(scanClicks({ heads, bridge, pairing, options: { aligner: 'jumps', heard: heardOf(played) } })).toEqual(old);
+    const pack = packClicks({ heads, bridge, pairing });
+    expect(Object.keys(pack.heads[0]).sort()).toEqual(['aspect', 'matchMidi', 'page', 'space', 'staff', 'x']);
+    expect(pack.options).toBeUndefined();
+    expect(packClicks({ heads, bridge, pairing, options: { aligner: 'old' } })).toEqual(pack);
+    expect(clicksOfPack(structuredClone(pack))).toEqual(old);
+  });
+});
+
+describe('the path with jumps takes other pitches a note may sound at (`alts`)', () => {
+  it('a note written a semitone off, with the played pitch among its alts, is followed; each time says whether it is a guess', () => {
+    const played = play(range(0, 30));
+    const heard = heardOf(played);
+    const off = MIDIS.slice(0, 30).map((m, k) => (k % 3 === 0 ? m + 1 : m));
+    const notes = off.map((midi, k) => ({ midi, onsetBeats: k, durBeats: 1, ...(k % 3 === 0 ? { alts: [midi - 1] } : {}) }));
+    const args = { samples: render(played), sampleRate: RATE, heard, baseline: estimateOf(heard, notes), baselineOf: estimateOf, options: JUMPS };
+    const { clicks } = jumpClicks({ ...args, notes });
+    for (const p of played.slice(1, -1)) expect(Math.abs(clicks[p.i].start - p.start)).toBeLessThan(0.15);
+    for (const c of clicks) if (c.start !== null) expect(c.playings.map((x) => x.start)).toEqual(c.times);
+    // without them nothing about a note changes: the same notes with no alts are asked at the written pitch alone
+    const plain = jumpClicks({ ...args, notes: notes.map(({ alts, ...n }) => n) }).clicks;
+    expect(plain.map((c) => c.start)).not.toEqual(clicks.map((c) => c.start));
+  });
+});
+
+describe('the scan aligner choice', () => {
+  it('is its own key, old by default and for anything unknown, and reads a take once', () => {
+    const store = new Map();
+    const fake = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+    expect(loadScanAligner(fake)).toBe('old');
+    saveScanAligner('jumps+attack', fake);
+    expect(loadScanAligner(fake)).toBe('jumps+attack');
+    expect(loadAligner(fake)).toBe('old'); // the notation choice is not moved
+    saveScanAligner('nonsense', fake);
+    expect(loadScanAligner(fake)).toBe('old');
+    let reads = 0;
+    const recording = { extract: () => { reads += 1; return new Float32Array(100); }, duration: 1, sampleRate: RATE };
+    expect(scanClickOptionsFor(recording, 'old')).toBeNull();
+    const a = scanClickOptionsFor(recording, 'jumps+attack');
+    expect(a).toMatchObject({ aligner: 'jumps', jumps: { attack: true } });
+    expect(scanClickOptionsFor(recording, 'jumps+attack')).toBe(a);
+    expect(reads).toBe(1);
+    expect(scanClickOptionsFor(recording, 'hybrid').aligner).toBe('hybrid');
+  });
+});
+
+describe('asked off the main thread with the audio (ui/scan-times.js)', () => {
+  let clicksSoon;
+  beforeEach(async () => { vi.resetModules(); ({ clicksSoon } = await import('../src/ui/scan-times.js')); });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('one question per take and recording, and the samples are handed over, not written into the key', async () => {
+    const asked = [];
+    vi.stubGlobal('Worker', class {
+      postMessage(pack) { asked.push(pack); setTimeout(() => this.onmessage({ data: { clicks: clicksOfPack(pack) } })); }
+
+      terminate() {}
+    });
+    const played = play(range(0, 40));
+    const { heads, pairing, bridge } = ask(played);
+    const samples = render(played);
+    const options = { aligner: 'jumps', audio: { samples, sampleRate: RATE }, heard: heardOf(played), jumps: JUMPS };
+    const a = await clicksSoon({ heads, bridge, pairing, options });
+    const b = await clicksSoon({ heads, bridge, pairing, options: { ...options } });
+    expect(asked).toHaveLength(1);
+    expect(b).toBe(a);
+    expect(asked[0].options.audio.samples).toBe(samples);
+    expect(a.filter((c) => c !== null).length).toBeGreaterThan(30);
+    // another recording of the same notes is another question
+    await clicksSoon({ heads, bridge, pairing, options: { ...options, audio: { samples: samples.slice(), sampleRate: RATE } } });
+    expect(asked).toHaveLength(2);
+  });
+});
