@@ -357,6 +357,19 @@ describe('the option, in scan-sync.js and the app', () => {
     expect(outside(of({ inRun: false }))).toBeGreaterThan(0);
   });
 
+  it('a believed run whose own pairing found nothing: its notes get the path\'s moments, marked as guesses, not nothing', () => {
+    const played = play([...range(4, 20), -1, ...range(4, 20)]);
+    const samples = render(played);
+    const heard = played.map(({ midi, start, end }) => ({ midi, start, end: end - 0.02, cents: 0 }));
+    const nothing = (h, n) => n.map(() => ({ start: null, estimated: true }));
+    const of = (inRun) => jumpClicks({ samples, sampleRate: RATE, notes: NOTES, heard, baseline: nothing(heard, NOTES), baselineOf: nothing, options: { minRun: 3, inRun } }).clicks;
+    const on = of(true);
+    for (const p of played) expect(near(on[p.i].times, p.start)).toBe(true);
+    expect(range(5, 19).every((i) => on[i].estimated)).toBe(true);
+    for (const i of [...range(0, 3), ...range(21, 40)]) expect(on[i].start).toBeNull();
+    expect(of(false).every((c) => c.start === null)).toBe(true);
+  });
+
   it('is stored and handed on like the hybrid, and anything else stays old', () => {
     const store = new Map();
     const fake = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };

@@ -401,7 +401,9 @@ function solveRun({ run, events, notes, heard, F, at, samples, sampleRate, basel
   // Either way the path's own moment is the better guess, for the notes between the first and the last it went through.
   const lo = whole ? 0 : run.from - o.lead; const hi = whole ? F.centre(F.frames - 1) : run.to + o.lead;
   const moment = nominalOf(run, events, when, 0);
-  const seen = [...when.keys()]; const e0 = Math.min(...seen); const e1 = Math.max(...seen);
+  // (not the notes it only ran through on its way in or out, a step each: beginning at the first note costs nothing)
+  const stayed = run.visits.filter((v) => v.to - v.from + 1 >= o.passSteps).map((v) => v.e);
+  const e0 = stayed.length ? Math.min(...stayed) : Infinity; const e1 = stayed.length ? Math.max(...stayed) : -Infinity;
   ids.forEach((i, k) => {
     const t = when.get(eventOf.get(i));
     const pin = pins?.[i];
