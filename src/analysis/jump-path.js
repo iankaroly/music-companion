@@ -288,8 +288,9 @@ function believe(path, runs, o, heard, pitchesOf) {
     for (const v of run.visits) {
       // A WRONG NOTE says the player was here, not that this is the piece: it began (a sound started where the path turned to
       // it) and it is thin (not this note's pitch), and its frames are left out of the evidence either way. MEASURED on the
-      // reviewer's synthetic takes (wave 3, sync REPORT.md): weighed like any note, a take one note in three wrong was refused
-      // whole 6 times in 12; left out altogether, another tune of 12-20 notes was believed 4 times more in 12.
+      // reviewer's synthetic takes (wave 3, sync REPORT.md): weighed like any note, a take with 40% wrong notes was refused
+      // whole 6 times in 12; left out of the counts altogether, another tune's notes came back null less often (60 notes: 67%
+      // against 70% counted as here; 73% with `wrong` off).
       if (v.wrong) { w++; n++; thin++; rise += path.anyRise[v.from]; continue; }
       let m = 0;
       for (let t = v.from; t <= v.to; t++) { m += path.ems[path.cls[v.e]][t]; best += top[t]; }
@@ -453,7 +454,8 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   // than pay for one, and the same at the beginning. Read again with both cheap.
   if (o.nearAgain < o.near) {
     // with no wrong notes: cheap jumps and wrong notes together stitch chance matches of another tune into a believed take
-    // (reviewer's synthetic other tunes, 12-20 notes: refused whole 8 and 7 of 12 without them, 3 and 4 with)
+    // (reviewer's synthetic other tunes of 12 and 20 notes: refused whole 8 and 7 times in 12 with `wrong` off, about 3 of 12
+    // each with wrong notes allowed in this reading too)
     const other = path.again({ near: o.nearAgain, startAt: Math.min(o.startAt, o.startAgain), wrong: null });
     const its = runsOf(other);
     const says = believe(other, its, o, heard, pitchesOf);
