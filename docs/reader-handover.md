@@ -6829,10 +6829,17 @@ JUMPS OPTIONS, ROUND 2 (w3-sync, 2026-12-03; numbers in ~/data/sync-bench/wave3/
   of it replaces the believed runs it holds if it is believed on its right notes alone at `shortQuality`, has no more wrong notes
   than right, accounts for as many sounds, is believed more than they were, is cut to their written notes (never reaches past
   them), and takes no time another believed run accounts for. The cut and the time rule each closed a leak found on a
-  --control wrong run (urmp; loop bench u-x3-30). With all of it, wrong-piece null counts are identical to
-  `wrong` off on all four wrong controls (design mn-*/urmp, both loop benches), leak 0, design within 0.25 (x2 sets lose up to
-  0.24). Cost of that safety: synthetic 40/50% wrong 52/35 -> 66/52 (not 88/76). Stays OFF: the real loop benches do not move
-  (no real loop has many wrong notes), and the round's done rule asked for them to improve.
+  --control wrong run (urmp; loop bench u-x3-30). ROUND 3: how free the take's rhythm is (`strayOf`, which turns on near
+  anchors and lowers the written rhythm's trust) is read on the plain runs, before the redraw. Read on the redrawn runs, a wrong
+  note's length (it sits wherever a sound began) made another recording look free: on the loop bench wrong control a believed
+  chance run whose pairing gave nothing got 19 of 19 notes a time (score notes outside the loop given a time 4451 -> 4518).
+  With all of it: wrong-piece null counts identical to `wrong` off on all four wrong controls (design mn-*/urmp, both loop
+  benches); score notes outside the loop given a time 4451 = 4451 (bench 2), 3641 -> 3642 (bench 1: one note, in a run the
+  plain reading already believed and timed); leak 0; design within 0.25 (x2 sets lose up to 0.24). Synthetic 40/50% wrong
+  52/35 -> 64/48 (not 88/76); synthetic other tune of 60 notes on the score's own pitches 192 -> 213 clicks (inside whole takes
+  the plain reading already believes, told 0.86-0.96: no gate separates them from real wrong-note takes, told 0.63-0.86).
+  The one real-loop gain of round 2 (u-x1-20 +0.40) was the rhythm flip and is gone. Stays OFF: the real loop benches do not
+  move (no real loop has many wrong notes).
 - `attack` (OFF): a placed note out of near silence is put on its own attack. Its MusicNet RIGHT0 gain (+0..+0.8) is a DELAY,
   not a gain: raw @50 (nothing removed, as the app plays it) falls 0.2-1.0 on every MusicNet set, whose labels sit 25-40 ms early.
   The real gain is on urmp and expressive-violin (re-run round 2, jumps -> jumps+attack: RIGHT0 +3.6..+9.6, raw @50 +3.4..+6.6).

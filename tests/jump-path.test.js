@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { jumpClicks, unheard, JUMP_DEFAULTS } from '../src/analysis/jump-path.js';
+import { jumpClicks, unheard, redraws, ownRun, JUMP_DEFAULTS } from '../src/analysis/jump-path.js';
 import { clickTimesOf, clicksFromAlignment, lookFor, pressesOf } from '../src/analysis/scan-sync.js';
 import { loadAligner, saveAligner, clickOptionsFor } from '../src/analysis/aligner-option.js';
 
@@ -184,6 +184,70 @@ describe('one path with jumps (jump-path.js)', () => {
       const played = noodle(seed);
       expect(outside(played, { wrong: 2.5 })).toBe(outside(played, {}));
     }
+  });
+
+  it('`wrong` never changes how far the take is judged to keep the written rhythm: that is read without wrong notes', () => {
+    // A wrong note is placed where any sound began, so its length says nothing of the player's rhythm. Read on the runs with
+    // wrong notes, another recording's believed run of chance matches went "free", near anchors came on and all 19 of its
+    // notes got a time where without wrong notes none had (--control wrong, loop bench, mn-plain-2241; REPORT.md round 3).
+    for (const [seed, share] of [[31, 0.3], [47, 0.4]]) {
+      const r = lcg(seed);
+      const wrong = new Set(range(0, 40).filter(() => r() < share));
+      const played = play(range(0, 40), () => 0.25).map((p) => (wrong.has(p.i) ? { ...p, midi: p.midi + (r() < 0.5 ? 1 : -2) } : p));
+      const stats = (jumps) => { let st = null; solve(played, { options: { jumps: { minRun: 3, gap: { confirmRise: 0.1 }, ...jumps }, onStats: (x) => { st = x; } } }); return st; };
+      const on = stats({ wrong: 2.5 }); const off = stats({});
+      expect(on.wrongRuns).toBeGreaterThan(0);
+      expect(on.stray).toBe(off.stray);
+    }
+  });
+
+  it('`wrong`: each rule a run with wrong notes must meet to stand for the believed runs it holds', () => {
+    const o = JUMP_DEFAULTS;
+    const inside = [{ first: 10, last: 20, from: 3, to: 6, quality: 1.0, count: 9 }];
+    const ok = { first: 10, last: 20, from: 2.9, to: 6.1, own: 1.4, count: 9, w: 2 };
+    const rest = [{ first: 30, last: 40, from: 8, to: 11, quality: 1.4, count: 11 }];
+    expect(redraws(ok, inside, rest, [11, 9], o)).toBe(true);
+    // believed on its right notes as strictly as a short run that needs help (1.2), not merely as any run (0.7)
+    expect(redraws({ ...ok, own: 1.1 }, [{ ...inside[0], quality: 0.8 }], rest, [11, 9], o)).toBe(false);
+    expect(redraws({ ...ok, own: 1.25 }, [{ ...inside[0], quality: 0.8 }], rest, [11, 9], o)).toBe(true);
+    // long enough to be believed alone
+    expect(redraws({ ...ok, count: o.minRun - 1 }, inside, rest, [11, 9], o)).toBe(false);
+    // no more wrong notes than right ones
+    expect(redraws({ ...ok, count: 6, w: 7 }, inside, rest, [13, 6], o)).toBe(false);
+    expect(redraws({ ...ok, count: 7, w: 7 }, inside, rest, [14, 7], o)).toBe(true);
+    // at least as many sounds as the runs it replaces accounted for
+    expect(redraws(ok, inside, rest, [8, 9], o)).toBe(false);
+    // believed more than they were (weighted by their notes)
+    expect(redraws(ok, [{ ...inside[0], quality: 1.4 }], rest, [11, 9], o)).toBe(false);
+    expect(redraws(ok, [{ ...inside[0], quality: 1.5, count: 2 }, { first: 15, last: 20, from: 4.5, to: 6, quality: 1.2, count: 8 }], rest, [11, 9], o)).toBe(true);
+    // it holds them in time, and takes no time a believed run of other notes accounts for
+    expect(redraws(ok, [{ ...inside[0], to: 6.5 }], rest, [11, 9], o)).toBe(false);
+    expect(redraws(ok, inside, [{ ...rest[0], from: 5 }], [11, 9], o)).toBe(false);
+    // no wrong note, or nothing it holds: nothing to redraw
+    expect(redraws({ ...ok, w: 0 }, inside, rest, [11, 9], o)).toBe(false);
+    expect(redraws(ok, [], rest, [11, 9], o)).toBe(false);
+  });
+
+  it('`wrong`: a run is cut at wrong notes at its ends and to the written notes it may redraw', () => {
+    // a fake path of four steps per note, every note's evidence 1 and rising where the path turns to it
+    const T = 60; const ones = () => new Float32Array(T).fill(1);
+    const path = { ems: [ones()], rises: [ones()], cls: new Array(20).fill(0), at: (t) => t * 0.1 };
+    const visit = (e, k, wrong = false) => ({ e, from: 4 * k, to: 4 * k + 3, how: 1, wrong });
+    const top = ones();
+    const run = { visits: [visit(4, 0, true), visit(5, 1, true), visit(6, 2), visit(7, 3, true), visit(8, 4), visit(9, 5), visit(10, 6), visit(11, 7, true)] };
+    const b = ownRun(path, run, top);
+    expect([b.first, b.last, b.count, b.w]).toEqual([6, 10, 4, 1]);
+    expect(b.from).toBeCloseTo(0.8); expect(b.to).toBeCloseTo(2.7);
+    const c = ownRun(path, run, top, 0, 8);
+    expect([c.first, c.last, c.count, c.w]).toEqual([6, 8, 2, 1]);
+    expect(ownRun(path, { visits: [visit(4, 0, true), visit(5, 1, true)] }, top)).toBeNull();
+  });
+
+  it('stats.wrongRuns is there on every way out, also a take refused whole or no take at all', () => {
+    const nothing = (h, n) => n.map(() => ({ start: null, estimated: true }));
+    expect(jumpClicks({ samples: new Float32Array(RATE * 2), sampleRate: RATE, notes: NOTES, heard: [], baseline: nothing([], NOTES), baselineOf: nothing, options: { wrong: 2.5 } }).stats.wrongRuns).toBe(0);
+    expect(jumpClicks({ samples: new Float32Array(0), sampleRate: RATE, notes: [] }).stats.wrongRuns).toBe(0);
+    expect(jumpClicks({ samples: new Float32Array(100), sampleRate: RATE, notes: NOTES, heard: [], baseline: nothing([], NOTES), baselineOf: nothing }).stats.wrongRuns).toBe(0);
   });
 
   it('a take that does not keep the written rhythm: the written lengths say less, and a note the segmenter missed lands nearer', () => {

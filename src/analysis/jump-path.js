@@ -48,11 +48,14 @@ export const JUMP_DEFAULTS = Object.freeze({
   wrong: null,       // OFF. A number turns on WRONG NOTES: a note played at another pitch costs this (2.5 = what stepping over one
                      // costs) on top of going on to it, and pays for a sound the segmenter heard begin there, of any pitch. Above
                      // onset - advance, so a chain of wrong notes never pays by itself. Only inside runs already believed
-                     // without it (`withWrong`). MEASURED round 2 (wave 3 sync REPORT.md), 2.5: --control wrong null counts
-                     // identical on all four wrong controls (mn-* 100%, urmp 11568 of 12945, both loop benches); design
-                     // within 0.25 of off on every set (x2 sets lose up to 0.24); synthetic 40/50% wrong 52/35 -> 66/52%
-                     // placed right; real loop benches flat, so it stays off. Anywhere in the path (round 1) it was 88/76%
-                     // but let another piece through (null mn-plain 100 -> 92.7, urmp 89.4 -> 82.6).
+                     // without it (`withWrong`), and never changes how free the take's rhythm is judged. MEASURED round 3
+                     // (wave 3 sync REPORT.md), 2.5: --control wrong null counts identical on all four wrong controls (mn-*
+                     // 100%, urmp 11568 of 12945, both loop benches); score notes outside the loop given a time: bench 2
+                     // identical (4451), bench 1 3641 -> 3642 (one note, inside a run already believed and timed without
+                     // it); design within 0.25 of off on every set (x2 sets lose up to 0.24); synthetic 40/50% wrong 52/35
+                     // -> 64/48% placed right; synthetic other tune of 60 notes 192 -> 213 clicks; real loop benches flat,
+                     // so it stays off. Anywhere in the path (round 1) it was 88/76% but let another piece through (null
+                     // mn-plain 100 -> 92.7, urmp 89.4 -> 82.6).
   wrongShare: 0.5,   // a run with more wrong notes than right ones is not believed: pitch order no longer says which is which
   // belief
   takeQuality: 1.45, runQuality: 0.7, minRun: 6, shortQuality: 1.2,
@@ -317,7 +320,7 @@ function believe(path, runs, o, heard, pitchesOf) {
 // note's own pitch, as `believe` weighs any run; the wrong ones say nothing for it. Wrong notes at either end are cut off:
 // with no right note beyond them nothing says they belong to this run; so is what lies outside the written notes lo..hi.
 // Returns the run trimmed, with `own` (0 to 2), `count` (right notes) and `w` (wrong ones), or null.
-function ownRun(path, run, top, lo = 0, hi = Infinity) {
+export function ownRun(path, run, top, lo = 0, hi = Infinity) {
   const isNote = (v) => v.how !== 5;
   let a = 0; let b = run.visits.length - 1;
   const out = (v) => v.wrong || !isNote(v) || v.e < lo || v.e > hi;
@@ -356,6 +359,26 @@ function soundingIn(path, runs) {
   return out.size;
 }
 
+const meets = (a, b) => a.from <= b.to && a.to >= b.from && a.first <= b.last && a.last >= b.first;
+
+// Whether `b` (a run of the reading with wrong notes, from `ownRun`) may stand for the believed runs it meets (`inside`), with
+// `rest` the other believed runs and `sounds` = [what it accounts for, what they did] (see `withWrong`). Exported for its tests.
+export function redraws(b, inside, rest, [sounds, theirs], o, tol = 0.25 /* s: a believed run's ends may sit a step or two outside */) {
+  if (!b || !b.w || !inside.length) return false;
+  // believed on its right notes alone, as strictly as a short run that needs help is, and long enough to be believed alone
+  if (b.own < o.shortQuality || b.count < o.minRun) return false;
+  if (b.w > o.wrongShare * (b.count + b.w)) return false;
+  // it holds them: they lie in its time span ...
+  if (!inside.every((a) => meets(a, b) && a.from >= b.from - tol && a.to <= b.to + tol)) return false;
+  // ... and takes no stretch of the recording that a believed run of other notes already accounts for: one moment is one place
+  // in the score (--control wrong on the loop bench: another recording against u-x3-30-urmp-24-3-va-0.3, two believed runs of
+  // chance matches joined across the time of five others, 6 of 90 notes given a time -> 90)
+  if (rest.some((a) => a.from < b.to - tol && a.to > b.from + tol)) return false;
+  if (sounds < theirs) return false;
+  const held = inside.reduce((x, a) => x + a.count, 0);
+  return b.own > inside.reduce((x, a) => x + a.quality * a.count, 0) / Math.max(1, held);
+}
+
 // WRONG NOTES, ONLY WHERE THE TAKE IS ALREADY BELIEVED. A wrong-note state anywhere lets another piece through: a path of
 // chance right notes bridged by "wrong" ones is a path through anything (wave 3 sync REPORT.md: --control wrong null rate
 // mn-plain 100 -> 92.7, urmp 89.4 -> 82.6). So the reading without wrong notes decides WHETHER and WHERE the take is this
@@ -368,33 +391,28 @@ function soundingIn(path, runs) {
 //   - and it is believed more than they were (a wrong note the plain reading ran through is a thin note there).
 // It is cut to their written notes and may not take time that another believed run accounts for: each of those two closed a
 // leak found on a --control wrong run (REPORT.md round 2). A take refused whole stays refused whole; a run that meets a
-// believed one without holding it changes nothing.
+// believed one without holding it changes nothing. How free the take's rhythm is (`strayOf`) is read before, on the plain
+// runs: read on the redrawn ones it let another recording through (round 3, at `jumpClicks`). The rules are `redraws`; of
+// them only the cut, the time rule and the rhythm closed a leak measured on a bench; shortQuality, minRun, wrongShare, the
+// sounds and the belief rule have unit tests but no measured effect on any control or design set at 2.5 (round 2 review).
 function withWrong(first, kept, o) {
   const B = first.again({ wrong: o.wrong });
   const top = new Float32Array(B.T);
   for (const em of B.ems) for (let t = 0; t < B.T; t++) if (em[t] > top[t]) top[t] = em[t];
   let out = [...kept];
   let used = 0;
-  const tol = 0.25; // seconds: a believed run's ends may sit a step or two outside the run that holds it
   for (const run of runsOf(B)) {
     if (!run.visits.some((v) => v.wrong)) continue; // no wrong note: nothing the plain reading could not say
     // the believed runs it meets, and the run cut to the written notes between their first and their last: it may redraw
     // what they hold and join them up, never reach past them (another piece's recording, believed in part against the score
     // of urmp-10-1-tpt in --control wrong, was carried on twelve written notes further)
-    const meets = (a, b) => a.from <= b.to && a.to >= b.from && a.first <= b.last && a.last >= b.first;
     const inside = out.filter((a) => meets(a, run));
     if (!inside.length) continue;
     const b = ownRun(B, run, top, Math.min(...inside.map((a) => a.first)), Math.max(...inside.map((a) => a.last)));
-    if (!b || !b.w || b.own < o.shortQuality || b.count < o.minRun || b.w > o.wrongShare * (b.count + b.w)) continue;
-    if (!inside.every((a) => meets(a, b) && a.from >= b.from - tol && a.to <= b.to + tol)) continue;
-    // nor take a stretch of the recording that a believed run of other notes already accounts for: one moment is one place in
-    // the score (--control wrong on the loop bench: another recording against u-x3-30-urmp-24-3-va-0.3, two believed runs of
-    // chance matches joined across the time of five others, 6 of 90 notes given a time -> 90)
-    if (out.some((a) => !inside.includes(a) && a.from < b.to - tol && a.to > b.from + tol)) continue;
-    const held = inside.reduce((x, a) => x + a.count, 0);
-    if (soundingIn(B, [b]) + b.w < soundingIn(B, inside)) continue;
-    if (b.own <= inside.reduce((x, a) => x + a.quality * a.count, 0) / Math.max(1, held)) continue;
-    out = [...out.filter((a) => !inside.includes(a)), { ...b, quality: b.own }].sort((x, y) => x.from - y.from);
+    if (!b) continue;
+    const rest = out.filter((a) => !inside.includes(a));
+    if (!redraws(b, inside, rest, [soundingIn(B, [b]) + b.w, soundingIn(B, inside)], o)) continue;
+    out = [...rest, { ...b, quality: b.own }].sort((x, y) => x.from - y.from);
     used++;
   }
   return { runs: out, used, path: B };
@@ -525,14 +543,14 @@ function solveRun({ run, events, notes, heard, F, at, samples, sampleRate, basel
 export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, baselineOf, pins = null, options = {}, evidence } = {}) {
   const o = { ...JUMP_DEFAULTS, ...options };
   const none = () => notes.map(() => ({ start: null, estimated: true, times: [] }));
-  if (!notes.length) return { clicks: [], stats: { runs: [] } };
+  if (!notes.length) return { clicks: [], stats: { runs: [], wrongRuns: 0 } };
   const pitches = [...new Set(notes.map((n) => n.midi))].sort((a, b) => a - b);
   const row = new Map(pitches.map((p, i) => [p, i]));
   const F = evidence ?? frameEvidence(samples, sampleRate, pitches, o.gap);
   const events = eventsOf(notes);
   for (const ev of events) ev.pitchRows = [...new Set(ev.notes.map((i) => row.get(notes[i].midi)))];
   let path = jumpPath({ F, events, heard, samples, sampleRate, options: o });
-  if (!path) return { clicks: none(), stats: { runs: [] } };
+  if (!path) return { clicks: none(), stats: { runs: [], wrongRuns: 0 } };
   const first = path;
   const pitchesOf = (e) => events[e].pitchRows.map((r) => F.midis[r]);
   let runs = runsOf(path);
@@ -548,7 +566,13 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
     const says = believe(other, its, o, heard, pitchesOf);
     if (says.kept.length && says.quality > (kept.length ? quality + o.againGain : o.againAlone)) { path = other; runs = its; ({ kept, quality } = says); }
   }
-  if (!kept.length) return { clicks: none(), stats: { runs: [], quality, score: path.score } };
+  if (!kept.length) return { clicks: none(), stats: { runs: [], quality, score: path.score, wrongRuns: 0 } };
+  // HOW FAR THE RECORDING HAS SHOWN IT KEEPS THE WRITTEN RHYTHM decides how much that rhythm may say about where a note is.
+  // Measured on the reading WITHOUT wrong notes, before they may redraw anything: a wrong note is placed where any sound began,
+  // so a run with some has note lengths that say nothing about the player's rhythm, and they made another piece's recording
+  // look free (--control wrong, loop bench: one believed run of chance matches that its pairing left without a time went
+  // free with them, near anchors on, 19 of 19 notes given a time; wave 3 sync REPORT.md round 3). Wrong notes only redraw runs.
+  const stray = strayOf(path, kept, events);
   let wrongRuns = 0;
   if (o.wrong != null) {
     const w = withWrong(first, kept, o);
@@ -557,8 +581,6 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   runs.splice(0, runs.length, ...kept);
   const whole = runs.length === 1 && runs[0].first <= o.slack && runs[0].last >= events.length - 1 - o.slack;
   if (whole) { runs[0].first = 0; runs[0].last = events.length - 1; }
-  // HOW FAR THE RECORDING HAS SHOWN IT KEEPS THE WRITTEN RHYTHM decides how much that rhythm may say about where a note is.
-  const stray = strayOf(path, runs, events);
   const free = stray === null ? 0 : Math.max(0, Math.min(1, (stray - o.strayLow) / (o.strayHigh - o.strayLow)));
   const how = {
     ...o,
