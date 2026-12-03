@@ -5,7 +5,7 @@ import { timeStretch } from '../audio/stretch.js';
 import { renderOverviewChart, renderNoteChart } from './pitch-chart.js';
 import { intonationStatus, intonationHue, findNoteAt, cursorReading } from './chart-utils.js';
 import {
-  noteHue, momentHue, noteMark, closeUpWords, watchPageVerdicts, clearPageVerdicts,
+  noteHue, momentHue, noteMark, closeUpWords, watchPageVerdicts, clearPageVerdicts, notAnotherNote,
 } from './page-verdicts.js';
 import { tuningOffset, sayTuningOffset, centreHz } from '../analysis/tuning-offset.js';
 import { midiToName } from '../analysis/note-utils.js';
@@ -137,6 +137,7 @@ let selectAtMoment = null;
 let refreshSelected = null;
 let refreshChart = null;
 let unwatchPage = null;
+let redoLanding = null;   // draws the landing panel again when the page's verdicts arrive or change
 
 function setPlayheads(t) {
   currentChart?.setPlayhead(t);
@@ -1512,6 +1513,9 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
   // Spoken form of a tile, for anyone who isn't looking at the colour.
   const spoken = (d) => {
     if (!d.played) return `${d.name}, missed`;
+    // a note the page marks as another note has no cents: the played and the printed names instead
+    const other = notAnotherNote(d.played);
+    if (other) return `${other.spoken}${d.played.chord ? ', chord note' : ''}`;
     const cents = Math.round(d.played.cents);
     const how = cents === 0 ? 'exactly in tune'
       : `${Math.abs(cents)} cents ${cents > 0 ? 'sharp' : 'flat'}`;
@@ -1634,6 +1638,7 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
       tile.setAttribute('aria-label', playable ? `${spoken(d)}. Play it back.` : spoken(d));
     }
     applyHeldFilter?.();
+    redoLanding?.();
     sayChart();
     refreshChart?.();
     refreshSelected?.();
@@ -1645,15 +1650,17 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
 
   if (extras.readings?.length && allNotes.length > 0) {
     showOverview(root, allNotes, recording, extras, selectNote, tileByNote);
-    renderLanding(root, allNotes, extras.readings, extras.a4 ?? 440, {
+    redoLanding = () => renderLanding(root, allNotes, extras.readings, extras.a4 ?? 440, {
       onPickNote: (note) => selectNote(note),
     });
+    redoLanding();
     initPassages(root, allNotes, {
       recordingId: extras.recordingId ?? null,
       onPlaySpan: (from, to) => playSpan(root, from, to),
     });
   } else {
     root.querySelector('#playback').hidden = true;
+    redoLanding = null;
     hideLanding(root);
     hidePassages(root);
   }
@@ -1699,6 +1706,7 @@ export function hideReport(root) {
   refreshChart = null;
   unwatchPage?.();
   unwatchPage = null;
+  redoLanding = null;
   // the take is gone, and so is what its page said about it
   clearPageVerdicts();
   selectAtMoment = null; // …and so do the notes it would have looked through

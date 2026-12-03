@@ -118,7 +118,9 @@ export function headLabel(head, click) {
  *   x, w, h   the pill's centre x and size; band { top, bottom }; obstacles [{ left, top, right, bottom }]
  * Returns the pill's top, in the host's pixels.
  */
-export function pillSpot({ x, w, h, band, obstacles = [], top = 2, bottom = Infinity, gap = 6 }) {
+export function pillSpot(args) { return pillFit(args).top; }
+
+function pillFit({ x, w, h, band, obstacles = [], top = 2, bottom = Infinity, gap = 6 }) {
   const hits = (y) => obstacles.filter((o) => o.right > x - w / 2 && o.left < x + w / 2 && o.bottom > y && o.top < y + h);
   const walk = (y, up) => {
     for (let k = 0; k < 40; k++) {
@@ -131,12 +133,39 @@ export function pillSpot({ x, w, h, band, obstacles = [], top = 2, bottom = Infi
   const above = walk(band.top - gap - h, true);
   const below = walk(band.bottom + gap, false);
   const fits = (y) => y >= top && y + h <= bottom && !hits(y).length;
-  if (fits(above)) return above;
-  if (fits(below)) return below;
+  if (fits(above)) return { top: above, clean: true };
+  if (fits(below)) return { top: below, clean: true };
+  // Neither strip is free (a short host, marks hung in the strip above): any clear height inside the host, the nearest
+  // to the strip above. Across the staff's own lines is allowed; across a notehead, mark or title is not.
+  const lowest = Number.isFinite(bottom) ? bottom - h : band.bottom + 200;
+  let best = null;
+  for (let y = top; y <= lowest; y += 2) {
+    if (!hits(y).length && (best === null || Math.abs(y - above) < Math.abs(best - above))) best = y;
+  }
+  if (best !== null) return { top: best, clean: true };
   // Nowhere clear: the plain place on whichever side has fewer notes under it, inside the host.
   const up = Math.max(top, band.top - gap - h);
   const down = Math.min(Number.isFinite(bottom) ? bottom - h : Infinity, band.bottom + gap);
-  return hits(up).length <= hits(down).length ? up : down;
+  return { top: hits(up).length <= hits(down).length ? up : down, clean: false };
+}
+
+/**
+ * pillSpot, and where a line of music has no free strip above or below it (a short host: the title above, the page's
+ * edge under, MEASURED at 1280 px where the pill sat on the next note's cross and the title) the pill slides along the
+ * line until it is clear of every notehead, mark and title. Prefers the least slide. Returns { x, top }.
+ *   lo, hi   the pill's centre may be anywhere in [lo, hi]
+ */
+export function pillPlace({ x, lo = -Infinity, hi = Infinity, ...rest }) {
+  const first = pillFit({ x, ...rest });
+  if (first.clean) return { x, top: first.top };
+  for (let d = 6; d <= 600; d += 6) {
+    for (const nx of [x - d, x + d]) {
+      if (nx < lo || nx > hi) continue;
+      const f = pillFit({ x: nx, ...rest });
+      if (f.clean) return { x: nx, top: f.top };
+    }
+  }
+  return { x, top: first.top };
 }
 
 /**
@@ -155,14 +184,17 @@ export function sayAt(host, text, x, y, { width = host.clientWidth, clear = null
   pill.textContent = text;
   pill.classList.remove('gone');
   const half = pill.offsetWidth / 2;
-  const left = Math.round(Math.max(half + 4, Math.min(width - half - 4, x)));
-  pill.style.left = `${left}px`;
+  let left = Math.round(Math.max(half + 4, Math.min(width - half - 4, x)));
   if (clear?.band) {
-    pill.style.top = `${Math.round(pillSpot({
+    const at = pillPlace({
       x: left, w: pill.offsetWidth, h: pill.offsetHeight, band: clear.band, obstacles: clear.obstacles ?? [],
-      bottom: clear.bottom ?? (host.clientHeight || Infinity),
-    }))}px`;
+      bottom: clear.bottom ?? (host.clientHeight || Infinity), lo: half + 4, hi: width - half - 4,
+    });
+    left = Math.round(at.x);
+    pill.style.left = `${left}px`;
+    pill.style.top = `${Math.round(at.top)}px`;
   } else {
+    pill.style.left = `${left}px`;
     // Above the note, or under it where there is no room above.
     const above = y - pill.offsetHeight - 14;
     pill.style.top = `${Math.round(above > 2 ? above : y + 14)}px`;

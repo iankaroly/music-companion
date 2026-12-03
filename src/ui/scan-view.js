@@ -1114,13 +1114,16 @@ export async function showScanScore(container, {
   // either side of it say.
   function markGuesses(nodesNow) {
     if (!clicks) return;
+    let guessed = false;
     for (const node of nodesNow) {
       const click = clicks[Number(node.dataset.head)];
       if (!click?.estimated || node.dataset.estimated) continue;
       node.dataset.estimated = 'true';
       const said = node.getAttribute('aria-label');
       node.setAttribute('aria-label', `${said ? `${said}, ` : ''}position in the recording estimated`);
+      guessed = true;
     }
+    if (guessed) fillMarksLine();
   }
 
   const drew = new Set();
@@ -1393,19 +1396,25 @@ export async function showScanScore(container, {
       const plays = Number(dot.dataset.plays);
       dot.setAttribute('aria-label', `note ${dot.dataset.ring}, ${said.replace(' · ', ', ')}${plays > 1 ? `, played ${plays} times` : ''}`);
     }
-    if (marksLine) {
-      const kinds = new Set([...verdicts.values()].map((v) => v.kind));
-      const parts = [];
-      if (kinds.has('wrong')) parts.push(`${MARK.wrong} another note`);
-      if (kinds.has('octave')) parts.push(`${MARK.octave} an octave out`);
-      if (kinds.has('near')) parts.push(`${MARK.near} a semitone from the page: the page or the playing may be wrong`);
-      if (quietNodes.length) parts.push('dashed: not played');
-      marksLine.textContent = parts.join(' · ');
-      marksLine.hidden = parts.length === 0;
-    }
+    fillMarksLine();
     // …and the same verdicts to the review beside the page (report.js, pitch-chart.js), so its graph and close-up
     // colour each sound as the rings do. Only the review's page publishes: it is the one with a take to play.
     if (play && verdicts.size) publishPageVerdicts(verdicts);
+  }
+
+  // The line under the page that names the marks beside a ring: the page's own marks, the dashed ring, and the small
+  // dotted circle (a place in the recording that is a guess). Written once the verdicts and the press times are in.
+  function fillMarksLine() {
+    if (!marksLine) return;
+    const kinds = new Set([...verdicts.values()].map((v) => v.kind));
+    const parts = [];
+    if (kinds.has('wrong')) parts.push(`${MARK.wrong} another note`);
+    if (kinds.has('octave')) parts.push(`${MARK.octave} an octave out`);
+    if (kinds.has('near')) parts.push(`${MARK.near} a semitone from the page: the page or the playing may be wrong`);
+    if ([...nodes, ...quietNodes].some((n) => n.dataset.estimated)) parts.push('○ place is a guess');
+    if (quietNodes.length) parts.push('dashed: not played');
+    marksLine.textContent = parts.join(' · ');
+    marksLine.hidden = parts.length === 0;
   }
 
   let gone = false;

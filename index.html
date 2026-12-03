@@ -1497,10 +1497,13 @@
          size and not a mark's. */
       padding: 0;
       border-radius: 50%;
-      border: 1px dashed currentColor;
+      border: 1.5px dashed currentColor;
       background: none;
-      color: var(--muted);
-      opacity: 0.42;
+      /* MEASURED at 390 px on a scanned page: the muted grey at 0.42 opacity was 1.5:1 against the paper, a ring nobody
+         could find. The paper is white in either theme (the page is a picture), so the ring's colour is fixed too: a
+         violet grey that is 3:1 or more against white once the opacity is on (tools/tuning-display-check.mjs). */
+      color: #6a6392;
+      opacity: 0.85;
       transition: opacity 120ms, background 120ms;
     }
 
@@ -1509,7 +1512,7 @@
        notes either side. Scaled with the ring, because a photograph on a phone
        has noteheads smaller than the dot is. */
     .scan-note[data-estimated] { opacity: 0.75; }
-    .scan-quiet[data-estimated] { opacity: 0.75; }
+    .scan-quiet[data-estimated] { opacity: 0.8; }
     .scan-note[data-estimated]::after, .scan-quiet[data-estimated]::after {
       content: '';
       position: absolute;

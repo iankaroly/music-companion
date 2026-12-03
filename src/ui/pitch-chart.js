@@ -1,6 +1,6 @@
 import { midiToName } from '../analysis/note-utils.js';
 import { findNoteAt, intonationHue, cursorReading } from './chart-utils.js';
-import { momentHue, noteHue, noteMark } from './page-verdicts.js';
+import { momentHue, noteHue, noteMark, notAnotherNote } from './page-verdicts.js';
 import { palette, onThemeChange } from './theme.js';
 
 // Two synced views: the session overview (pitch contour, notes tinted by
@@ -240,7 +240,9 @@ function drawLiveCents(ctx, canvas, pts, playhead, x, y, cssW, cssH) {
   if (!p || p.mf === null || Math.abs(p.time - playhead) > 0.08) return;
   const nearest = Math.round(p.mf);
   const cents = (p.mf - nearest) * 100;
-  const label = `${midiToName(nearest)} ${cents >= 0 ? '+' : ''}${cents.toFixed(0)}¢`;
+  // inside a sound the page marks as another note there are no cents to print: the played and the printed names
+  const other = p.note ? notAnotherNote(p.note) : null;
+  const label = other ? other.short : `${midiToName(nearest)} ${cents >= 0 ? '+' : ''}${cents.toFixed(0)}¢`;
 
   ctx.font = `600 ${LIVE_FONT_PX}px -apple-system, "Segoe UI", Roboto, sans-serif`;
   const padX = 6;
@@ -538,7 +540,8 @@ export function renderOverviewChart(canvas, {
       ctx.textBaseline = 'middle';
       ctx.textAlign = x(hoverPt.time) > cssW / 2 ? 'right' : 'left';
       const dx = x(hoverPt.time) > cssW / 2 ? -8 : 8;
-      ctx.fillText(`${midiToName(nearest)} ${cents >= 0 ? '+' : ''}${cents.toFixed(0)}¢`,
+      const other = hoverPt.note ? notAnotherNote(hoverPt.note) : null;
+      ctx.fillText(other ? other.short : `${midiToName(nearest)} ${cents >= 0 ? '+' : ''}${cents.toFixed(0)}¢`,
         x(hoverPt.time) + dx, Math.max(PAD.top + 8, y(hoverPt.mf) - 10));
     }
     ctx.restore();

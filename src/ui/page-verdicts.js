@@ -118,3 +118,22 @@ export function closeUpWords(note) {
   if (v.kind === 'near') return `${MARK.near} the page says ${v.printed}`;
   return `not judged: ${v.why}`;
 }
+
+/**
+ * A sound the page marks as ANOTHER note (a wrong note, an octave out, a semitone question) is not "n cents" of anything:
+ * the page gives it no cents (note-verdict.js). Views beside the page that used to print the nearest semitone's cents for
+ * it (the landing panel, the graph's live label, a tile's spoken label) ask here. null where there is no page or the
+ * page judged the sound by its cents or not at all.
+ *   short   'A#4 · ✕ written A4'   (a label)
+ *   spoken  'played A#4, written A4'   (aria-label)
+ */
+export function notAnotherNote(note) {
+  const v = pageVerdictOf(note);
+  if (!v || !(v.kind in MARK)) return null;
+  const how = { wrong: '', octave: ', an octave out', near: ', a semitone from it' }[v.kind];
+  return {
+    kind: v.kind, mark: MARK[v.kind], played: v.played, printed: v.printed,
+    short: `${v.played} · ${closeUpWords(note)}`,
+    spoken: `played ${v.played}, written ${v.printed}${how}`,
+  };
+}

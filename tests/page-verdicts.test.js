@@ -5,9 +5,9 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import { judgeNote } from '../src/analysis/note-verdict.js';
 import {
   MARK, publishPageVerdicts, clearPageVerdicts, pageVerdictOf, momentHue, noteHue, noteMark, closeUpWords,
-  watchPageVerdicts,
+  watchPageVerdicts, notAnotherNote,
 } from '../src/ui/page-verdicts.js';
-import { pillSpot } from '../src/ui/note-press.js';
+import { pillSpot, pillPlace } from '../src/ui/note-press.js';
 import { scanShortLines } from '../src/ui/scan-summary.js';
 
 const sound = (midi, cents, start, end = start + 0.5) => ({ midi, cents, start, end });
@@ -130,7 +130,7 @@ describe('a scanned page says one or two plain lines', () => {
   const refused = { timing: { bars: 11 }, notesJudged: 0, perNote: [], bars: [] };
   it('how many notes landed, what the dashed ones are, and that the rhythm was not judged', () => {
     const lines = scanShortLines({ played: 24, unmarked: 0, quiet: 8, rhythm: refused });
-    expect(lines).toEqual(['24 notes placed on the page. Dashed: not played.', 'Rhythm: not judged on this page.']);
+    expect(lines).toEqual(['24 notes placed on the page.', 'Rhythm: not judged on this page.']);
     expect(lines.join(' ')).not.toMatch(/EQUAL|division|stretch/);
   });
   it('says the notes not found, the octave, and the written verdicts where there are some', () => {
@@ -142,5 +142,29 @@ describe('a scanned page says one or two plain lines', () => {
   });
   it('one line when there is no rhythm to speak of', () => {
     expect(scanShortLines({ played: 1 })).toEqual(['1 note placed on the page.']);
+  });
+});
+
+describe('a sound the page marks as another note has no cents anywhere beside the page (minor 2)', () => {
+  it('says the played and the printed names, and only for wrong, octave and semitone sounds', () => {
+    const wrong = sound(70, -40, 1); const ok = sound(69, 3, 3); const oct = sound(81, 0, 5);
+    publishPageVerdicts([verdictOn(69, wrong), verdictOn(69, ok), verdictOn(69, oct)]);
+    expect(notAnotherNote(ok)).toBeNull();
+    const w = notAnotherNote(wrong);
+    expect(w.short).toBe('A#4 · ✕ written A4');
+    expect(w.spoken).toBe('played A#4, written A4');
+    expect(w.spoken).not.toMatch(/cent|flat|sharp/);
+    expect(notAnotherNote(oct).spoken).toMatch(/A5, written A4, an octave out/);
+  });
+  it('is null with no page', () => { expect(notAnotherNote(sound(70, 0, 1))).toBeNull(); });
+});
+
+describe('the pill slides along a short line rather than sit on a mark or the title (minor 1)', () => {
+  it('no free strip above or below: it moves sideways to the nearest clear place', () => {
+    // 36 px strip above the staff, a mark in it right over the note and the title further along; host ends under the staff
+    const obstacles = [{ left: 100, top: 20, right: 110, bottom: 34 }, { left: 400, top: 2, right: 520, bottom: 24 }];
+    const at = pillPlace({ x: 105, w: 100, h: 28, band: { top: 20, bottom: 100 }, obstacles, bottom: 112, lo: 54, hi: 900 });
+    const hit = obstacles.some((o) => o.right > at.x - 50 && o.left < at.x + 50 && o.bottom > at.top && o.top < at.top + 28);
+    expect(hit).toBe(false);
   });
 });

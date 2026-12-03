@@ -109,6 +109,7 @@ async function notation(width, height, aligner) {
     onScoreTabShown();
     const view = await score.renderScoreTab();
     window.__view = view;
+    window.__playedNotes = played; window.__readings = readings;
     window.__played = [...played].sort((x, y) => x.start - y.start).map((n) => n.start);
     const byId = new Map(parsed.map((n) => [n.id ?? n.scoreNoteId, n]));
     const rows = [];
@@ -167,6 +168,10 @@ for (const aligner of ['old', 'hybrid']) {
   // THE REVIEW BESIDE THE PAGE says what the page says, sound by sound: the tiles, the graph's bands, and the box over
   // the close-up of a pressed note
   const review = await page.evaluate(async () => {
+    // every string the graph's canvases draw while the notes play (the live label by the playhead)
+    const texts = [];
+    const ft = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (t, ...rest) { texts.push(String(t)); return ft.call(this, t, ...rest); };
     // asked of the chart itself (report.js reviewChart, pitch-chart.js toneOf); a build without them answers null
     const v = window.__view;
     const chart = (await import('/src/ui/report.js')).reviewChart?.() ?? null;
@@ -178,6 +183,20 @@ for (const aligner of ['old', 'hybrid']) {
       rows.push({ sid, kind: verdict.kind, page, start: verdict.sound.start, chart: chart?.toneOf?.(verdict.sound)?.hue ?? null, mark: chart?.toneOf?.(verdict.sound)?.mark ?? null });
     }
     const tiles = [...document.querySelectorAll('#report-grid .degree')].map((t) => t.dataset.state);
+    const tileLabels = [...document.querySelectorAll('#report-grid .degree')].map((t) => t.getAttribute('aria-label') ?? '');
+    // the landing panel: how many notes it counts, against what the page leaves it (a note the page marks as another
+    // note has no cents to land with)
+    const { landingReport } = await import('/src/analysis/landing.js');
+    const { instrument } = await import('/src/analysis/instruments.js');
+    const { intonationTolerance } = await import('/src/ui/chart-utils.js');
+    const everyone = window.__playedNotes;
+    const others = new Set([...v.verdicts.values()].filter((x) => ['wrong', 'octave', 'near'].includes(x.kind)).map((x) => x.sound?.start));
+    const opts = { tolerance: intonationTolerance(), motion: instrument().motion };
+    const count = (list) => (landingReport(list, window.__readings, 442, opts)?.byBand ?? []).reduce((a, b) => a + b.count, 0);
+    const landing = {
+      shown: [...document.querySelectorAll('#landing-bars .ld-val')].reduce((a, e) => a + (Number(/^(\d+) notes/.exec(e.title)?.[1]) || 0), 0),
+      all: count(everyone), without: count(everyone.filter((n) => !others.has(n.start))),
+    };
     const played = window.__played;
     const press = async (k) => {
       const sid = [...v.verdicts.keys()][k];
@@ -195,7 +214,9 @@ for (const aligner of ['old', 'hybrid']) {
       return { state: all.map((x) => x.split('|')[0]).join(','), text: all.map((x) => x.split('|')[1]).join(' / '), n: seen.length };
     };
     const marks = [...document.querySelectorAll('#score-stage .score-mark.wrong')].map((m) => m.textContent);
-    return { rows, tiles, played, wrong: await press(9), short: await press(12), flat: await press(2), octave: await press(13), marks };
+    const wrong = await press(9);
+    const live = texts.filter((t) => /[¢✕]/.test(t));
+    return { rows, tiles, tileLabels, landing, live, played, wrong, short: await press(12), flat: await press(2), octave: await press(13), marks };
   });
   const differ = review.rows.filter((r) => r.chart !== r.page);
   // the tiles, one per played sound in the order played: each wears the page's word for its sound, and a sound no
@@ -211,6 +232,16 @@ for (const aligner of ['old', 'hybrid']) {
   check(`notation (${aligner}): …and the graph carries the page's mark on a wrong note and an octave`,
     review.rows.filter((r) => r.kind === 'wrong').every((r) => r.mark === '✕') && review.rows.filter((r) => r.kind === 'octave').every((r) => r.mark === '8ve'),
     review.rows.filter((r) => r.mark).map((r) => `${r.kind}:${r.mark}`).join(' '));
+  check(`notation (${aligner}): a note the page marks wrong or an octave out has no cents in the tile's spoken label`,
+    /played A#4, written A4/.test(review.tileLabels[5]) && /played .*written G4/.test(review.tileLabels[9]) && /an octave out/.test(review.tileLabels[13])
+      && ![5, 9, 13].some((i) => /cents|flat|sharp/.test(review.tileLabels[i])),
+    [5, 9, 13].map((i) => review.tileLabels[i]).join(' | '));
+  check(`notation (${aligner}): the landing panel counts no note the page marks as another note`,
+    review.landing.without < review.landing.all && review.landing.shown === review.landing.without,
+    `panel counts ${review.landing.shown}; all ${review.landing.all}, without the page's wrong notes ${review.landing.without}`);
+  check(`notation (${aligner}): the graph's live label inside a wrong note says the names, not cents`,
+    review.live.some((t) => /✕ written G4/.test(t)) && !review.live.some((t) => /G#4 -40¢|A4 -40¢/.test(t)),
+    review.live.slice(0, 6).join(' | '));
   check(`notation (${aligner}): the close-up of the wrong note is grey and says what was written`,
     review.wrong.state.split(',').every((x) => x === 'none') && /✕ written G4/.test(review.wrong.text), `${review.wrong.n} frames ${review.wrong.state}: ${review.wrong.text}`);
   check(`notation (${aligner}): the close-up of the 90 ms note is grey and says why`,
@@ -258,6 +289,53 @@ for (const aligner of ['old', 'hybrid']) {
   await page.close();
 }
 
+
+// --- THE PILL AGAINST EVERY MARK (minor 1): press every note, read where the pill stands -------------------------------
+// Every notehead, every mark (✕, 8ve, ?, ○, ×n, timing) and the score's title, in the page's own pixels: the pill box
+// may touch none of them, for any note pressed, at phone and desktop width.
+async function pillSweepNotation(width, height) {
+  const { page } = await notation(width, height, 'old');
+  const res = await page.evaluate(async () => {
+    const v = window.__view;
+    const host = document.querySelector('#score-stage .osmd-page');
+    const hits = [];
+    let pressed = 0; let seen = 0; const titleSeen = [];
+    const rectOf = (e) => e.getBoundingClientRect();
+    for (const sid of v.verdicts.keys()) {
+      const el = v.map.get(sid)?.gnote?.getSVGGElement?.();
+      if (!el) continue;
+      el.scrollIntoView({ block: 'center' });
+      el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 60));
+      pressed += 1;
+      const pill = host.querySelector(':scope > .note-say');
+      const b = pill?.getBoundingClientRect();
+      if (!b || !pill.textContent) continue;
+      seen += 1;
+      const stuff = [...host.querySelectorAll('.vf-notehead, .vf-stavenote, .score-mark, .score-overlay > *, svg text')]
+        .filter((n) => !n.closest('.note-say'));
+      for (const n of stuff) {
+        const o = rectOf(n);
+        if (!(o.width > 0 || o.height > 0)) continue;
+        if (o.right > b.left + 0.5 && o.left < b.right - 0.5 && o.bottom > b.top + 0.5 && o.top < b.bottom - 0.5) {
+          hits.push(`${sid}:${(n.getAttribute('class') ?? n.tagName).split(' ').slice(0, 2).join('.')}${n.tagName === 'text' ? '"' + (n.textContent ?? '').slice(0, 12) + '"' : ''}`);
+        }
+      }
+    }
+    titleSeen.push(...[...host.querySelectorAll('svg text')].map((t) => t.textContent.slice(0, 20)));
+    return { pressed, seen, hits: [...new Set(hits)], titleSeen };
+  });
+  await page.screenshot({ path: `${OUT}/notation-pills-${width}.png` });
+  await page.close();
+  return res;
+}
+for (const [w, h] of [[390, 844], [1280, 800]]) {
+  const r = await pillSweepNotation(w, h);
+  check(`notation ${w}: pressing every note, the pill covers no notehead, mark or title`,
+    r.pressed >= 14 && r.seen === r.pressed && r.hits.length === 0,
+    `${r.seen}/${r.pressed} pills${r.hits.length ? `; over ${r.hits.slice(0, 8).join(' ')}` : ''}; svg text: ${r.titleSeen.join('|') || 'none'}`);
+}
+
 // --- a scanned page ---------------------------------------------------------------------------------------------------
 async function scan(width, height) {
   const page = await open(width, height);
@@ -299,6 +377,19 @@ async function scan(width, height) {
         border: getComputedStyle(r).borderTopStyle, mark: getComputedStyle(r, '::before').content,
       })),
       marksLine: document.querySelector('#score-stage .scan-ref-marks')?.textContent ?? '',
+      estimated: document.querySelectorAll('#score-stage .scan-note[data-estimated], #score-stage .scan-quiet[data-estimated]').length,
+      quiet: (() => {
+        const q = document.querySelector('#score-stage .scan-quiet');
+        if (!q) return null;
+        const c = getComputedStyle(q);
+        const [r, g, b] = /rgba?\((\d+), (\d+), (\d+)/.exec(c.borderTopColor).slice(1).map(Number);
+        const a = Number(c.opacity);
+        // against white paper (a scanned page is a picture of paper, in either theme)
+        const mix = [r, g, b].map((v) => v * a + 255 * (1 - a));
+        const lum = (rgb) => { const f = rgb.map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2]; };
+        return { ratio: 1.05 / (lum(mix) + 0.05), width: c.borderTopWidth, style: c.borderTopStyle, count: document.querySelectorAll('#score-stage .scan-quiet').length };
+      })(),
+      dashedWords: (document.querySelector('#score-tab-summary')?.innerText ?? '').concat(' ', document.querySelector('#score-stage')?.innerText ?? '').match(/dashed:? not played/gi)?.length ?? 0,
       summary: {
         seen: (document.querySelector('#score-tab-summary')?.innerText ?? '').trim(),
         all: document.querySelector('#score-tab-summary')?.textContent ?? '',
@@ -331,6 +422,12 @@ async function scan(width, height) {
     `${near?.tone} ${near?.border} ${near?.mark} | ${got.marksLine}`);
   check('scan: an octave out is "8ve", as on notation', oct?.tone === 'octave' && oct.mark === '"8ve"' && /8ve an octave out/.test(got.marksLine),
     `${oct?.tone} ${oct?.mark}`);
+  check('scan: the dashed "not played" rings are seen: 3:1 or more against the paper',
+    got.quiet && got.quiet.style === 'dashed' && got.quiet.ratio >= 3,
+    got.quiet ? `${got.quiet.count} rings, ${got.quiet.width} ${got.quiet.style}, contrast ${got.quiet.ratio.toFixed(2)}:1` : 'no not-played ring on this page');
+  check('scan: "dashed: not played" is said once over the music (the caption), not twice', got.dashedWords === 1, `${got.dashedWords} times; caption "${got.marksLine}"`);
+  check('scan: the small dotted circle is explained in the caption wherever the page has one',
+    got.estimated === 0 || /○ place is a guess/.test(got.marksLine), `${got.estimated} dotted; caption "${got.marksLine}"`);
   check('scan: one or two short lines over the music, the long sentences behind a closed "more"',
     got.summary.short.length >= 1 && got.summary.short.length <= 2 && got.summary.more
       && !/EQUAL|division|could not be believed|stretches/.test(got.summary.seen),
@@ -410,6 +507,59 @@ async function scan(width, height) {
   check('scan: a press on a ring in the paper reader says the verdict in the review\'s words',
     /·/.test(paper.pill) && got.rings.some((r) => r.title.startsWith(paper.pill)), `pill "${paper.pill}"`);
   await page.close();
+}
+// THE SAME ON A SCANNED PAGE: press every ring, the pill covers no ring, no not-played ring and none of the marks (✕,
+// 8ve, ?) or the small dotted circle (○) that hang beside them. The marks are pseudo-elements and have no box of their
+// own, so their boxes are worked out from the ring's (index.html .scan-note::before / ::after).
+async function pillSweepScan(width, height) {
+  const { page } = await scan(width, height);
+  const res = await page.evaluate(async () => {
+    const rings = [...document.querySelectorAll('#score-stage .scan-note')];
+    const hits = []; let seen = 0;
+    const boxesOf = (n) => {
+      const r = n.getBoundingClientRect();
+      const out = [{ l: r.left, t: r.top, r: r.right, b: r.bottom, what: n.className.split(' ')[0] + (n.dataset.ring ?? n.dataset.head ?? '') }];
+      const tone = n.dataset.tone;
+      if (['wrong', 'octave', 'near'].includes(tone)) {
+        const w = tone === 'octave' ? 20 : 9;   // '8ve' / '✕' / '?' at 0.6rem
+        out.push({ l: r.right, t: r.bottom - 0.7 * r.height - 10, r: r.right + w, b: r.bottom - 0.7 * r.height, what: `mark${tone}${n.dataset.ring}` });
+      }
+      if (n.dataset.estimated) {
+        const d = Math.max(3, Math.min(0.45 * r.width, 6.7));
+        out.push({ l: r.left + r.width / 2 - d / 2, t: r.bottom + 2, r: r.left + r.width / 2 + d / 2, b: r.bottom + 2 + d, what: `dot${n.dataset.ring}` });
+      }
+      return out;
+    };
+    const all = [...document.querySelectorAll('#score-stage .scan-note, #score-stage .scan-quiet')].flatMap(boxesOf);
+    for (const [k, ring] of rings.entries()) {
+      const box = ring.getBoundingClientRect();
+      const holder = ring.closest('.scan-page');
+      holder.scrollIntoView?.({ block: 'center' });
+      const bx = ring.getBoundingClientRect();
+      const cx = bx.x + bx.width / 2; const cy = bx.y + bx.height / 2;
+      holder.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: cx, clientY: cy, pointerType: 'touch' }));
+      holder.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: cx, clientY: cy }));
+      await new Promise((r) => setTimeout(r, 60));
+      const pill = holder.querySelector(':scope > .note-say');
+      const b = pill?.getBoundingClientRect();
+      if (!b || !pill.textContent) continue;
+      seen += 1;
+      for (const o of all) {
+        if (o.l === o.r) continue;
+        if (o.r > b.left + 0.5 && o.l < b.right - 0.5 && o.b > b.top + 0.5 && o.t < b.bottom - 0.5) hits.push(`${k}:${o.what}`);
+      }
+    }
+    return { pressed: rings.length, seen, hits: [...new Set(hits)] };
+  });
+  await page.screenshot({ path: `${OUT}/scan-pills-${width}.png` });
+  await page.close();
+  return res;
+}
+for (const [w, h] of [[390, 844], [1280, 800]]) {
+  const r = await pillSweepScan(w, h);
+  check(`scan ${w}: pressing every ring, the pill covers no ring, not-played ring or mark`,
+    r.pressed >= 20 && r.seen === r.pressed && r.hits.length === 0,
+    `${r.seen}/${r.pressed} pills${r.hits.length ? `; over ${r.hits.slice(0, 8).join(' ')}` : ''}`);
 }
 {
   const { page } = await scan(1280, 900);

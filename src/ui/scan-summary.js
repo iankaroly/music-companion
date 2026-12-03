@@ -13,7 +13,7 @@ export function scanShortLines({ played = 0, unmarked = 0, octaveShift = 0, quie
   if (unmarked > 0) first += `, ${unmarked} not found on it`;
   first += '.';
   if (octaveShift) first += ` Heard an octave ${octaveShift < 0 ? 'above' : 'below'} the page.`;
-  if (quiet > 0) first += ' Dashed: not played.';
+  // 'dashed: not played' is said once, in the line under the page that names every mark (scan-view.js fillMarksLine)
   lines.push(first);
   if (rhythm?.timing) {
     if (rhythm.notesJudged > 0) {

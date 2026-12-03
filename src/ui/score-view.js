@@ -365,10 +365,14 @@ function clearOf(host, element) {
   const rel = (b) => ({ left: b.left - hostBox.left, top: b.top - hostBox.top, right: b.right - hostBox.left, bottom: b.bottom - hostBox.top });
   const line = element.closest('g.staffline') ?? element;
   const band = rel(line.getBoundingClientRect());
-  const obstacles = [...host.querySelectorAll('.vf-notehead, .vf-stavenote, .score-overlay > *')]
-    .map((e) => rel(e.getBoundingClientRect())).filter((b) => b.right > b.left || b.bottom > b.top);
-  // the marks over this line's notes belong to the line: the pill stands clear of them too
-  for (const b of obstacles) {
+  const things = [...host.querySelectorAll('.vf-notehead, .vf-stavenote, .score-mark, .score-overlay > *, svg text')]
+    .map((e) => ({ b: rel(e.getBoundingClientRect()), text: e.tagName === 'text' }))
+    .filter(({ b }) => b.right > b.left || b.bottom > b.top);
+  const obstacles = things.map((t) => t.b);
+  // the marks over this line's notes belong to the line: the pill stands clear of them too (the title and the bar
+  // numbers are in the way but are not part of the line, or a title above it would push the pill off the page)
+  for (const { b, text } of things) {
+    if (text) continue;
     if (b.right > band.left && b.left < band.right && b.bottom > band.top - 24 && b.top < band.bottom + 24) {
       band.top = Math.min(band.top, b.top);
       band.bottom = Math.max(band.bottom, b.bottom);

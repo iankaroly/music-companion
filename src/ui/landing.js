@@ -8,6 +8,7 @@
 import { landingReport } from '../analysis/landing.js';
 import { intonationTolerance } from './chart-utils.js';
 import { instrument } from '../analysis/instruments.js';
+import { notAnotherNote } from './page-verdicts.js';
 
 function clock(seconds) {
   return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
@@ -48,7 +49,9 @@ export function renderLanding(root, notes, readings, a4, { onPickNote } = {}) {
   const section = root.querySelector('#landing');
   if (!section) return null;
 
-  const report = landingReport(notes, readings, a4,
+  // A note the page marks as another note (✕, 8ve, ?) has no cents: it did not land on its printed pitch, so its
+  // "arrival" is not a way of landing on that pitch and a nearest-semitone median would say 'shift past a 5th -40¢'.
+  const report = landingReport(notes.filter((n) => !notAnotherNote(n)), readings, a4,
     { tolerance: intonationTolerance(), motion: instrument().motion });
   if (!report) {
     section.hidden = true;
