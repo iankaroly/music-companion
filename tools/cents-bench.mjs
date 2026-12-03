@@ -34,7 +34,7 @@ import { alignScore } from '../src/analysis/align-score.js';
 import { tuningOffset, retuneNotes, centreHz } from '../src/analysis/tuning-offset.js';
 import { noteLanding } from '../src/analysis/landing.js';
 import { intonationHue } from '../src/ui/chart-utils.js';
-import { LENGTH_BINS, LOUD_BINS, lengthBin, loudBin, ratioOf, fold, printedCents, centreCents, quantile, median, share, summarizeErrors, flips, overlap, trackCents, resample, tone, noise } from './cents-bench-math.mjs';
+import { LENGTH_BINS, LOUD_BINS, lengthBin, loudBin, ratioOf, fold, printedCents, centreCents, quantile, median, share, summarizeErrors, flips, overlap, trackCents, resample, tone, noise, stretchOf, fitsWritten } from './cents-bench-math.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const VARIANTS = [{ key: '0', c: 0 }, { key: 'grid', c: 0, pad: 193 }, { key: '+10', c: 10 }, { key: '-10', c: -10 }, { key: '+25', c: 25 }, { key: '-25', c: -25 }];
@@ -120,7 +120,7 @@ export function offeredA(notes) {
 // Times back on the unshifted recording's clock.
 const onClock = (n, v, sr) => { const k = ratioOf(v.c); const pad = (v.pad ?? 0) / sr; return { ...n, start: n.start * k - pad, end: n.end * k - pad }; };
 
-function variantAudio(samples, v) {
+export function variantAudio(samples, v) {
   if (v.pad) { const a = new Float32Array(samples.length + v.pad); a.set(samples, v.pad); return a; }
   return v.c ? resample(samples, ratioOf(v.c)) : samples;
 }
@@ -128,11 +128,11 @@ function variantAudio(samples, v) {
 // ---------------------------------------------------------------------------
 // one item, every variant
 // ---------------------------------------------------------------------------
-function sourceHash() {
+export function sourceHash(tool = [hearTake, variantAudio, readWav, resample]) {
   const h = createHash('sha1'); const audio = join(ROOT, 'src/audio');
   for (const f of [...readdirSync(audio).filter((x) => x.endsWith('.js')).sort().map((x) => join(audio, x)), join(ROOT, 'src/analysis/notes.js'), join(ROOT, 'src/analysis/instruments.js'), join(ROOT, 'src/analysis/landing.js')]) h.update(readFileSync(f));
   // and what this tool does to the audio and the readings; a change to a table must not throw the hearing away
-  for (const f of [hearTake, variantAudio, readWav, resample]) h.update(f.toString());
+  for (const f of tool) h.update(f.toString());
   return h.digest('hex');
 }
 const rmsIn = (x, sr, a, b) => { let s = 0; const i0 = Math.max(0, Math.floor(a * sr)); const i1 = Math.min(x.length, Math.ceil(b * sr)); for (let i = i0; i < i1; i++) s += x[i] * x[i]; return i1 > i0 ? Math.sqrt(s / (i1 - i0)) : 0; };
@@ -193,10 +193,10 @@ function runItem(job) {
     const len = t ? 1000 * (Math.min(t.end, nextStart(t.start)) - t.start) : null;
     const at = {};
     for (const v of VARIANTS) {
-      const one = (h) => (h ? { midi: h.midi, cents: h.cents, verdict: h.verdict, chord: h.chord, dur: 1000 * (h.end - h.start), on: t ? overlap(h, t) : null, trk: h.trk } : null);
+      const one = (h) => (h ? { midi: h.midi, cents: h.cents, verdict: h.verdict, chord: h.chord, start: h.start, dur: 1000 * (h.end - h.start), on: t ? overlap(h, t) : null, trk: h.trk } : null);
       at[v.key] = { off: one(heard[v.key].off[i]), on: heard[v.key].on ? one(heard[v.key].on[i]) : null };
     }
-    return { id: n.id, midi: n.midi, plays, suspect: !!t?.suspect, len, db: rms ? 20 * Math.log10(rms / typical) : null, chordWritten: beats.get(Math.round(n.onsetBeats * 1e6)) > 1, truth: truth && { printed: truth.cents - 100 * n.midi, iqr: truth.iqr, n: truth.n }, at };
+    return { id: n.id, midi: n.midi, beats: n.onsetBeats, durBeats: n.durBeats, plays, suspect: !!t?.suspect, len, db: rms ? 20 * Math.log10(rms / typical) : null, chordWritten: beats.get(Math.round(n.onsetBeats * 1e6)) > 1, truth: truth && { printed: truth.cents - 100 * n.midi, iqr: truth.iqr, n: truth.n }, at };
   });
   return { id: item.id, set: item.set, instrument: item.instrument, group: item.group ?? item.instrument, mix: job.mix ? job.mix.length : 0, offered, rows };
 }
@@ -213,10 +213,19 @@ function print(title, entries, w = 34) {
   for (const [k, s] of entries) console.log(`${String(k).padEnd(w)} ${String(s.n).padStart(7)} | ${f1(s.median).padStart(5)} ${f1(s.p10).padStart(5)} ${f1(s.p90).padStart(5)} | ${f1(s.absMedian).padStart(5)} ${f1(s.p90abs).padStart(5)} | ${f1(s.within5).padStart(5)} ${f1(s.within8).padStart(5)} ${f1(s.gross).padStart(6)} | ${f1(s.flip).padStart(5)} ${f1(s.wrongWay).padStart(5)}`);
 }
 
+// The stretch of every paired note (cents-bench-math.mjs stretchOf), per item, variant and reference, from the pairs the rows use.
+const stretchCache = new WeakMap();
+function stretchFor(it, key, ref) {
+  if (!stretchCache.has(it)) stretchCache.set(it, new Map());
+  const m = stretchCache.get(it); const k = `${key}|${ref}`;
+  if (!m.has(k)) m.set(k, stretchOf(it.rows.map((r) => ({ beats: r.beats, pair: r.at[key][ref] ?? (ref === 'on' ? r.at[key].off : null) }))));
+  return m.get(k);
+}
+
 // Shift rows: one per note and shift. `got`/`want` are the printed cents the colour would be asked about; `shownGot` the app's.
 export function shiftRows(items, { variants = SHIFTS.map((v) => v.key), ref = 'off', offeredOnly = false } = {}) {
   const out = [];
-  for (const it of items) for (const r of it.rows) {
+  for (const it of items) for (const [i, r] of it.rows.entries()) {
     if (offeredOnly && !it.offered?.['0']) continue;
     if (r.plays !== 1 || r.suspect) continue;
     const b = r.at['0'].off; if (!b) continue;
@@ -225,7 +234,7 @@ export function shiftRows(items, { variants = SHIFTS.map((v) => v.key), ref = 'o
       const c = VARIANTS.find((v) => v.key === key).c; const h = r.at[key][ref] ?? (ref === 'on' ? r.at[key].off : null); if (!h) continue;
       const base = ref === 'on' ? (r.at['0'].on ?? b) : b;
       const got = printedCents(h, r.midi); const was = printedCents(base, r.midi); const want = was + (ref === 'on' ? 0 : c);
-      out.push({ it, r, h, b, c, key, got, want, err: got - want, shownErr: h.cents - base.cents - (ref === 'on' ? 0 : c), renamed: h.midi !== base.midi });
+      out.push({ it, r, h, b, c, key, got, want, err: got - want, shownErr: h.cents - base.cents - (ref === 'on' ? 0 : c), renamed: h.midi !== base.midi, st: stretchFor(it, key, ref)[i] });
     }
   }
   return out;
@@ -233,12 +242,12 @@ export function shiftRows(items, { variants = SHIFTS.map((v) => v.key), ref = 'o
 // Absolute rows: urmp, the F0 track as the truth.
 export function absRows(items, { variants = ['0', ...SHIFTS.map((v) => v.key)] } = {}) {
   const out = [];
-  for (const it of items) for (const r of it.rows) {
+  for (const it of items) for (const [i, r] of it.rows.entries()) {
     if (r.plays !== 1 || r.suspect || !r.truth) continue;
     for (const key of variants) {
       const c = VARIANTS.find((v) => v.key === key).c; const h = r.at[key].off; if (!h) continue;
       const got = printedCents(h, r.midi); const want = r.truth.printed + c;
-      out.push({ it, r, h, b: r.at['0'].off, c, key, got, want, err: got - want, shown: h.cents });
+      out.push({ it, r, h, b: r.at['0'].off, c, key, got, want, err: got - want, shown: h.cents, st: stretchFor(it, key, 'off')[i] });
     }
   }
   return out;
@@ -248,7 +257,7 @@ const by = (rows, f, order) => {
   const keys = order ? order.filter((k) => m.has(k)) : [...m.keys()].sort();
   return keys.map((k) => [k, cell(m.get(k))]);
 };
-const groupOf = (it) => `${it.set}${it.mix ? ' MIX' : ''}${it.set === 'mn-plain' ? ` ${it.id.includes('2241') ? 'violin 2241 (with va, vc)' : it.instrument}` : ''}`;
+const groupOf = (it) => `${it.set}${it.mix ? ' MIX' : ''}${/^mn-(plain|x1\.5|x2)$/.test(it.set) ? ` ${it.id.includes('2241') ? 'violin 2241 (with va, vc)' : it.instrument}` : ''}`;
 const rightSound = (x) => x.h.on >= 0.5;
 const matched = (x) => x.h.verdict === 'match';
 const REGISTER_BINS = ['<C3', 'C3-B3', 'C4-B4', 'C5-B5', '>=C6'];
@@ -349,13 +358,47 @@ function report(items, rep) {
     'match, >=150 ms, alone, IQR<20, conf>=.9': (x) => at(150)(x) && alone(x) && steady(x, 20) && x.h.trk.conf >= 0.9,
     'match, >=100 ms, alone, not near the edge': (x) => at(100)(x) && alone(x) && clear(x),
     'match, >=150 ms, alone, IQR<40, conf>=.9, not near the edge': (x) => at(150)(x) && alone(x) && steady(x, 40) && x.h.trk.conf >= 0.9 && clear(x),
+    'match, alone, IQR<40, fits written': (x) => matched(x) && alone(x) && steady(x, 40) && fitsWritten(x.st),
+    'match, >=80 ms, alone, IQR<40, fits written': (x) => at(80)(x) && alone(x) && steady(x, 40) && fitsWritten(x.st),
+    [GATE_NAME]: GATE,
+    'match, >=100 ms, alone, IQR<40, conf>=.9, fits written': (x) => GATE(x) && x.h.trk.conf >= 0.9,
+    'match, >=150 ms, alone, IQR<40, fits written': (x) => at(150)(x) && alone(x) && steady(x, 40) && fitsWritten(x.st),
   };
   for (const [what, pool] of [['ABSOLUTE', abs], ['SHIFT', all]]) for (const g of groups) {
     const a = pool.filter((x) => groupOf(x.it) === g); if (!a.length) continue;
     const rows = Object.entries(RULES).map(([k, f]) => { const r = a.filter(f); return [`${k}  (${f1((100 * r.length) / a.length)}%)`, { ...cell(r), coverage: (100 * r.length) / a.length }]; });
     print(`5. GATES, ${what}, all shifts pooled, share of the paired notes that stay in brackets: ${g}`, keep(`gates ${what} ${g}`, rows), 68);
   }
+
+  // 6. one gate for every set. The first one (fitted on urmp) against the one that keeps its quality where the music is fast.
+  const both = (pool) => groups.flatMap((g) => {
+    const a = pool.filter((x) => groupOf(x.it) === g); if (!a.length) return [];
+    return [['old', OLD_GATE], ['new', GATE]].map(([k, f]) => { const r = a.filter(f); return [`${g}  ${k} (${f1((100 * r.length) / a.length)}%)`, { ...cell(r), coverage: (100 * r.length) / a.length }]; });
+  });
+  console.log(`\n6. ONE GATE ACROSS THE SETS.  old = "${OLD_GATE_NAME}" (fitted on urmp)   new = "${GATE_NAME}"`);
+  console.log('   fits written = the heard length is 0.7-1.3 times the written length at the local tempo (cents-bench-math.mjs stretchOf)');
+  print('6a. SHIFT, all shifts pooled, share of the paired notes kept in brackets', keep('acrossShift', both(all)), 56);
+  if (abs.length) print('6b. ABSOLUTE, all shifts pooled', keep('acrossAbs', both(abs)), 56);
+  for (const g of groups) print(`6c. SHIFT, the new gate, by HEARD duration (an upper limit is there if the long notes stay good): ${g}`, keep(`across HEARD ${g}`, by(all.filter((x) => groupOf(x.it) === g && GATE(x)), (x) => durBin(x.h.dur), DUR_BINS)));
+  for (const g of groups) print(`6d. SHIFT, the new gate's parts, by stretch (match, >=100 ms, alone, IQR<40): ${g}`, keep(`across STRETCH ${g}`, by(all.filter((x) => groupOf(x.it) === g && at(100)(x) && alone(x) && steady(x, 40)), (x) => stretchBin(x.st), STRETCH_BINS)));
+  if (abs.length) for (const g of groups.filter((k) => abs.some((x) => groupOf(x.it) === k))) {
+    print(`6e. ABSOLUTE, the new gate, by instrument: ${g}`, keep(`across INSTR ${g}`, by(abs.filter((x) => groupOf(x.it) === g && GATE(x)), (x) => x.it.instrument)));
+    print(`6f. ABSOLUTE, the new gate, by heard duration: ${g}`, keep(`across ABS HEARD ${g}`, by(abs.filter((x) => groupOf(x.it) === g && GATE(x)), (x) => durBin(x.h.dur), DUR_BINS)));
+  }
+  // halves: the items of each set split by their order, odd and even; a gate that is fitted to some pieces shows it here
+  const half = new Map(); for (const g of groups) items.filter((it) => groupOf(it) === g).map((it) => it.id).sort().forEach((id, k) => half.set(`${g}|${id}`, k % 2 ? 'odd' : 'even'));
+  print('6g. SHIFT, the new gate, the items of each set in two halves', keep('across HALVES', by(all.filter(GATE), (x) => `${groupOf(x.it)} ${half.get(`${groupOf(x.it)}|${x.it.id}`)}`)), 56);
+  if (abs.length) print('6h. ABSOLUTE, the new gate, in two halves', keep('across ABS HALVES', by(abs.filter(GATE), (x) => `${groupOf(x.it)} ${half.get(`${groupOf(x.it)}|${x.it.id}`)}`)), 56);
 }
+// The gates of section 6. OLD = the first conclusion, fitted on urmp; GATE = the one this bench recommends now.
+const alone_ = (x) => !x.h.chord && x.h.trk.second <= 0.3 && x.h.trk.over <= 0.3;
+const steady_ = (x, c) => x.h.trk.iqr !== null && x.h.trk.iqr < c;
+export const OLD_GATE_NAME = 'match, >=150 ms, alone, IQR<40, conf>=.9';
+export const OLD_GATE = (x) => x.h.verdict === 'match' && x.h.dur >= 150 && alone_(x) && steady_(x, 40) && x.h.trk.conf >= 0.9;
+export const GATE_NAME = 'match, >=100 ms, alone, IQR<40, fits written';
+export const GATE = (x) => x.h.verdict === 'match' && x.h.dur >= 100 && alone_(x) && steady_(x, 40) && fitsWritten(x.st);
+const STRETCH_BINS = ['<0.5', '0.5-0.7', '0.7-1.0', '1.0-1.3', '1.3-1.5', '1.5-2', '>2', 'unknown'];
+const stretchBin = (s) => (s === null || s === undefined ? 'unknown' : s < 0.5 ? '<0.5' : s < 0.7 ? '0.5-0.7' : s < 1 ? '0.7-1.0' : s <= 1.3 ? '1.0-1.3' : s < 1.5 ? '1.3-1.5' : s < 2 ? '1.5-2' : '>2');
 const alone = (x) => !x.h.chord && x.h.trk.second <= 0.3 && x.h.trk.over <= 0.3;
 
 // ---------------------------------------------------------------------------

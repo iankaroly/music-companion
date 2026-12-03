@@ -85,7 +85,8 @@ function tableFor(cutoff, half) {
 export function resample(x, ratio, half = 32) {
   if (!(ratio > 0)) throw new Error('ratio must be positive');
   const cutoff = 0.96 * Math.min(1, 1 / ratio); const t = tableFor(cutoff, half); const taps = 2 * half;
-  const out = new Float32Array(Math.floor((x.length - 1) / ratio) + 1);
+  // no samples, no output (without the max an empty input asks for length -1 when ratio < 1)
+  const out = new Float32Array(x.length ? Math.floor((x.length - 1) / ratio) + 1 : 0);
   for (let n = 0; n < out.length; n++) {
     const pos = n * ratio; const i = Math.floor(pos); const row = Math.round((pos - i) * PHASES) * taps;
     let s = 0;
@@ -115,3 +116,27 @@ export function noise(n, rms, seed = 1) {
   for (let i = 0; i < n; i++) out[i] = rms * Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(2 * Math.PI * rnd());
   return out;
 }
+
+// STRETCH: how long a heard note lasts against how long its written note lasts at the tempo the take was playing there.
+// Something the app knows when it draws (the score, the aligned onsets), not the truth labels. `notes` in score order:
+// [{ beats, pair: { start (s), dur (ms), verdict } | null }]. The written length is the time to the next printed onset,
+// the tempo the one from this note's heard onset to the next score note heard as a clean match. About 1 for a note played
+// as written; well above 1 when two notes were heard as one, well below when the heard note is a piece of one.
+export const STRETCH_FIT = [0.7, 1.3];
+export function stretchOf(notes) {
+  return notes.map((n, i) => {
+    const h = n.pair; if (!h || !Number.isFinite(n.beats) || !Number.isFinite(h.start)) return null;
+    let ioi = null;
+    for (let j = i + 1; j < notes.length; j++) if (notes[j].beats > n.beats + 1e-6) { ioi = notes[j].beats - n.beats; break; }
+    if (ioi === null) return null;
+    for (let j = i + 1; j < notes.length; j++) {
+      const p = notes[j].pair;
+      if (notes[j].beats > n.beats + 1e-6 && p?.verdict === 'match' && p.start > h.start + 0.02) {
+        const secPerBeat = (p.start - h.start) / (notes[j].beats - n.beats);
+        return h.dur / (1000 * ioi * secPerBeat);
+      }
+    }
+    return null;
+  });
+}
+export const fitsWritten = (s) => s !== null && s >= STRETCH_FIT[0] && s <= STRETCH_FIT[1];

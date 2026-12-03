@@ -1,8 +1,8 @@
 // The maths of tools/cents-bench.mjs: the shift that is applied is the shift that is meant, the truth is the truth, and the
 // tables count what they say. A bench that is wrong by five cents would say the app is.
 import { describe, it, expect } from 'vitest';
-import { lengthBin, loudBin, ratioOf, fold, printedCents, centreCents, quantile, median, share, summarizeErrors, flips, overlap, trackCents, resample, tone, noise } from '../tools/cents-bench-math.mjs';
-import { VARIANTS, shiftRows, absRows, offeredA, hearTones, pairTake } from '../tools/cents-bench.mjs';
+import { lengthBin, loudBin, ratioOf, fold, printedCents, centreCents, quantile, median, share, summarizeErrors, flips, overlap, trackCents, resample, tone, noise, stretchOf, fitsWritten } from '../tools/cents-bench-math.mjs';
+import { VARIANTS, shiftRows, absRows, offeredA, hearTones, pairTake, GATE, OLD_GATE } from '../tools/cents-bench.mjs';
 
 // The frequency of a nearly pure tone: the phase advance of a windowed DFT at `near` between two places.
 function frequencyOf(x, sr, near) {
@@ -25,6 +25,32 @@ describe('the resampler', () => {
     expect(Math.abs(best - 10000 / ratioOf(25))).toBeLessThanOrEqual(1);
     const z = resample(sine(440, 44100, 30000), ratioOf(-10)); let p = 0; for (let i = 5000; i < 20000; i++) p += z[i] ** 2;
     expect(Math.sqrt(p / 15000)).toBeCloseTo(0.5 / Math.SQRT2, 3);
+  });
+  it('an empty input gives an empty output, whichever way the shift goes', () => {
+    for (const c of [-25, -10, 10, 25]) expect(resample(new Float32Array(0), ratioOf(c))).toHaveLength(0);
+    expect(resample(new Float32Array(1), ratioOf(-25))).toHaveLength(1);
+  });
+});
+
+describe('stretch: the heard length against the written one at the local tempo', () => {
+  // four quarter notes at 0.5 s a beat, then a half note, then the end
+  const pair = (start, ms, verdict = 'match') => ({ start, dur: ms, verdict });
+  it('a note played as long as written is 1, two notes heard as one about 2, a clipped one below 1', () => {
+    const notes = [{ beats: 0, pair: pair(0, 500) }, { beats: 1, pair: pair(0.5, 1000) }, { beats: 2, pair: null }, { beats: 3, pair: pair(1.5, 150) }, { beats: 4, pair: pair(2, 900) }, { beats: 6, pair: pair(3, 900) }];
+    const s = stretchOf(notes);
+    expect(s[0]).toBeCloseTo(1, 9); // 500 ms over 1 beat of 0.5 s
+    expect(s[1]).toBeCloseTo(2, 9); // swallowed beat 2: tempo from beat 1 to beat 3 is still 0.5 s a beat
+    expect(s[2]).toBeNull(); // not heard
+    expect(s[3]).toBeCloseTo(0.3, 9);
+    expect(s[4]).toBeCloseTo(0.9, 9); // a half note: 2 beats, the tempo from beat 4 to beat 6
+    expect(s[5]).toBeNull(); // the last note: no written length, no tempo after it
+  });
+  it('the tempo comes from the next clean match only, chords count once', () => {
+    const notes = [{ beats: 0, pair: pair(0, 400) }, { beats: 0, pair: null }, { beats: 1, pair: pair(0.4, 100, 'wrong') }, { beats: 2, pair: pair(1.6, 300) }, { beats: 3, pair: pair(2.2, 300) }];
+    expect(stretchOf(notes)[0]).toBeCloseTo(400 / (1000 * 1 * 0.8), 9); // 1.6 s over 2 beats; the wrong note does not set the tempo
+  });
+  it('fits written is 0.7 to 1.3; unknown does not fit', () => {
+    expect([0.69, 0.7, 1, 1.3, 1.31, null].map(fitsWritten)).toEqual([false, true, true, true, false, false]);
   });
 });
 
@@ -75,6 +101,19 @@ describe('rows', () => {
   });
   it('with the reference on, the change itself is the error', () => { for (const x of shiftRows(item([row()]), { ref: 'on' })) expect(x.err).toBeCloseTo(0); });
   it('a suspect note and a note played twice are left out', () => { expect(shiftRows(item([row({ suspect: true }), row({ plays: 2 }), row({ plays: 0 })]))).toHaveLength(0); });
+  it('the recommended gate wants a heard note that fits its written length; the old one wanted 150 ms and conf .9', () => {
+    const x = (over) => ({ h: { ...h(69, 0), ...over.h, trk: { ...trk, ...over.trk } }, st: 'st' in over ? over.st : 1 });
+    expect(GATE(x({ h: { dur: 110 } }))).toBe(true); expect(OLD_GATE(x({ h: { dur: 110 } }))).toBe(false);
+    expect(GATE(x({ h: { dur: 600 }, st: 2.1 }))).toBe(false); expect(OLD_GATE(x({ h: { dur: 600 }, st: 2.1 }))).toBe(true);
+    expect(GATE(x({ h: { dur: 300 }, st: null }))).toBe(false);
+    expect(GATE(x({ h: { dur: 300 }, trk: { iqr: 45 } }))).toBe(false); expect(GATE(x({ h: { dur: 300, chord: true } }))).toBe(false);
+    expect(GATE(x({ h: { dur: 300, verdict: 'near' } }))).toBe(false);
+  });
+  it('rows carry the stretch of their own pairing', () => {
+    const at = (start) => Object.fromEntries(VARIANTS.map((v) => [v.key, { off: { ...h(69, 5 + v.c), start, dur: 500 }, on: null }]));
+    const r = shiftRows(item([row({ beats: 0, at: at(0) }), row({ beats: 1, at: at(0.5) }), row({ beats: 2, at: at(1) })]));
+    expect(r.filter((x) => x.r.beats === 0).map((x) => x.st)).toEqual([1, 1, 1, 1]); expect(r.filter((x) => x.r.beats === 2).every((x) => x.st === null)).toBe(true);
+  });
   it('the absolute truth moves with the shift', () => { const r = absRows(item([row({ truth: { printed: 7, iqr: 1, n: 9 } })])); expect(r).toHaveLength(5); for (const x of r) expect(x.err).toBeCloseTo(-2, 9); });
 });
 
