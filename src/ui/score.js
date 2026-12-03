@@ -899,9 +899,15 @@ function askToFix(note) {
     duration: recording.duration,
     peaks: peaksFor.peaks,
     onSet: (t) => {
+      const was = new Map([...(view?.clicks ?? [])].map(([id, c]) => [id, c?.start]));
       if (!pins.set(note.scoreNoteId, t, recording.duration)) return;
       repaint();
-      fixer.done(`${note.label} set to ${formatClock(t)}. The notes around it moved with it.`);
+      // Said only where it happened: the old estimate re-solves the line around a pin, the path with jumps
+      // (aligner-option.js 'jumps') keeps the other notes where it heard them (click-fix-check: 0 of 9 moved), and a
+      // sentence saying they moved would be the plausible lie again.
+      const moved = [...(view?.clicks ?? [])].some(([id, c]) => id !== note.scoreNoteId && Number.isFinite(c?.start)
+        && (!Number.isFinite(was.get(id)) || Math.abs(c.start - was.get(id)) > 0.01));
+      fixer.done(`${note.label} set to ${formatClock(t)}. ${moved ? 'The notes around it moved with it.' : 'The other notes stay where they were.'}`);
       // Hear it: the same press the first tap made, now at the place that was chosen.
       if (note.played) onPick?.(note.played, t, true);
     },

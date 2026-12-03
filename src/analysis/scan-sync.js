@@ -833,6 +833,10 @@ export function lookFor(ids, clicks, soundOf = () => null) {
 // note that was heard: before and after those the take had not begun or had
 // ended, and a click there would be a guess about music nobody played. Repeats
 // (pass > 0) are left to the aligner's own answer.
+// Under `aligner: 'jumps'`: how far before its paired sound a guess still plays into it (half the path's 186 ms frame,
+// the reach of attack-snap.js BOUNDS and of scan-clicks.js 'reach'), and when a time IS a sound's start.
+const REACH = 0.186 / 2;
+const SAME_START = 1e-3;
 export function clicksFromAlignment(attempts, options) {
   // `options.pins`: Map scoreNoteId -> seconds, the places a player set by hand (click-correction.js). A pinned
   // note counts as heard at its pin, pitch-exact, and is never demoted, so the alignment is re-solved around it.
@@ -867,7 +871,15 @@ export function clicksFromAlignment(attempts, options) {
       const { start, estimated, sure, times } = all[k];
       if (!Number.isFinite(start)) return;
       const byHand = pinOf(a) !== null;
-      out.set(a.scoreNoteId, { start, times, estimated: byHand ? false : estimated, uncertain: !byHand && estimated && sure !== true, pinned: byHand });
+      const click = { start, times, estimated: byHand ? false : estimated, uncertain: !byHand && estimated && sure !== true, pinned: byHand };
+      // THE SOUND A GUESS PLAYS INTO (as scan-clicks.js 'reach' on a scanned page): a guess a little BEFORE the sound the
+      // pairing gave this note, by no more than the path's frame could be out, carries `toward` = that sound's start, and
+      // note-verdict.js pressSound takes that sound for it (unsure: a wrong note or an octave says so, no cents). Without
+      // it the octave of the browser check (tuning-display-check.mjs) had no '8ve' under 'jumps': its guess sat 78 ms
+      // before its G5. The time does not move.
+      const paired = a.played;
+      if (click.estimated && !byHand && Number.isFinite(paired?.start) && start < paired.start - SAME_START && paired.start - start <= REACH) click.toward = paired.start;
+      out.set(a.scoreNoteId, click);
     });
     return out;
   }

@@ -81,15 +81,17 @@ describe('notation: one source of truth per note, the playing the press goes to'
   // THE SAME RULE FOR EVERY ALIGNER. 'jumps' (jump-path.js, merged from w3-sync) runs the path itself here: before the
   // merge clicksFromAlignment took the name it did not know as the old estimate, and the check below that the path's
   // own answer (every playing in `times`) came back is what fails if it ever does again.
-  for (const aligner of ['old', 'hybrid', 'jumps']) {
+  for (const aligner of ['old', 'hybrid', 'jumps', 'jumps+attack']) {
     it(`${aligner}: every judged note is judged on the sound its press starts at, and a note with no press on nothing`, () => {
       // the take skips beats 9-11 (nothing heard there), so the aligners have gaps to fill
       const take = TAKE.filter((_, k) => k < 9 || k > 11);
       const attempts = attemptsOf(take);
       const audio = { samples: render(take, 0.3 + 17 * BEAT), sampleRate: RATE };
-      const options = aligner === 'old' ? undefined : { aligner, audio, hybrid: { confirmRise: 0.1 }, heard: take };
+      const options = aligner === 'old' ? undefined
+        : aligner === 'jumps+attack' ? { aligner: 'jumps', jumps: { attack: true }, audio, heard: take }
+          : { aligner, audio, hybrid: { confirmRise: 0.1 }, heard: take };
       const clicks = clicksFromAlignment(attempts, options);
-      if (aligner === 'jumps') expect([...clicks.values()].every((c) => Array.isArray(c.times))).toBe(true);
+      if (aligner.startsWith('jumps')) expect([...clicks.values()].every((c) => Array.isArray(c.times))).toBe(true);
       const v = notationVerdicts({ attempts, clicks, heard: take, readings: readingsFor(take) });
       let judged = 0;
       for (const a of attempts.filter((x) => (x.pass ?? 0) === 0)) {
@@ -101,7 +103,14 @@ describe('notation: one source of truth per note, the playing the press goes to'
           expect(Math.abs(verdict.sound.start - click.start)).toBeLessThan(1e-3);
           expect(verdict.sound.midi).toBe(a.score.midi);
         }
-        if (verdict.kind !== 'none') expect(click.start).toBeGreaterThanOrEqual(verdict.sound.start - 1e-3);
+        // a verdict is on a sound the press plays: from inside it, or (a guess under 'jumps', scan-sync.js) from at most half
+        // the path's frame before the sound the pairing gave the note, which the click names (`toward`)
+        if (verdict.kind !== 'none' && click.start < verdict.sound.start - 1e-3) {
+          expect(click.estimated).toBe(true);
+          expect(click.toward).toBe(verdict.sound.start);
+          expect(verdict.sound.start - click.start).toBeLessThanOrEqual(0.093 + 1e-9);
+          expect(COLOURED).not.toContain(verdict.kind);
+        }
       }
       expect(judged).toBeGreaterThan(8);
     });

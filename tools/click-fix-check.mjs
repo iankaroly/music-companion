@@ -113,8 +113,12 @@ const snapshot = () => page.evaluate(() => {
   const v = window.__view;
   const out = {};
   for (const [id, c] of v.clicks ?? []) out[id] = { start: c.start, uncertain: !!c.uncertain, pinned: !!c.pinned, estimated: !!c.estimated };
+  // under the path with jumps (aligner-option.js 'jumps', 'jumps+attack') a note it found nobody played has no time at
+  // all: the page offers it the same fix ("not found in the recording, tap to set it", score-view.js lookAt)
+  const refused = [...v.map].filter(([, e]) => e.gnote?.getSVGGElement?.()?.getAttribute('data-refused') === 'true').map(([sid]) => sid);
   return {
     clicks: out,
+    refused,
     unsure: document.querySelectorAll('#score-stage .score-mark.unsure').length,
     set: document.querySelectorAll('#score-stage .score-mark.set').length,
     estimated: document.querySelectorAll('#score-stage [data-estimated="true"]').length,
@@ -133,9 +137,10 @@ const uncertainIdx = ids.map((id, i) => (before.clicks[id]?.uncertain ? i : -1))
 check('the review draws and the page matched the notes', setup.ok === true, `${setup.notes} notes`);
 // Every note the audio gave up is marked. A few HEARD notes beside the gap are marked too: the tempo leans there,
 // the line the aligner fits rejects their pairing, and a note placed by estimate is a note the app is unsure of.
-check('every note with no sound of its own is marked, and the ring count is the flag count',
-  lostIdx.every((i) => uncertainIdx.includes(i)) && before.unsure === uncertainIdx.length,
-  `${before.unsure} dotted rings, uncertain indices ${uncertainIdx.join(',')}`);
+const refusedIdx = ids.map((id, i) => (before.refused.includes(id) ? i : -1)).filter((i) => i >= 0);
+check('every note with no sound of its own is marked (or, with no time at all, offered the fix), and the ring count is the flag count',
+  lostIdx.every((i) => uncertainIdx.includes(i) || (refusedIdx.includes(i) && !before.clicks[ids[i]])) && before.unsure === uncertainIdx.length,
+  `${before.unsure} dotted rings, uncertain indices ${uncertainIdx.join(',')}${refusedIdx.length ? `; no time, offered the fix: ${refusedIdx.join(',')}` : ''}`);
 check('heard notes away from the gap are not marked, and carry no ring',
   ids.every((id, i) => (i >= 12 && i <= 36) || (!before.clicks[id]?.uncertain && !before.clicks[id]?.pinned)));
 await page.evaluate(() => document.querySelector('#score-stage')?.scrollIntoView({ block: 'start' }));
@@ -145,7 +150,10 @@ await shot(`1-marked-${THEME}-${WIDE}`);
 // -- tap 1: a marked note, with a real mouse at its own coordinates
 const pick = lostIdx[Math.floor(lostIdx.length / 2)];
 const pickId = ids[pick];
-const errBefore = lostIdx.map((i) => Math.abs(before.clicks[ids[i]].start - truth[i]));
+// the error of the stretch is summed over the lost notes that have a time before AND after the fix (all of them under
+// 'old'; under jumps a note with no time is counted apart, and a note that gets one only by the fix is said)
+const timed = (snap, i) => Number.isFinite(snap.clicks[ids[i]]?.start);
+const errOf = (snap, list) => list.map((i) => Math.abs(snap.clicks[ids[i]].start - truth[i]));
 const aim = await page.evaluate(async (i) => {
   const v = window.__view;
   const entry = [...v.map].find(([sid]) => sid === window.__ids[i]);
@@ -187,28 +195,34 @@ const wantX = scale.x + 1 + truth[pick] * scale.pps - scale.scrollLeft; // +1: t
 await page.mouse.click(wantX, scale.y);
 await settle(700);
 const after = await snapshot();
-const errAfter = lostIdx.map((i) => Math.abs(after.clicks[ids[i]].start - truth[i]));
+const both = lostIdx.filter((i) => timed(before, i) && timed(after, i));
+const errBefore = errOf(before, both);
+const errAfter = errOf(after, both);
 const sum = (a) => a.reduce((s, v) => s + v, 0);
 check('the pinned note lands where it was tapped (within two pixels of the strip)', Math.abs(after.clicks[pickId].start - truth[pick]) < 2 / scale.pps,
   `${after.clicks[pickId].start.toFixed(3)} vs truth ${truth[pick].toFixed(3)}`);
 check('it is now a set note, not a guess', after.clicks[pickId].pinned && !after.clicks[pickId].uncertain && after.set === 1);
-const moved = lostIdx.filter((i) => i !== pick && Math.abs(after.clicks[ids[i]].start - before.clicks[ids[i]].start) > 0.01).length;
+const moved = both.filter((i) => i !== pick && Math.abs(after.clicks[ids[i]].start - before.clicks[ids[i]].start) > 0.01).length;
 check('the notes around it moved with it', moved >= 3, `${moved} of ${lostIdx.length - 1} neighbours moved`);
-check('and the stretch is closer to the truth than before', sum(errAfter) < sum(errBefore), `summed error ${sum(errBefore).toFixed(2)}s -> ${sum(errAfter).toFixed(2)}s`);
-const heardSame = ids.every((id, i) => lostIdx.includes(i) || Math.abs(after.clicks[id].start - before.clicks[id].start) < 1e-9 || Math.abs(i - pick) < 14);
+check('and the stretch is closer to the truth than before', sum(errAfter) < sum(errBefore),
+  `summed error ${sum(errBefore).toFixed(2)}s -> ${sum(errAfter).toFixed(2)}s over ${both.length} of ${lostIdx.length} lost notes${both.length < lostIdx.length ? ` (no time before or after: ${lostIdx.filter((i) => !both.includes(i)).join(',')})` : ''}`);
+const startOf = (snap, id) => snap.clicks[id]?.start ?? null;
+const sameStart = (a, b) => (a === null || b === null ? a === b : Math.abs(a - b) < 1e-9);
+const heardSame = ids.every((id, i) => lostIdx.includes(i) || sameStart(startOf(after, id), startOf(before, id)) || Math.abs(i - pick) < 14);
 check('heard notes far from the fix are untouched', heardSame);
 const done = await page.evaluate(() => ({ state: document.querySelector('#click-fix')?.dataset.state, say: document.querySelector('#click-fix .click-fix-say')?.textContent, undo: !document.querySelector('.click-fix-undo')?.disabled }));
-check('the strip says what happened and offers Undo', done.state === 'done' && done.undo, done.say);
+// and only what happened: "moved with it" where its neighbours moved, not where the aligner kept them (jumps)
+check('the strip says what happened and offers Undo', done.state === 'done' && done.undo && /moved with it/.test(done.say ?? '') === (moved > 0), done.say);
 await shot(`3-corrected-${THEME}-${WIDE}`);
 
 // -- undo
 await page.click('.click-fix-undo');
 await settle(500);
 const undone = await snapshot();
-const same = ids.every((id) => Math.abs(undone.clicks[id].start - before.clicks[id].start) < 1e-9);
-const worst = Math.max(...ids.map((id) => Math.abs(undone.clicks[id].start - before.clicks[id].start)));
-check('Undo puts every note back exactly where the app had it', same && undone.set === 0 && undone.unsure === before.unsure,
-  `worst difference ${worst}, set rings ${undone.set}, unsure ${undone.unsure} vs ${before.unsure}`);
+const same = ids.every((id) => sameStart(startOf(undone, id), startOf(before, id)));
+const worst = Math.max(...ids.map((id) => (sameStart(startOf(undone, id), startOf(before, id)) ? 0 : Math.abs((startOf(undone, id) ?? Infinity) - (startOf(before, id) ?? -Infinity)))));
+check('Undo puts every note back exactly where the app had it', same && undone.set === 0 && undone.unsure === before.unsure && undone.refused.join() === before.refused.join(),
+  `worst difference ${worst}, set rings ${undone.set}, unsure ${undone.unsure} vs ${before.unsure}, no time ${undone.refused.length} vs ${before.refused.length}`);
 
 check('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 await browser.close();

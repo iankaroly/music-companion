@@ -7048,3 +7048,23 @@ pairing must place the take AND the path must believe it). Design e2e 2217-2222,
   (71.9 -> 84.0) needs pairing 'path', which refuses every wrong and foreign loop (old accepts 31/234 and 170/1404) and
   loses short excerpts (right-20 sounds landed: old 30.5%, path 0).
 - Report: ~/data/sync-bench/wave3/scan-times/REPORT.md.
+
+## NOTATION ALIGNER CANDIDATES, WIRED (w3-all, track final-wiring; default still 'old')
+- THE DEFAULT IS ONE LINE: src/analysis/aligner-option.js `DEFAULT_ALIGNER` ('old'). The exam rule
+  (~/data/sync-bench/wave3/exam/RULE.md) picks 'old', 'jumps' or 'jumps+attack'; flip that constant and nothing else.
+  A stored choice the app knows (localStorage 'aligner') still wins over it; an unknown one gets the default.
+- 'jumps+attack' was not reachable from the app: `known()` listed hybrid and jumps only, so the setting read it as 'old'
+  and clickOptionsFor never passed `jumps: { attack: true }`. ALIGNERS (same file) now holds each choice's options, the
+  same the bench hands its aligner of that name. tests/aligner-candidates.test.js runs storage -> clickOptionsFor ->
+  clicksFromAlignment -> jump-path for each candidate and fails if a choice falls back to the estimate (5 of its 10 fail
+  on a74e0fa).
+- THE OCTAVE UNDER JUMPS. The path put its guess 78 ms BEFORE the G5 played for a printed G4 (tuning-display-check), so
+  pressSound found no sound: no '8ve', and the tile still said cents. clicksFromAlignment's jumps branch now gives such a
+  guess `toward` = the paired sound's start when it is at most half the 186 ms frame before it (scan-clicks.js 'reach',
+  the same rule on a scanned page); pressSound already takes that sound, unsure (no cents). No time moves: free-bench
+  design rows identical for old/hybrid/jumps/jumps+attack against a74e0fa (the bench calls clickTimesOf, not this route).
+  tuning-display-check now passes the same notation checks under jumps and jumps+attack as under old.
+- tools/with-aligner.mjs: `ALIGNER=<choice> node --import ./tools/with-aligner.mjs tools/<x>-check.mjs` runs any browser
+  check with that notation aligner. click-fix-check under jumps: the path gives NO time to notes 25-47 of its take (the
+  merged stretch 18-27 and twenty cleanly played notes after it), and a pin does not move the neighbours (0 of 9). Both
+  are the aligner's answers, not fixed here; the strip no longer says "the notes around it moved" when none did.

@@ -1,17 +1,29 @@
-// Which click-time aligner the app uses: the segmenter-and-pairing estimate alone ('old', the default, unchanged),
-// or the hybrid that keeps its confident notes and solves the gaps between them from the audio frame by frame
-// ('hybrid', src/analysis/gap-path.js), or one path that may start, stop, go back and skip anywhere ('jumps',
-// src/analysis/jump-path.js: a note nobody played gets no time, a note played twice gets both). A per-viewer convenience in the same style as instruments.js: stored in the
-// browser, read defensively, and the app renders the same without it.
+// Which click-time aligner the app uses: the segmenter-and-pairing estimate alone ('old'), or the hybrid that keeps its
+// confident notes and solves the gaps between them from the audio frame by frame ('hybrid', src/analysis/gap-path.js), or
+// one path that may start, stop, go back and skip anywhere ('jumps', src/analysis/jump-path.js: a note nobody played gets
+// no time, a note played twice gets both), or that path with each placed note that came out of near silence put on its
+// own attack ('jumps+attack': the bench's `--aligner jumps --opts '{"attack":true}'`). A per-viewer convenience in the
+// same style as instruments.js: stored in the browser, read defensively, and the app renders the same without it.
 const KEY = 'aligner';
-const KNOWN = ['hybrid', 'jumps'];
-const known = (id) => (KNOWN.includes(id) ? id : 'old');
+// THE OPTIONS EACH CHOICE HANDS clicksFromAlignment (scan-sync.js), besides the take's audio: exactly what
+// tools/free-bench.mjs hands it for the same name, so the app's clicks are the bench's. null = the old estimate.
+export const ALIGNERS = Object.freeze({
+  old: null,
+  hybrid: Object.freeze({ aligner: 'hybrid' }),
+  jumps: Object.freeze({ aligner: 'jumps' }),
+  'jumps+attack': Object.freeze({ aligner: 'jumps', jumps: Object.freeze({ attack: true }) }),
+});
+// THE NOTATION DEFAULT: what a viewer who never chose gets (and one whose stored choice is not known). The one line to
+// flip after the exam (~/data/sync-bench/wave3/exam/RULE.md: 'old', 'jumps' or 'jumps+attack'). A scanned page does not
+// read it (its own key, SCAN below).
+export const DEFAULT_ALIGNER = 'old';
+const known = (id) => (Object.hasOwn(ALIGNERS, id) ? id : DEFAULT_ALIGNER);
 
 export function loadAligner(storage = globalThis.localStorage) {
   try {
     return known(storage?.getItem(KEY));
   } catch {
-    return 'old';
+    return DEFAULT_ALIGNER;
   }
 }
 
@@ -26,10 +38,12 @@ export function saveAligner(id, storage = globalThis.localStorage) {
 // The options `clicksFromAlignment` takes for a take's recording, or null where the old aligner is chosen or
 // the recording cannot be read back. `recording` is an audio/recording.js Recorder.
 export function clickOptionsFor(recording, aligner = loadAligner()) {
-  if (known(aligner) === 'old' || typeof recording?.extract !== 'function') return null;
+  const chosen = ALIGNERS[known(aligner)];
+  if (!chosen || typeof recording?.extract !== 'function') return null;
   const samples = recording.extract(0, recording.duration);
   if (!samples?.length) return null;
-  return { aligner, audio: { samples, sampleRate: recording.sampleRate } };
+  // a copy each time: the route may add to its options (heard, pins), and the table above stays as it is
+  return { ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps } } : {}), audio: { samples, sampleRate: recording.sampleRate } };
 }
 
 // How a take is found on a scanned page: the note aligner with its agreement floor ('old', the default, unchanged), or
