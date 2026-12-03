@@ -92,10 +92,24 @@ describe('the refusal (scan-match)', () => {
 
   it('refuses the same music in another key, though another clef would explain all of it', () => {
     const fifthUp = PIECE.map((s) => sound(s, 'tenor'));
-    const m = matchTake(page(PIECE), play(fifthUp));
+    const m = matchTake(page(PIECE), play(fifthUp), { keyTest: false });
     expect(m.bits).toBeGreaterThan(m.need);
     expect(m.otherClef).toBeGreaterThan(0.9);
     expect(m.accepted).toBe(false);
+  });
+
+  it('refuses a take in another key by the page as read, where no clef is printed to overrule', () => {
+    // the clef cut taken off: the key alone has to say it
+    for (const by of [7, 9, -4, 8 + 12]) {
+      const moved = play(PIECE.map((s) => sound(s) + by));
+      const m = matchTake(page(PIECE), moved, { otherClef: 1 });
+      expect(m.accepted).toBe(false);
+      expect(m.key).toBe(-by);
+    }
+    const moved = play(PIECE.map((s) => sound(s) + 9));
+    expect(matchTake(page(PIECE), moved, { otherClef: 1, keyTest: false }).accepted).toBe(true);
+    expect(matchTake(page(PIECE), play(PIECE.map((s) => sound(s))), { otherClef: 1 }).accepted).toBe(true);
+    // a fifth up read in tenor clef is a fifth up in the key, not in semitones: that one is the clef cut's (above)
   });
 
   it('finds a take played an octave from the page and says so', () => {
@@ -141,6 +155,36 @@ describe('a section played twice (scan-match)', () => {
     expect(dc.passes.map((p) => [p.from, p.to])).toEqual([[0, 119], [0, 59]]);
     const again = pairNotes(heads, play([...midis(PIECE.slice(0, 50)), ...midis(PIECE.slice(20))]), { match: 'path' });
     expect(again.passes.map((p) => [p.from, p.to])).toEqual([[0, 49], [20, 119]]);
+  });
+});
+
+describe('a phrase practised over and over (scan-match)', () => {
+  const heads = page(PIECE);
+  const loop = (from, len, times) => {
+    const phrase = PIECE.slice(from, from + len).map((s) => sound(s));
+    return play(Array.from({ length: times }, () => phrase).flat());
+  };
+
+  it('places a phrase of twelve notes played four times, each time through on its own heads', () => {
+    const played = loop(30, 12, 4);
+    expect(matchTake(heads, played, { back: null }).accepted).toBe(false); // a jump anywhere costs more than a pass earns
+    const pairing = pairNotes(heads, played, { match: 'path' });
+    expect(pairing.placed).toBe(true);
+    expect(pairing.passes.map((p) => [p.from, p.to])).toEqual([[30, 41], [30, 41], [30, 41], [30, 41]]);
+    expect(pairing.marks.every((m) => m.headIndex === 30 + (m.index % 12))).toBe(true);
+  });
+
+  it('does not let the loop be its own rival', () => {
+    const played = loop(30, 16, 3);
+    const apart = matchTake(heads, played); const together = matchTake(heads, played, { apart: false });
+    expect(apart.rival).toBeLessThan(together.rival - 10);
+    expect(apart.accepted).toBe(true);
+  });
+
+  it('refuses the same loop on a page of other music', () => {
+    for (const [from, len, times] of [[30, 12, 4], [70, 16, 3], [10, 8, 6]]) {
+      expect(pairNotes(page(OTHER), loop(from, len, times), { match: 'path' }).placed).toBe(false);
+    }
   });
 });
 

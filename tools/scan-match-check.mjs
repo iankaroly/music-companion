@@ -1,7 +1,7 @@
 // DOES THE TAKE BELONG TO THE PAGE, asked of real scanned pages and real takes: right pairings against many wrong ones.
 //
 //   node tools/scan-match-check.mjs --out FILE [--set design|heldout] [--cond vector,raster,photo-soft,photo,suite]
-//                                   [--foreign DIR] [--no-parts] [--opts '{"margin":2}']
+//                                   [--foreign DIR] [--no-parts] [--no-loops] [--reads DIR] [--opts '{"margin":2}']
 //   node tools/scan-match-check.mjs --hear DIR ITEM.json [ITEM.json ...]     hear bench takes once, into DIR
 //
 // Needs what tools/e2e-click.mjs leaves in ~/data/sheets/cache (page readings, heard notes); reads nothing else.
@@ -19,6 +19,11 @@
 //   pages     the take on its own pages with every notehead's place in the order scrambled
 //   foreign   a take of another piece, player and instrument (sync-bench design sets)
 //   *-200 -80 -40 -20   the same with a stretch of that many notes (right, overlap, wrong)
+//   loop      PRACTICE: a phrase of 8, 12 or 16 notes of the take played 3, 4 or 6 times over, on its own pages (from a
+//             tenth, half and nine tenths into the take); wrong-loop the same from another movement (half way in) on pages
+//             without it; foreign-loop from a foreign take (12 notes x4, 8 x6, 16 x3). The same sounds again on a later
+//             clock: a real player's passes differ more than this.
+//   --reads DIR   page readings from DIR instead of ~/data/sheets/cache (e2e-click.mjs --reads)
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { homedir } from 'node:os';
@@ -64,7 +69,8 @@ const set = flag('set', 'design');
 const recs = Object.keys(truth.recs).filter((r) => truth.recs[r].split === set);
 const opts = JSON.parse(flag('opts', '{}'));
 const take = (rec) => JSON.parse(readFileSync(join(SHEETS, `cache/heard-${rec}.json`), 'utf8')).filter((n) => Number.isFinite(n.midi));
-const read = (rec, cond) => JSON.parse(readFileSync(join(SHEETS, 'cache', cond === 'suite' ? `read-${truth.recs[rec].suite}-suite.json` : `read-${rec}-${cond}.json`), 'utf8')).layout;
+const READS = flag('reads', join(SHEETS, 'cache'));
+const read = (rec, cond) => JSON.parse(readFileSync(join(READS, cond === 'suite' ? `read-${truth.recs[rec].suite}-suite.json` : `read-${rec}-${cond}.json`), 'utf8')).layout;
 const foreign = flag('foreign') ? readdirSync(flag('foreign')).filter((f) => f.endsWith('.json')).map((f) => ({ id: basename(f, '.json'), notes: JSON.parse(readFileSync(join(flag('foreign'), f), 'utf8')) })).filter((f) => f.notes.length >= 20) : [];
 const scramble = (list, size, salt = 11) => {
   const b = []; for (let i = 0; i < list.length; i += size) b.push(list.slice(i, i + size));
@@ -74,10 +80,18 @@ const scramble = (list, size, salt = 11) => {
 // the same notes in another order, on the same clock
 const reorder = (notes, f) => { const m = notes.filter((n) => !n.chord); const q = f(m.map((n) => n.midi)); return m.map((n, i) => ({ ...n, midi: q[i] })); };
 
+// a phrase played `times` times over, each pass on its own clock after the one before
+const loop = (notes, at, len, times) => {
+  const m = notes.filter((n) => !n.chord); const from = Math.floor(Math.max(0, m.length - len) * at);
+  const phrase = m.slice(from, from + len); if (phrase.length < len) return null;
+  const t0 = phrase[0].start; const span = phrase[phrase.length - 1].end - t0 + 0.3;
+  return Array.from({ length: times }, (_, k) => phrase.map((n) => ({ ...n, start: n.start - t0 + k * span, end: n.end - t0 + k * span }))).flat();
+};
+const LOOPS = [8, 12, 16].flatMap((len) => [3, 4, 6].map((times) => [len, times]));
 const rows = [];
 const ask = (cond, kind, pages, who, heads, notes) => {
   const m = matchTake(heads, notes, opts); const old = pairNotes(heads, notes);
-  rows.push({ cond, kind, pages, who, n: m?.notes ?? notes.length, heads: heads.length, bits: m?.bits ?? null, rival: m?.rival ?? null, need: m?.need ?? null, octave: m?.octave ?? 0, perfect: m?.perfect ?? null, yes: !!m?.accepted, clef: m?.otherClef ?? null, old: !!old.placed, agree: old.exactAgreement ?? null });
+  rows.push({ cond, kind, pages, who, n: m?.notes ?? notes.length, heads: heads.length, bits: m?.bits ?? null, rival: m?.rival ?? null, need: m?.need ?? null, octave: m?.octave ?? 0, perfect: m?.perfect ?? null, yes: !!m?.accepted, clef: m?.otherClef ?? null, key: m?.key ?? null, keyBits: m?.keyBits ?? null, old: !!old.placed, agree: old.exactAgreement ?? null });
 };
 for (const cond of flag('cond', 'vector,raster,photo-soft,photo,suite').split(',')) {
   for (const own of cond === 'suite' ? recs.slice(0, 1) : recs) {
@@ -94,6 +108,11 @@ for (const cond of flag('cond', 'vector,raster,photo-soft,photo,suite').split(',
           ask(cond, `${kind}-${len}`, own, `${who}@${at}`, heads, notes.slice(from, from + len));
         }
       }
+      if (cond !== 'suite' && !argv.includes('--no-loops') && kind !== 'overlap') {
+        for (const at of kind === 'right' ? [0.1, 0.5, 0.9] : [0.5]) for (const [len, times] of LOOPS) {
+          const l = loop(notes, at, len, times); if (l) ask(cond, `${kind === 'right' ? '' : 'wrong-'}loop`, own, `${who}@${at}:${len}x${times}`, heads, l);
+        }
+      }
       if (kind !== 'right') continue;
       for (const by of [1, 4, 6, 7, 8, 9, 10, 11].flatMap((k) => [k, -k])) ask(cond, 'key', own, `${who}${by > 0 ? '+' : ''}${by}`, heads, notes.map((n) => ({ ...n, midi: n.midi + by })));
       for (const size of [3, 8, 16]) ask(cond, 'shuffle', own, `${who}/${size}`, heads, reorder(notes, (q) => scramble(q, size)));
@@ -101,7 +120,12 @@ for (const cond of flag('cond', 'vector,raster,photo-soft,photo,suite').split(',
       ask(cond, 'shuffle', own, `${who}/back8`, heads, reorder(notes, (q) => scramble(q.slice().reverse(), 8)));
       ask(cond, 'pages', own, who, scramble(heads, 1, 5), notes);
     }
-    for (const f of foreign) ask(cond, 'foreign', own, f.id, heads, f.notes);
+    for (const f of foreign) {
+      ask(cond, 'foreign', own, f.id, heads, f.notes);
+      if (cond !== 'suite' && !argv.includes('--no-loops')) for (const [len, times] of [[12, 4], [8, 6], [16, 3]]) {
+        const l = loop(f.notes, 0.5, len, times); if (l) ask(cond, 'foreign-loop', own, `${f.id}:${len}x${times}`, heads, l);
+      }
+    }
   }
 }
 const kinds = [...new Set(rows.map((r) => r.kind))];
