@@ -395,16 +395,20 @@ function solveRun({ run, events, notes, heard, F, at, samples, sampleRate, basel
   for (const v of run.visits) if (!when.has(v.e)) when.set(v.e, at(v.from));
   const eventOf = new Map();
   for (let e = run.first; e <= run.last; e++) for (const i of events[e].notes) eventOf.set(i, e);
-  // A note of this run is somewhere in this run's stretch of the recording: an estimate from a pairing that went wrong can be
-  // anywhere (seconds after the end of the take), and then the path's own moment is the better guess.
+  // A note of this run is somewhere in this run's stretch of the recording. An estimate from a pairing that went wrong can be
+  // anywhere (seconds after the end of the take), and a pairing of a few notes heard over accompaniment can give none at all
+  // (then the gap path has no anchor and every note of a believed run came back null: design loop mn-plain-2219, 8 notes x6).
+  // Either way the path's own moment is the better guess, for the notes between the first and the last it went through.
   const lo = whole ? 0 : run.from - o.lead; const hi = whole ? F.centre(F.frames - 1) : run.to + o.lead;
   const moment = nominalOf(run, events, when, 0);
+  const seen = [...when.keys()]; const e0 = Math.min(...seen); const e1 = Math.max(...seen);
   ids.forEach((i, k) => {
     const t = when.get(eventOf.get(i));
     const pin = pins?.[i];
     if (Number.isFinite(pin) && (whole || (pin >= run.from - o.lead && pin < run.to))) { baseline[k] = { start: pin, estimated: false }; return; }
     const b = baseline[k];
-    if (o.inRun && b?.estimated && Number.isFinite(b.start) && (b.start < lo || b.start > hi)) baseline[k] = { start: moment[eventOf.get(i) - run.first], estimated: true };
+    const e = eventOf.get(i);
+    if (o.inRun && b?.estimated && e >= e0 && e <= e1 && (!Number.isFinite(b.start) || b.start < lo || b.start > hi)) baseline[k] = { start: moment[e - run.first], estimated: true };
     if (t === undefined) return;
     const p = pairs[k]?.paired;
     if (o.anchorNear && Number.isFinite(p) && Math.abs(p - t - o.anchorAt) <= o.anchorNear) baseline[k] = { start: p, estimated: false };
