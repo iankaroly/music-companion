@@ -9,6 +9,8 @@
 // or a skipped repeat comes out right.
 
 import { clickOptionsFor } from '../analysis/aligner-option.js';
+import { MARK, clearPageVerdicts } from './page-verdicts.js';
+import { scanShortLines } from './scan-summary.js';
 import { parseScore } from '../analysis/musicxml.js';
 import { saying, why } from './why.js';
 import { readScoreFile } from '../analysis/mxl.js';
@@ -905,7 +907,7 @@ function askToFix(note) {
   });
 }
 
-function legend(sheet, anyGuess = false, a4 = 440) {
+function legend(sheet, anyGuess = false, a4 = 440, kinds = new Set()) {
   const row = document.createElement('div');
   row.id = 'score-legend';
   // Three colours, so three swatches. The colour says only which way a note
@@ -921,7 +923,11 @@ function legend(sheet, anyGuess = false, a4 = 440) {
     // grey is two things and says both: a note nobody played, and one heard but not judged (too short, a chord, not
     // steady, longer or shorter than written, or its place is a guess; note-verdict.js). Tap a note to hear which.
     swatch('--muted', 'not played, or not judged'),
-    '<span><b style="color:var(--bad)">✕</b> a different note</span>',
+    `<span><b style="color:var(--bad)">${MARK.wrong}</b> a different note</span>`,
+    // the octave and the semitone question only where the page carries one (page-verdicts.js MARK: one mark per kind,
+    // the same on notation, a scanned page, the reader and the review)
+    ...(kinds.has('octave') ? [`<span><b style="color:var(--bad)">${MARK.octave}</b> an octave out</span>`] : []),
+    ...(kinds.has('near') ? [`<span><b style="color:var(--ink)">${MARK.near}</b> a semitone from the page: the page or the playing may be wrong</span>`] : []),
     '<span><b style="color:var(--bad)">›</b> late in</span>',
     '<span><b style="color:var(--off)">‹</b> early in</span>',
     '<span><b style="color:var(--primary)">↗</b> arrived flat, corrected</span>',
@@ -1092,6 +1098,9 @@ function fullScreenLink() {
 // Called on Stop, and when a saved take is reopened.
 export async function annotateTake(notes, { readings = null, a4 = 440, recordingId = null, recording = null } = {}) {
   pending = { notes, readings, a4, recordingId, recording };
+  // the last take's page verdicts are not this take's: the review's graph goes back to its own colours until the page
+  // for this one is drawn (page-verdicts.js)
+  clearPageVerdicts();
   pins = new Pins();
   // A take arriving is a take nobody has kept, whatever the last one was.
   keptHere = false;
@@ -1441,7 +1450,7 @@ async function renderScanTab() {
       said.textContent = ` These came back ${how} ${pairing.octaveShift < 0 ? 'above' : 'below'}`
         + ' what is written — either played that way, or heard that way. They are marked'
         + ' where they are written.';
-      line.append(said);
+      scanMore(line).append(said);
     }
   }
   if (pairing.unmarked > 0 || pairing.spare > 0) {
@@ -1453,7 +1462,7 @@ async function renderScanTab() {
         ? ` ${pairing.played} notes played, ${pairing.heads} noteheads found on the pages read`
           + ` — ${pairing.passes ? `${pairing.unmarked} of them` : `the last ${pairing.unmarked}`} are not on the page.`
         : ` ${pairing.played} notes played onto ${pairing.heads} noteheads, in the order you played them.`;
-      line.append(extra);
+      scanMore(line).append(extra);
     }
   }
 
@@ -1476,7 +1485,7 @@ async function renderScanTab() {
       // the recording plays it, and one that has none says so itself.
       extra.textContent = ` ${view.quiet} noteheads on these pages were not played in this take`
         + ' — the dashed ones.';
-      line.append(extra);
+      scanMore(line).append(extra);
     }
   }
 
@@ -1584,7 +1593,7 @@ async function renderScanTab() {
           + ' your pulse, and nothing here is claiming it is. How even you played is'
           + ' measured directly in the review of the take itself, which needs no page.';
       }
-      line.append(extra);
+      scanMore(line).append(extra);
 
       // …and then the note values, in ONE of two sentences that are never
       // blended. The two routes measure different things against different
@@ -1643,7 +1652,28 @@ async function renderScanTab() {
           + ` believed${why}, so nothing here can say whether a note was written`
           + ` long or short.${equal}`;
       }
-      line.append(said);
+      scanMore(line).append(said);
+    }
+  }
+
+  // THE SHORT FORM, which is all that shows: one or two plain lines over the page, and the sentences above behind
+  // "more". They used to be four paragraphs of grey prose between the player and the music ("…24 notes fell 0ms on
+  // average from an EQUAL division of their own stretch of page…", wave 3 tuning review, point 6). Nothing measured
+  // changed: every sentence is still written, word for word, with its class and its route, inside the disclosure.
+  {
+    const line = el('score-tab-summary');
+    if (line) {
+      const short = scanShortLines({
+        played: pairing.played, unmarked: pairing.unmarked, octaveShift: pairing.octaveShift, quiet: view.quiet, rhythm,
+      });
+      const more = line.querySelector(':scope > details.scan-more');
+      for (const text of short) {
+        const p = document.createElement('small');
+        p.className = 'scan-short';
+        p.textContent = text;
+        if (more) line.insertBefore(p, more);
+        else line.append(p);
+      }
     }
   }
 
@@ -1653,6 +1683,20 @@ async function renderScanTab() {
   // came up with every note clickable and nothing to play them with.
   syncDockVisibility();
   return view;
+}
+
+// The details behind a scanned page's short lines: one disclosure, made on first use, at the end of the summary row.
+function scanMore(line) {
+  let more = line.querySelector(':scope > details.scan-more');
+  if (!more) {
+    more = document.createElement('details');
+    more.className = 'scan-more';
+    const label = document.createElement('summary');
+    label.textContent = 'more';
+    more.append(label);
+    line.append(more);
+  }
+  return more;
 }
 
 // The take could not be found on these pages, and why.
@@ -1777,7 +1821,8 @@ async function renderScoreTabOnce() {
     a4: pending?.a4 ?? 440,
     nearMiss: current.readFromPages === true,
   });
-  legend(stage, [...(view.clicks?.values() ?? [])].some((c) => c.uncertain), pending?.a4 ?? 440);
+  legend(stage, [...(view.clicks?.values() ?? [])].some((c) => c.uncertain), pending?.a4 ?? 440,
+    new Set([...(view.verdicts?.values() ?? [])].map((v) => v.kind)));
   follow(view.noteheadFor);
   syncDockVisibility();
   return view;
@@ -1925,6 +1970,8 @@ export async function readCurrentScore() {
       take: ready ? {
         aligned: ready.aligned, timing: ready.timing, readings: pending?.readings ?? null, a4: pending?.a4 ?? 440,
         nearMiss: current.readFromPages === true,
+        // the review's own click route, so the reader judges each note on the sound the review's press plays
+        clickOptions: clickOptionsFor(pending?.recording),
       } : null,
       setlist: programme,
       onSetlistMove: playFromSetlist,

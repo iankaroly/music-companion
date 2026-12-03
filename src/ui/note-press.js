@@ -107,7 +107,43 @@ export function headLabel(head, click) {
  * In `host` at (x, y) in its own px, kept inside its width. A status region, so it is spoken too. One per host: a
  * second press moves it rather than stacking another.
  */
-export function sayAt(host, text, x, y, { width = host.clientWidth } = {}) {
+/**
+ * WHERE A PILL GOES SO IT COVERS NO NOTE: above the line of music the pressed note stands in, or under it, never on it.
+ *
+ * It used to sit 14 px over the pressed note's own top, which on a phone page is over the note's stem, the note beside
+ * it and the cross over that one (notation-old-390-pressed.png, wave 3 tuning review). Now it is placed clear of
+ * `band` (the pressed note's staff: its lines and every head and mark on it) and stepped past any `obstacles` (every
+ * notehead and mark on the page, rects in the host's pixels) it would land on. Above is tried first, then below; where
+ * neither is clear inside [top, bottom], the side with fewer notes under it.
+ *   x, w, h   the pill's centre x and size; band { top, bottom }; obstacles [{ left, top, right, bottom }]
+ * Returns the pill's top, in the host's pixels.
+ */
+export function pillSpot({ x, w, h, band, obstacles = [], top = 2, bottom = Infinity, gap = 6 }) {
+  const hits = (y) => obstacles.filter((o) => o.right > x - w / 2 && o.left < x + w / 2 && o.bottom > y && o.top < y + h);
+  const walk = (y, up) => {
+    for (let k = 0; k < 40; k++) {
+      const hit = hits(y);
+      if (!hit.length) return y;
+      y = up ? Math.min(...hit.map((o) => o.top)) - gap - h : Math.max(...hit.map((o) => o.bottom)) + gap;
+    }
+    return y;
+  };
+  const above = walk(band.top - gap - h, true);
+  const below = walk(band.bottom + gap, false);
+  const fits = (y) => y >= top && y + h <= bottom && !hits(y).length;
+  if (fits(above)) return above;
+  if (fits(below)) return below;
+  // Nowhere clear: the plain place on whichever side has fewer notes under it, inside the host.
+  const up = Math.max(top, band.top - gap - h);
+  const down = Math.min(Number.isFinite(bottom) ? bottom - h : Infinity, band.bottom + gap);
+  return hits(up).length <= hits(down).length ? up : down;
+}
+
+/**
+ * Say something beside a pressed note, for a moment. `x`, `y` in the host's pixels. With `clear` ({ band, obstacles },
+ * see pillSpot) it stands off the line of music; without, above the point as it always did.
+ */
+export function sayAt(host, text, x, y, { width = host.clientWidth, clear = null } = {}) {
   let pill = host.querySelector(':scope > .note-say');
   if (!pill) {
     pill = document.createElement('div');
@@ -119,10 +155,18 @@ export function sayAt(host, text, x, y, { width = host.clientWidth } = {}) {
   pill.textContent = text;
   pill.classList.remove('gone');
   const half = pill.offsetWidth / 2;
-  pill.style.left = `${Math.round(Math.max(half + 4, Math.min(width - half - 4, x)))}px`;
-  // Above the note, or under it where there is no room above.
-  const above = y - pill.offsetHeight - 14;
-  pill.style.top = `${Math.round(above > 2 ? above : y + 14)}px`;
+  const left = Math.round(Math.max(half + 4, Math.min(width - half - 4, x)));
+  pill.style.left = `${left}px`;
+  if (clear?.band) {
+    pill.style.top = `${Math.round(pillSpot({
+      x: left, w: pill.offsetWidth, h: pill.offsetHeight, band: clear.band, obstacles: clear.obstacles ?? [],
+      bottom: clear.bottom ?? (host.clientHeight || Infinity),
+    }))}px`;
+  } else {
+    // Above the note, or under it where there is no room above.
+    const above = y - pill.offsetHeight - 14;
+    pill.style.top = `${Math.round(above > 2 ? above : y + 14)}px`;
+  }
   pill.dataset.timer = String(setTimeout(() => pill.classList.add('gone'), 1800));
   return pill;
 }

@@ -20,6 +20,7 @@ import { clicksFromAlignment } from '../analysis/scan-sync.js';
 import { notationVerdicts, sayVerdict } from '../analysis/note-verdict.js';
 import { instrument } from '../analysis/instruments.js';
 import { sayAt } from './note-press.js';
+import { MARK, publishPageVerdicts } from './page-verdicts.js';
 import { repairForEngraving } from '../analysis/musicxml-repair.js';
 
 let osmdModulePromise = null;
@@ -352,7 +353,28 @@ function tell(element, verdict, attempt) {
   if (!text) return;
   const hostBox = host.getBoundingClientRect();
   const box = element.getBoundingClientRect();
-  sayAt(host, text, box.left - hostBox.left + box.width / 2, box.top - hostBox.top);
+  sayAt(host, text, box.left - hostBox.left + box.width / 2, box.top - hostBox.top, { clear: clearOf(host, element) });
+}
+
+// WHAT THE PILL MUST NOT COVER, in the page's pixels: the line of music the pressed note stands in (OSMD's
+// `g.staffline`: its five lines and every note, stem and ledger on it, with the marks hung over them), and every
+// notehead and mark on the page. The pill used to sit 14 px over the note's own top: over its stem, the note beside it
+// and that note's cross (wave 3 tuning review, notation-old-390-pressed.png).
+function clearOf(host, element) {
+  const hostBox = host.getBoundingClientRect();
+  const rel = (b) => ({ left: b.left - hostBox.left, top: b.top - hostBox.top, right: b.right - hostBox.left, bottom: b.bottom - hostBox.top });
+  const line = element.closest('g.staffline') ?? element;
+  const band = rel(line.getBoundingClientRect());
+  const obstacles = [...host.querySelectorAll('.vf-notehead, .vf-stavenote, .score-overlay > *')]
+    .map((e) => rel(e.getBoundingClientRect())).filter((b) => b.right > b.left || b.bottom > b.top);
+  // the marks over this line's notes belong to the line: the pill stands clear of them too
+  for (const b of obstacles) {
+    if (b.right > band.left && b.left < band.right && b.bottom > band.top - 24 && b.top < band.bottom + 24) {
+      band.top = Math.min(band.top, b.top);
+      band.bottom = Math.max(band.bottom, b.bottom);
+    }
+  }
+  return { band, obstacles };
 }
 
 // Colour every notehead by what happened on it, and hang the marks that OSMD
@@ -400,6 +422,10 @@ export function paint(view, {
     family: family ?? instrument()?.id ?? null, goodWithin: intonationBounds().good,
   });
   view.verdicts = verdicts;
+  // …and handed to the review beside the page (report.js, pitch-chart.js), so the graph and the close-up colour each
+  // sound as the page does. Only the review's own page publishes (it is the one with a picker); the reader paints the
+  // same take without one.
+  if (onPickNote && !comparison) publishPageVerdicts(verdicts);
   // The played note nearest an estimated moment: the report keys its close-up
   // on a played note, and the moment itself rides alongside as `atTime`.
   const playedNotes = (aligned?.attempts ?? []).map((a) => a.played).filter(Boolean);
@@ -519,7 +545,7 @@ export function paint(view, {
     if (verdict?.kind === 'wrong') {
       marks.push({
         className: 'score-mark wrong',
-        text: '✕',
+        text: MARK.wrong,
         title: `written ${verdict.printed}, played ${verdict.played}`,
       });
     } else if (verdict?.kind === 'near') {
@@ -537,7 +563,7 @@ export function paint(view, {
       // page can be corrected by tapping it (see reader.js), which settles it.
       marks.push({
         className: 'score-mark near',
-        text: '~',
+        text: MARK.near,
         title: `the page says ${verdict.printed}, you played `
           + `${verdict.played} — a semitone apart, and the page was read `
           + 'off a photograph, so either could be the one that is wrong',
@@ -545,7 +571,7 @@ export function paint(view, {
     } else if (verdict?.kind === 'octave') {
       marks.push({
         className: 'score-mark wrong',
-        text: '8ve',
+        text: MARK.octave,
         title: `written ${verdict.printed}, played ${verdict.played}, an octave ${verdict.sound.midi > attempt.score.midi ? 'up' : 'down'}`,
       });
     }

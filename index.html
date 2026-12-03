@@ -1144,7 +1144,7 @@
     .score-mark.wrong { color: var(--bad); font-size: 0.7rem; }
     /* A semitone apart from a page that was READ off a photograph: a question
        rather than a verdict, so it is not the colour a mistake is. */
-    .score-mark.near { color: var(--muted); font-size: 0.7rem; }
+    .score-mark.near { color: var(--ink); font-size: 0.72rem; }
     .score-mark.passes { color: var(--muted); font-size: 0.62rem; }
     /* --- the Score tab ------------------------------------------------- */
     /* The page does NOT scroll inside its own little window any more. A box
@@ -1199,6 +1199,14 @@
     }
     #score-tab-summary > * { min-width: 0; max-width: 100%; }
     #score-tab-summary > .scan-pairing { flex: 1 0 100%; }
+    /* A scanned page says one or two short lines over the music; the sentences
+       behind them wait under "more" (score.js scanMore, wave 3 polish). */
+    #score-tab-summary > .scan-short { flex: 1 0 100%; display: block; color: var(--muted); font-size: 0.8rem; line-height: 1.4; }
+    #score-tab-summary > .scan-more { flex: 1 0 100%; font-size: 0.76rem; color: var(--muted); }
+    #score-tab-summary > .scan-more > summary { cursor: pointer; display: inline-block; padding: 0.2rem 0.6rem; color: var(--primary); list-style: none; }
+    #score-tab-summary > .scan-more > summary::-webkit-details-marker { display: none; }
+    #score-tab-summary > .scan-more[open] > summary { color: var(--muted); }
+    #score-tab-summary > .scan-more > .scan-pairing { margin-top: 0.4rem; }
 
     /* A READING MEASURE, ONCE THE SCREEN IS BIGGER THAN A PHONE.
        The app ships for iPad as well as iPhone, and a phone layout on a tablet
@@ -1438,10 +1446,15 @@
     .scan-note[data-tone="good"] { color: var(--good); }
     .scan-note[data-tone="sharp"] { color: var(--sharp); }
     .scan-note[data-tone="flat"] { color: var(--flat); }
-    /* Not the printed note: grey like any note with no cents verdict, and a small
-       cross in the error colour, as on notation (.score-mark.wrong). A semitone
-       from a page that was READ is a question, not a mistake: dashed, no cross. */
-    .scan-note[data-tone="wrong"]::before, .scan-note[data-tone="octave"]::before {
+    /* Not the printed note: grey like any note with no cents verdict, and one
+       small mark beside it, the SAME mark notation hangs over its notehead
+       (score-view.js, page-verdicts.js MARK): ✕ another note, 8ve an octave out
+       (it used to be a plain ✕ here and 8ve on notation), ? a semitone from a
+       page that was READ, where either the page or the playing may be wrong.
+       The ring stays SOLID for all three: dashed already means "not played in
+       this take" (.scan-quiet), and the semitone question used to borrow it. */
+    .scan-note[data-tone="wrong"]::before, .scan-note[data-tone="octave"]::before,
+    .scan-note[data-tone="near"]::before {
       content: '✕';
       position: absolute;
       left: 100%;
@@ -1450,8 +1463,11 @@
       font-size: 0.6rem;
       font-weight: 700;
       line-height: 1;
+      white-space: nowrap;
     }
-    .scan-note[data-tone="near"] { border-style: dashed; }
+    .scan-note[data-tone="octave"]::before { content: '8ve'; }
+    .scan-note[data-tone="near"]::before { content: '?'; color: var(--ink); font-size: 0.66rem; }
+    .scan-note[data-tone="near"] { border-width: 2px; }
     /* Neither a ring nor a silent marker takes a press OF ITS OWN: the page
        under them does, and asks which head was nearest (scan-view.js). Two
        finger-sized boxes round notes four pixels apart would each take the

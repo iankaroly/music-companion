@@ -27,6 +27,7 @@ import { pitchOf } from '../analysis/scan-notes.js';
 import { NO_KEY } from '../analysis/scan-key.js';
 import { intonationBounds } from './chart-utils.js';
 import { scanVerdicts, sayVerdict } from '../analysis/note-verdict.js';
+import { MARK, publishPageVerdicts } from './page-verdicts.js';
 import { instrument } from '../analysis/instruments.js';
 import { findStart } from '../analysis/scan-align.js';
 import { alignScore } from '../analysis/align-score.js';
@@ -1195,12 +1196,19 @@ export async function showScanScore(container, {
   }
   // WHAT THE COLOURS MEAN AND WHICH A THEY ARE AGAINST, once, under the page: the rings carry no words at rest (a phone
   // page of them would be unreadable) and the A is the one thing a ring cannot show. Only where there are rings.
+  // A SECOND LINE names the marks beside a grey ring, only those this page carries (filled in by judgeRings), and the
+  // dashed ring, which is not a verdict at all.
+  let marksLine = null;
   if (pairing.marks.length) {
     const ref = document.createElement('p');
     ref.className = 'scan-ref';
     ref.textContent = `Green in tune, red sharp, blue flat (A4 = ${Number.isFinite(a4) ? a4 : 440} Hz). `
       + 'Grey: not judged. Tap a note to see why.';
     wrap.append(ref);
+    marksLine = document.createElement('p');
+    marksLine.className = 'scan-ref scan-ref-marks';
+    marksLine.hidden = true;
+    wrap.append(marksLine);
   }
 
   // --- pressing a note -------------------------------------------------------
@@ -1257,8 +1265,44 @@ export async function showScanScore(container, {
     const verdict = verdicts.get(at);
     const name = Number.isFinite(heads[at]?.midi) ? midiToName(heads[at].midi) : null;
     const said = verdict && verdict.kind !== 'none' ? sayVerdict(verdict) : name;
-    if (said) sayAt(holders[index], said, x, y);
+    if (said) sayAt(holders[index], said, x, y, { clear: clearOf(at, box) });
     return true;
+  }
+
+  // WHAT THE PILL MUST NOT COVER (note-press.js pillSpot), in the page's pixels: the staff the pressed head stands on
+  // (its five lines, from the head's own step above the bottom line, and every head read on that staff) and every head
+  // on the page. It used to sit just over the pressed head, on its neighbours.
+  function clearOf(at, box) {
+    const head = heads[at];
+    const page = head.page ?? 0;
+    const sp = (head.space ?? 0.01) * box.height;
+    const r = sp * 0.9;
+    const obstacles = [];
+    let top = Infinity;
+    let bottom = -Infinity;
+    for (const i of headsOn[page] ?? []) {
+      const h = heads[i];
+      const y = h.y * box.height;
+      const x = h.x * box.width;
+      obstacles.push({ left: x - r * 1.3, top: y - r, right: x + r * 1.3, bottom: y + r });
+      if (h.staff !== head.staff) continue;
+      top = Math.min(top, y - r);
+      bottom = Math.max(bottom, y + r);
+      if (Number.isFinite(h.step)) {
+        const lineBottom = y + (h.step * sp) / 2;
+        top = Math.min(top, lineBottom - 4 * sp);
+        bottom = Math.max(bottom, lineBottom);
+      }
+    }
+    // the marks beside rings (✕, 8ve, ?) stand a little above and right of them
+    for (const node of nodes) {
+      if (!node.dataset.tone || !['wrong', 'octave', 'near'].includes(node.dataset.tone)) continue;
+      const h = heads[Number(node.dataset.at)];
+      if (!h || (h.page ?? 0) !== page) continue;
+      const x = h.x * box.width; const y = h.y * box.height;
+      obstacles.push({ left: x, top: y - r - 12, right: x + r + 22, bottom: y });
+    }
+    return { band: { top, bottom }, obstacles, bottom: box.height };
   }
 
   let keys = null;
@@ -1349,6 +1393,19 @@ export async function showScanScore(container, {
       const plays = Number(dot.dataset.plays);
       dot.setAttribute('aria-label', `note ${dot.dataset.ring}, ${said.replace(' · ', ', ')}${plays > 1 ? `, played ${plays} times` : ''}`);
     }
+    if (marksLine) {
+      const kinds = new Set([...verdicts.values()].map((v) => v.kind));
+      const parts = [];
+      if (kinds.has('wrong')) parts.push(`${MARK.wrong} another note`);
+      if (kinds.has('octave')) parts.push(`${MARK.octave} an octave out`);
+      if (kinds.has('near')) parts.push(`${MARK.near} a semitone from the page: the page or the playing may be wrong`);
+      if (quietNodes.length) parts.push('dashed: not played');
+      marksLine.textContent = parts.join(' · ');
+      marksLine.hidden = parts.length === 0;
+    }
+    // …and the same verdicts to the review beside the page (report.js, pitch-chart.js), so its graph and close-up
+    // colour each sound as the rings do. Only the review's page publishes: it is the one with a take to play.
+    if (play && verdicts.size) publishPageVerdicts(verdicts);
   }
 
   let gone = false;

@@ -34,6 +34,7 @@ import { bandsOfPage } from './bands.js';
 import { headsOf, pairNotes } from './scan-view.js';
 import { loadPairing } from '../analysis/aligner-option.js';
 import { parseScore } from '../analysis/musicxml.js';
+import { midiToName } from '../analysis/note-utils.js';
 import { syncTake } from '../analysis/scan-sync.js';
 import { clicksSoon } from './scan-times.js';
 import { warmAudio } from '../audio/context.js';
@@ -47,7 +48,8 @@ import { shapeFrom } from '../analysis/shape-snap.js';
 import { pageTurn } from './pedal.js';
 import { intonationBounds } from './chart-utils.js';
 import { instrument } from '../analysis/instruments.js';
-import { scanVerdicts } from '../analysis/note-verdict.js';
+import { scanVerdicts, sayVerdict } from '../analysis/note-verdict.js';
+import { MARK } from './page-verdicts.js';
 import { actionMenu, closeAnyPop } from './controls.js';
 import { aidsElement, showAids, hideAids, aidsShowing, stopAids } from './score-aids.js';
 import { tap, readyHaptics } from './haptics.js';
@@ -5052,7 +5054,12 @@ async function togglePainted() {
   if (!take?.aligned || !view) return;
   painted = !painted;
   if (painted) {
-    paint(view, { aligned: take.aligned, timing: take.timing, landings: take.landings, readings: take.readings, a4: take.a4, nearMiss: take.nearMiss });
+    paint(view, {
+      aligned: take.aligned, timing: take.timing, landings: take.landings, readings: take.readings, a4: take.a4, nearMiss: take.nearMiss,
+      // THE SAME CLICK ROUTE AS THE REVIEW (score.js clickOptionsFor): the colours are the press's verdict, and without
+      // this the reader judged every note on the 'old' route while the review beside it used the hybrid's.
+      clickOptions: take.clickOptions ?? null,
+    });
   } else {
     await engrave();     // the only way back to un-coloured noteheads
     showPage(pageIndex);
@@ -7237,7 +7244,12 @@ async function engrave() {
     // asked for, they are asked for again. Rotating the iPad is not a request
     // to stop showing what you played.
     if (painted) {
-      paint(view, { aligned: take.aligned, timing: take.timing, landings: take.landings, readings: take.readings, a4: take.a4, nearMiss: take.nearMiss });
+      paint(view, {
+      aligned: take.aligned, timing: take.timing, landings: take.landings, readings: take.readings, a4: take.a4, nearMiss: take.nearMiss,
+      // THE SAME CLICK ROUTE AS THE REVIEW (score.js clickOptionsFor): the colours are the press's verdict, and without
+      // this the reader judged every note on the 'old' route while the review beside it used the hybrid's.
+      clickOptions: take.clickOptions ?? null,
+    });
     }
   }
   // The notes can be tapped again: the old noteheads went with the old pages.
@@ -7505,7 +7517,10 @@ function drawScanMarks(ctx) {
     // The same page-to-screen mapping the ink uses, so a ring and a fingering
     // written on the same note stay on the same note.
     const place = pageToScreen(head.page, head.x, head.y);
-    if (place) drawOneMark(ctx, { ...head, tone: state.verdicts?.get(head.headIndex)?.tone ?? null }, place, style, colours, i === soundingMark);
+    if (place) {
+      const verdict = state.verdicts?.get(head.headIndex);
+      drawOneMark(ctx, { ...head, tone: verdict?.tone ?? null, mark: MARK[verdict?.kind] ?? null }, place, style, colours, i === soundingMark);
+    }
   }
   drawGuesses(ctx, state, style);
 }
@@ -7606,7 +7621,39 @@ function pressHead(at) {
   const click = state.clicks[at];
   if (!click) { sayAt(root, NOT_FOUND, place.x, place.y); return; }
   ping(place, Math.max(8, head.space * place.unit * 1.3));
-  if (playTakeFrom(state.turns(at, click)) === false) sayAt(root, NO_RECORDING, place.x, place.y);
+  if (playTakeFrom(state.turns(at, click)) === false) { sayAt(root, NO_RECORDING, place.x, place.y); return; }
+  // What the press found, in the review's own words (note-verdict.js sayVerdict), clear of the staff it stands on.
+  const verdict = state.verdicts?.get(at);
+  const said = verdict && verdict.kind !== 'none' ? sayVerdict(verdict)
+    : Number.isFinite(head.midi) ? midiToName(head.midi) : null;
+  if (said) sayAt(root, said, place.x, place.y, { clear: paperClear(state, head, place) });
+}
+
+// WHAT THE PILL MUST NOT COVER on a paper page, in the reader's pixels (note-press.js pillSpot): the staff the pressed
+// head stands on (its lines, from the head's step above the bottom line, and every head on it) and every head on the
+// screen. As scan-view.js clearOf.
+function paperClear(state, head, place) {
+  const sp = Math.max(3, head.space * place.unit);
+  const r = sp * 0.9;
+  const obstacles = [];
+  let top = Infinity;
+  let bottom = -Infinity;
+  for (const [i, h] of state.heads.entries()) {
+    if (h.page !== head.page) continue;
+    const p = pageToScreen(h.page, h.x, h.y);
+    if (!p) continue;
+    obstacles.push({ left: p.x - r * 1.3, top: p.y - r, right: p.x + r * 1.3, bottom: p.y + r });
+    // the mark beside a ring (drawOneMark) stands above and right of it
+    if (MARK[state.verdicts?.get(i)?.kind]) obstacles.push({ left: p.x, top: p.y - r * 3, right: p.x + r * 1.2 + 24, bottom: p.y });
+    if (h.staff !== head.staff) continue;
+    top = Math.min(top, p.y - r);
+    bottom = Math.max(bottom, p.y + r);
+    if (Number.isFinite(h.step)) {
+      top = Math.min(top, p.y + (h.step * sp) / 2 - 4 * sp);
+      bottom = Math.max(bottom, p.y + (h.step * sp) / 2);
+    }
+  }
+  return { band: { top, bottom }, obstacles, bottom: root.clientHeight || window.innerHeight };
 }
 
 // The press, answered before the sound is. The light that follows the playback
@@ -7699,6 +7746,15 @@ function drawOneMark(ctx, head, place, style, colours, lit = false) {
     ctx.beginPath();
     ctx.ellipse(x, y, r * 1.25, r * 0.95, 0, 0, Math.PI * 2);
     ctx.stroke();
+    // NOT THE PRINTED NOTE: the same small mark the review's rings and notation carry (page-verdicts.js MARK), above
+    // and right of the ring. ✕ another note, 8ve an octave out, ? a semitone the page may have wrong.
+    if (head.mark) {
+      ctx.fillStyle = style.getPropertyValue(head.mark === MARK.near ? '--ink' : '--bad').trim() || '#c33';
+      ctx.font = `700 ${Math.max(9, Math.round(r * 1.6))}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(head.mark, x + r * 1.2, y - r * 0.6);
+    }
     ctx.restore();
   }
 }
@@ -7960,6 +8016,10 @@ export function readerState() {
     zoom,
     panX,
     panY,
+    // What the reader says about each note (note-verdict.js kinds, by score note id on notation and by head on paper),
+    // so a check can hold it beside the review's (tools/tuning-display-check.mjs).
+    verdicts: Object.fromEntries([...((isPaper() ? scanPair?.verdicts : view?.verdicts) ?? new Map())]
+      .map(([k, v]) => [k, v.kind])),
   };
 }
 
