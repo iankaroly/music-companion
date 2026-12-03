@@ -6998,3 +6998,24 @@ pairing must place the take AND the path must believe it). Design e2e 2217-2222,
   believed-note count separates the two (tools/scan-times-check.mjs rows). Loops need another witness.
 - With names as estimated alone ('clef'), jumps lost nearly every page whose key was not read (key-off: 8.0 right note).
 - Report: ~/data/sync-bench/wave3/scan-times/REPORT.md.
+
+### Scan aligner, review fix (fixer, after the review of 9afcd14)
+- REPEATED NOTES ON A CLEAN TAKE. With the option on, tools/scan-review-check.mjs (now `SCAN_ALIGNER=hybrid|jumps|jumps+attack`,
+  a tone take and the recording handed to the review as main.js does) failed 4 checks: five B3s in a row, the gap path saw
+  no rise between them (186 ms frames) and put four ~90 ms early inside the B3 before, as guesses; pressSound found no
+  sound, the rings had no verdict. Rule 'repeat' (scan-clicks.js repeatsKept, default under both options): two heads the
+  pairing heard at their exact pitch on two consecutive sounds of that pitch, each >= 0.1 s, the first pressed in its
+  sound, the second's audio guess inside the first sound -> the second keeps its own sound. Design e2e, both readers, all
+  five page kinds: identical right note to the hybrid without it (0 sure heads change). 29/29 with every option.
+- DEAD ENDS (measured, kept as `keep` values for the bench): 'agree' (a guess anywhere inside its own sound -> solid at
+  its start) 85.0 -> 80.8 right note, app reader vector: the second of a merged repeated note lives inside the first's
+  sound. 'clash' (two heads in one sound -> the pairing's) -0.4 to -0.7, all 28 changed heads right->wrong (the segmenter
+  had split one note into pieces under 0.1 s). 'next' -0.2 to -0.9. 'near' (guess within 50 ms of its own sound's start ->
+  solid): 60% more solid heads, each slightly less often right, within100 -1.2: not taken.
+- JUMPS ORDER. guessesInOrder: a guess of the path between two solid heads of one staff that are in order stays between
+  them. Backward steps (app reader, 30 runs) 16 -> 5, all 5 on photo-soft where the rule does not reach (two solid heads
+  going back, or a guess without a solid neighbour on both sides); strips 0 -> 0; right note unchanged (+-0.1).
+- SOLID/DOTTED under the option: half as many solid heads as today's press, right 94.7% against 85.8%; dotted 84.5%
+  against 64.7% (app reader vector). Fewer rings can be coloured; those that are, are more often right.
+- NOT FIXED: 2220 (a movement with a repeat) app reader photo: hybrid sends heads 32-54 to the second time through
+  (45-56 s) where today's press has the first (20-31 s); both are guesses. 2220 photo-soft 37.0 -> 31.3.

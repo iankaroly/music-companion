@@ -34,6 +34,11 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 
+// THE SCAN ALIGNER (aligner-option.js `scan-aligner`): `SCAN_ALIGNER=hybrid node tools/scan-review-check.mjs` runs the
+// whole check with the option on. The take is a tone made from its own notes (it was silence, which an aligner that listens
+// cannot be checked on) and the review is handed the recording, as main.js hands it. Unset: the app's default.
+if (process.env.SCAN_ALIGNER) await page.evaluateOnNewDocument((v) => localStorage.setItem('scan-aligner', v), process.env.SCAN_ALIGNER);
+
 const results = [];
 const check = (name, pass, detail = '') => {
   results.push({ name, pass, detail });
@@ -70,9 +75,23 @@ const built = await page.evaluate(async ({ b64 }) => {
   }));
   const { saveRecording, setRecordingScore } = await import('/src/store/db.js');
   const seconds = Math.ceil(notes.at(-1).end) + 1;
+  // four harmonics a note, a 10 ms attack and a decay: something a listening aligner can hear (the review check of 9afcd14)
+  const toneOf = (list, secs) => {
+    const a = new Float32Array(44100 * secs);
+    for (const n of list) {
+      const f = n.frequency ?? 440 * 2 ** ((n.midi - 69) / 12);
+      const s0 = Math.floor(n.start * 44100); const s1 = Math.min(a.length, Math.floor(n.end * 44100));
+      for (let i = s0; i < s1; i++) {
+        const t = (i - s0) / 44100; let v = 0;
+        for (let h = 1; h <= 4; h++) v += Math.sin(2 * Math.PI * f * h * i / 44100) / h;
+        a[i] += 0.2 * Math.min(1, t / 0.01) * Math.exp(-t * 2) * v;
+      }
+    }
+    return a;
+  };
   const recId = await saveRecording({
     date: Date.now(), duration: seconds, sampleRate: 44100,
-    audio: new Float32Array(44100 * seconds), notes, readings, a4: 440,
+    audio: toneOf(notes, seconds), notes, readings, a4: 440,
   });
   await setRecordingScore(recId, scoreId);
   window.__written = written;
@@ -110,7 +129,7 @@ const review = await page.evaluate(async ({ scoreId, recId }) => {
   renderFreeReview(document, data.notes, rec, {
     readings: data.readings, a4: data.a4, recordingId: recId,
   });
-  await annotateTake(data.notes, { readings: data.readings, a4: data.a4, recordingId: recId });
+  await annotateTake(data.notes, { readings: data.readings, a4: data.a4, recordingId: recId, recording: rec });
   // The real flow: TAP the tab and let the app render it, exactly as a player
   // does. Calling renderScoreTab by hand here would hide whether the app's own
   // wiring reaches it — and the pages are read at this moment, which takes a
@@ -159,6 +178,7 @@ const review = await page.evaluate(async ({ scoreId, recId }) => {
     smallest: onShownPage.length
       ? Math.round(Math.min(...onShownPage.map((n) => n.getBoundingClientRect().width))) : 0,
     tones: [...new Set(notes.map((n) => n.dataset.tone))].sort(),
+    untoned: notes.map((n, i) => (n.dataset.tone ? null : i)).filter((i) => i !== null),
     dockHas: dock ? [...dock.children].map((c) => c.id) : [],
     summary: document.querySelector('#score-tab-summary')?.textContent ?? '',
 
@@ -198,7 +218,7 @@ check('and each is big enough to see', review.smallest >= 11,
 // none of it can be read to the cent (80 periods of C3 is 612 ms), so every ring answers and every one is grey. The
 // colours themselves are checked on a take of long, steady notes further down ("a take that can be judged").
 check('every ring answers once the press times are in, and none of this short take is judged to the cent',
-  review.tones.length === 1 && review.tones[0] === 'grey', `tones: ${review.tones.join(', ') || 'none'}`);
+  review.tones.length === 1 && review.tones[0] === 'grey', `tones: ${review.tones.join(', ') || 'none'}${review.untoned.length ? `; no tone on rings ${review.untoned.join(',')}` : ''}`);
 check('the transport and the zoomed graph are under it',
   review.dockHas.includes('playback-controls') && review.dockHas.includes('note-zoom'),
   `dock: ${review.dockHas.join(', ')}`);

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { pairNotes } from '../src/ui/scan-view.js';
 import { syncTake } from '../src/analysis/scan-sync.js';
-import { packClicks, scanClicks, clicksOfPack } from '../src/analysis/scan-clicks.js';
+import { packClicks, scanClicks, clicksOfPack, guessesInOrder } from '../src/analysis/scan-clicks.js';
 import { jumpClicks } from '../src/analysis/jump-path.js';
 import { estimateOf } from '../src/analysis/scan-sync.js';
 import { loadScanAligner, saveScanAligner, scanClickOptionsFor, loadAligner } from '../src/analysis/aligner-option.js';
@@ -167,6 +167,23 @@ describe('names "heard": an estimated name a semitone off is also asked at the s
   });
 });
 
+describe('the path with jumps keeps the press order where it did not jump', () => {
+  it('a guess between two solid heads in order stays between them and the guesses do not go back; a jump is left alone', () => {
+    const heads = Array.from({ length: 9 }, (_, i) => ({ page: 0, staff: 0, x: 0.05 + i * 0.05, space: 0.01, aspect: 1 }));
+    const at = (start, estimated = false, times) => ({ start, estimated, ...(times ? { times } : {}) });
+    const out = [at(1.0), at(0.5, true), at(1.9, true), at(1.6, true), at(2.0), at(5.0), at(0.3, true), at(0.4), at(0.9, true, [at(0.9, true), at(6, true)])];
+    guessesInOrder(out, heads);
+    const t = out.map((c) => c.start);
+    expect(t[1]).toBeGreaterThanOrEqual(1.0);
+    expect(t[2]).toBeGreaterThanOrEqual(t[1]);
+    expect(t[3]).toBeGreaterThanOrEqual(t[2]);
+    expect(t[3]).toBeLessThanOrEqual(2.0);
+    expect([t[0], t[4], t[5], t[7]]).toEqual([1.0, 2.0, 5.0, 0.4]); // solid: never moved
+    expect(t[6]).toBe(0.3); // between 5.0 and 0.4 the path went back: untouched
+    expect(t[8]).toBe(0.9); // played twice: untouched
+  });
+});
+
 describe('a scanned page with the hybrid (scan aligner option)', () => {
   it('a note the segmenter merged into the one before is placed from the audio, nearer than the line of columns puts it', () => {
     // uneven lengths: a column is one step, so the line is a poor guess where lengths differ
@@ -187,6 +204,40 @@ describe('a scanned page with the hybrid (scan aligner option)', () => {
     }
     expect(errHybrid / lost.size).toBeLessThan(0.05);
     expect(errHybrid).toBeLessThan(errOld);
+  });
+
+  it('a note repeated at one pitch on a clean take keeps the sound the pairing heard it at (hybrid and jumps)', () => {
+    // the browser review with the option on (tools/scan-review-check.mjs, a tone made from the take's own notes): five B3s in
+    // a row, 0.18 s each, 0.2 s apart. The frames show no rise between them, the gap path re-solved four of them ~90 ms early,
+    // inside the B3 before, as guesses: the press played the wrong sound and the ring had no verdict.
+    const tune = [57, 59, 59, 59, 59, 59, 57, 54, 55, 57, 59, 60, 62, 59, 59, 59, 59, 57, 55, 54, 52, 55, 57, 59];
+    const played = tune.map((midi, i) => ({ i, midi, start: 0.2 * i, end: 0.2 * i + 0.18 }));
+    const SR = 44100;
+    const samples = new Float32Array(SR * 6);
+    for (const n of played) {
+      const f = hz(n.midi); const a = Math.floor(n.start * SR); const b = Math.floor(n.end * SR);
+      for (let i = a; i < b; i++) {
+        const t = (i - a) / SR; let v = 0;
+        for (let h = 1; h <= 4; h++) v += Math.sin(2 * Math.PI * f * h * i / SR) / h;
+        samples[i] += 0.2 * Math.min(1, t / 0.01) * Math.exp(-t * 2) * v;
+      }
+    }
+    const take = played.map(({ midi, start, end }) => ({ midi, start, end, cents: 0 }));
+    const heads = tune.map((midi, i) => ({ page: 0, staff: Math.floor(i / 12), x: 0.05 + (i % 12) * 0.07, y: 0.2, space: 0.01, aspect: 1, midi, matchMidi: midi }));
+    const pairing = pairNotes(heads, take, { match: 'path' });
+    const bridge = syncTake({ heads, played: take, pairing });
+    const audio = { samples, sampleRate: SR };
+    const repeated = [2, 3, 4, 5, 14, 15, 16];
+    const onItsSound = (clicks) => repeated.filter((i) => Math.abs(clicks[i]?.start - played[i].start) < 0.02).length;
+    const old = scanClicks({ heads, bridge, pairing });
+    expect(onItsSound(old)).toBe(repeated.length);
+    for (const aligner of [{ aligner: 'hybrid' }, { aligner: 'jumps', names: 'heard' }]) {
+      const options = { ...aligner, audio, heard: take };
+      const now = scanClicks({ heads, bridge, pairing, options });
+      expect(onItsSound(now)).toBe(repeated.length);
+      // the same take before the rule (keep 'none'): the measured fault, so this test can fail
+      expect(onItsSound(scanClicks({ heads, bridge, pairing, options: { ...options, keep: 'none' } }))).toBeLessThan(repeated.length);
+    }
   });
 
   it('without audio, or with the old choice, every answer is the old one, and the question is packed as it was', () => {

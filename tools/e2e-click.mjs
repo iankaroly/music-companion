@@ -86,12 +86,23 @@ const CONDS = flag('cond', 'vector,raster,photo-soft,photo,suite').split(',');
 const PRESS = {
   'p-hybrid': { aligner: 'hybrid' },
   'p-hybrid-o': { aligner: 'hybrid', own: true },
+  'p-hybrid-k0': { aligner: 'hybrid', keep: 'none' },  // the hybrid press before the fixer's rule (scan-clicks.js KEEP)
+  'p-hybrid-ka': { aligner: 'hybrid', keep: 'agree' },
+  'p-hybrid-kn': { aligner: 'hybrid', keep: 'next' },
+  'p-hybrid-knn': { aligner: 'hybrid', keep: 'next+near' },
+  'p-hybrid-kc': { aligner: 'hybrid', keep: 'clash' },
+  'p-hybrid-krn': { aligner: 'hybrid', keep: 'repeat+near' },
+  'p-jumps-hrn': { aligner: 'jumps', names: 'heard', keep: 'repeat+near' },
+  'p-jumps-hc': { aligner: 'jumps', names: 'heard', keep: 'clash' },
+  'p-jumps-hnn': { aligner: 'jumps', names: 'heard', keep: 'next+near' },
   'p-jumps': { aligner: 'jumps' },
   'p-jumps-a': { aligner: 'jumps', jumps: { attack: true } },
   'p-jumps-w': { aligner: 'jumps', names: 'wild' },
   'p-jumps-wa': { aligner: 'jumps', names: 'wild', jumps: { attack: true } },
   'p-jumps-s': { aligner: 'jumps', names: 'sure' },
   'p-jumps-h': { aligner: 'jumps', names: 'heard' },
+  'p-jumps-h0': { aligner: 'jumps', names: 'heard', keep: 'none', order: false }, // before the fixer's two rules
+  'p-jumps-hn': { aligner: 'jumps', names: 'heard', order: false }, // the repeated-note rule alone (no order rule)
   'p-jumps-ha': { aligner: 'jumps', names: 'heard', jumps: { attack: true } },
   'p-jumps-J': { aligner: 'jumps', refuse: 'jumps' },
   'p-jumps-aJ': { aligner: 'jumps', refuse: 'jumps', jumps: { attack: true } },
@@ -507,13 +518,13 @@ function runVariant(items, truthHeads, played, aligner, audio, { gates = true } 
     const t0 = performance.now();
     const clicks = scanClicks({ heads, bridge, pairing, options: { ...PRESS[aligner], audio, heard: played, evidenceOf: evidenceShared(audio) } });
     const ms = performance.now() - t0;
-    return { pairing, bridge, heads, ms, accepted: clicks.some((c) => finite(c?.start)), times: clicks.map((c) => c?.times?.map((t) => t.start) ?? (c ? [c.start] : [])), clicks: clicks.map((c) => c?.start ?? null) };
+    return { pairing, bridge, heads, ms, accepted: clicks.some((c) => finite(c?.start)), times: clicks.map((c) => c?.times?.map((t) => t.start) ?? (c ? [c.start] : [])), clicks: clicks.map((c) => c?.start ?? null), est: clicks.map((c) => (c ? !!c.estimated : null)) };
   }
   if (aligner === 'press' || aligner === 'press-heard') { // the app's own: scan-clicks.js, what a press on this head is answered with
     const clicks = scanClicks({ heads, bridge, pairing });
     // press-heard: the first press on a head played twice would go to the first time that has a sound of its own instead
     const first = (c) => (aligner === 'press-heard' ? (c?.times?.find((t) => !t.estimated) ?? c) : c)?.start ?? null;
-    return { pairing, bridge, heads, times: clicks.map((c) => c?.times?.map((t) => t.start) ?? (c ? [c.start] : [])), clicks: clicks.map(first) };
+    return { pairing, bridge, heads, times: clicks.map((c) => c?.times?.map((t) => t.start) ?? (c ? [c.start] : [])), clicks: clicks.map(first), est: clicks.map((c) => (c ? !!c.estimated : null)) };
   }
   if (pairing.passes) { // the path's own pairing: a head may have several times
     const at = aligner === 'marks' ? null
@@ -612,6 +623,7 @@ try {
       const ROUTES = ['marks', 'press', ...(PAIRING.match === 'path' ? ['press-heard'] : []), 'est-old', 'est-hybrid'];
       const only = has('routes') ? flag('routes').split(',') : null;
       row.ms = {}; row.accepted = {}; row.back = {};
+      const diffs = {};
       for (const route of [...ROUTES.filter((r) => !only || only.includes(r) || r === 'marks' || r === 'est-hybrid'), ...PRESSES]) {
         const v = runVariant(V.read, truthHeads, finitePlayed, route, audio);
         base[route] = v;
@@ -628,6 +640,36 @@ try {
         };
         const list = every(scoreClicks((ti) => (t2d.has(ti) ? v.clicks[t2d.get(ti)] : null)), v);
         row.routes[route] = tally(list);
+        // SOLID AND DOTTED (the press routes): of the sure heads given a time, how many the route marks solid (not a guess)
+        // and whose time is a heard sound's start (the press a ring can be coloured on: note-verdict.js pressSound), and
+        // how often each kind is on the right note
+        if (v.est) {
+          const starts = finitePlayed.map((n) => n.start);
+          const sol = { solid: 0, solidOk: 0, dotted: 0, dottedOk: 0, sounded: 0, soundedOk: 0 };
+          for (const r of list) {
+            if (r.t === null) continue;
+            const e = v.est[t2d.get(r.ti)];
+            if (e) { sol.dotted++; if (r.ok) sol.dottedOk++; continue; }
+            sol.solid++; if (r.ok) sol.solidOk++;
+            if (starts.some((t) => Math.abs(t - r.t) < 1e-3)) { sol.sounded++; if (r.ok) sol.soundedOk++; }
+          }
+          (row.solid ??= {})[route] = sol;
+        }
+        // --diff A,B: every sure head that one of two press routes puts on the right note and the other does not, printed
+        if (has('diff')) {
+          const [A, B] = flag('diff').split(',');
+          diffs[route] = { list, v }; // kept beside the row, not in it: the JSON would carry every pairing
+          if (route === B && diffs[A]) {
+            const a = diffs[A]; const sounds = finitePlayed;
+            const soundAt = (t) => sounds.findIndex((n) => t >= n.start - 1e-3 && t < n.end);
+            for (const [q, r] of list.entries()) {
+              const ra = a.list[q];
+              if (ra.ok === r.ok) continue;
+              const di = t2d.get(r.ti); const h = heads[di]; const T = truthHeads[r.ti];
+              log(`  DIFF ${rec} ${cond} head ${di} midi ${h?.midi ?? h?.matchMidi} truth ${T.occ.map((o) => o.t.toFixed(3)).join('/')} | ${A} ${ra.ok ? 'ok' : 'NO'} ${ra.t?.toFixed?.(3)} est ${a.v.est?.[di]} snd ${soundAt(ra.t)} | ${B} ${r.ok ? 'ok' : 'NO'} ${r.t?.toFixed?.(3)} est ${v.est?.[di]} snd ${soundAt(r.t)} ${sounds[soundAt(r.t)]?.midi} [${sounds[soundAt(r.t)]?.start?.toFixed?.(3)}-${sounds[soundAt(r.t)]?.end?.toFixed?.(3)}]`);
+            }
+          }
+        }
         if (route === 'marks') { row.placed = v.pairing.placed; row.why = v.pairing.why ?? null; row.agree = v.pairing.exactAgreement ?? null; row.marksN = v.pairing.marks?.length ?? 0; row.bits = v.pairing.bits ?? null; row.need = v.pairing.need ?? null; row.passes = v.pairing.passes?.map(({ from, to }) => [from, to]) ?? null; }
         if (route !== 'marks') {
           const breakdown = (v2, list2) => {
@@ -837,6 +879,12 @@ for (const split of ['design', 'heldout']) {
       for (const route of Object.keys(rows[0].ms)) {
         const ms = rows.map((r) => r.ms[route]).sort((a, b) => a - b);
         log(`  ${route.padEnd(14)} takes given a time ${rows.filter((r) => r.accepted[route]).length} of ${rows.length}; ms per take median ${ms[ms.length >> 1].toFixed(0)}, max ${ms[ms.length - 1].toFixed(0)} (shared evidence, busy machine: not a speed figure); backward steps ${rows.reduce((n, r) => n + r.back[route], 0)}`);
+      }
+    }
+    if (rows[0].solid) {
+      for (const route of Object.keys(rows[0].solid)) {
+        const t = {}; for (const r of rows) for (const [k, x] of Object.entries(r.solid?.[route] ?? {})) t[k] = (t[k] ?? 0) + x;
+        log(`  ${route.padEnd(14)} solid ${t.solid} right ${f(100 * t.solidOk / (t.solid || 1)).trim()}% (on a heard start ${t.sounded}, right ${f(100 * t.soundedOk / (t.sounded || 1)).trim()}%) | dotted ${t.dotted} right ${f(100 * t.dottedOk / (t.dotted || 1)).trim()}%`);
       }
     }
     if (rows[0].back) log(`  backward steps: ${Object.keys(rows[0].back).map((k) => `${k} ${rows.reduce((n, r) => n + r.back[k], 0)}`).join(' | ')}`);
