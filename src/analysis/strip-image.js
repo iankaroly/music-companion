@@ -370,3 +370,47 @@ export function placeOf(lines, step, place) {
   const off = (4 - place) / 2;
   return { x: pick(middle, 0) + off * dx, y: pick(middle, 1) + off * dy, space: Math.hypot(dx, dy) };
 }
+
+/**
+ * THE TALLEST STROKE AT A LINE'S OPENING, in a level picture from `straighten`: of the columns from the picture's left
+ * end to `reach` staff spaces past the staff's start, the longest unbroken run of ink up and down, as { top, bottom } in
+ * staff spaces above the staff's middle (the top line is at 2, the bottom line at -2), or null. Staff lines are ink, so
+ * a stroke that crosses them runs on; a gap of one pixel is closed, and two neighbouring columns are read as one, for a
+ * blurred or slightly slanted stroke. Ink is what is darker than half way from the paper (the picture's middle value)
+ * to its darkest hundredth. `squeeze` as squeezeOf gives it, for a line squeezed to fit the picture.
+ * What it is for: a C clef stands on two upright bars as tall as the clef, four spaces, and a tenor clef's run from the
+ * second line to a space above the top line (strip-merge.js, openingsHold). Nothing else at a line's opening is that tall
+ * there: a barline stops at the top line, a sharp is under three spaces, a stem ends near the middle line.
+ */
+export function openingStroke(data, squeeze = 1, reach = 2) {
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < data.length; i += 7) hist[data[i]] += 1;
+  const count = Math.ceil(data.length / 7);
+  let dark = -1; let paper = 255;
+  for (let v = 0, seen = 0; v < 256; v++) {
+    seen += hist[v];
+    if (dark < 0 && seen > 0.01 * count) dark = v;
+    if (seen > 0.5 * count) { paper = v; break; }
+  }
+  const ink = (paper + Math.max(dark, 0)) / 2;
+  if (!(paper - dark > 40)) return null; // no ink to speak of
+  const columns = Math.min(WIDTH - 1, Math.round((MARGIN + reach) * PX * squeeze));
+  let best = null;
+  for (let c = 0; c < columns; c++) {
+    let start = -1; let gap = 0;
+    for (let r = 0; r <= HEIGHT; r++) {
+      const dark2 = r < HEIGHT && Math.min(data[r * WIDTH + c], data[r * WIDTH + c + 1]) < ink;
+      if (dark2) { if (start < 0) start = r; gap = 0; continue; }
+      if (start < 0) continue;
+      gap += 1;
+      if (gap > 1 || r === HEIGHT) {
+        const end = r - gap + 1; // first row after the run
+        if (!best || end - start > best.rows) best = { rows: end - start, start, end };
+        start = -1; gap = 0;
+      }
+    }
+  }
+  if (!best) return null;
+  const round = (v) => Math.round(v * 100) / 100;
+  return { top: round((HEIGHT / 2 - best.start) / PX), bottom: round((HEIGHT / 2 - best.end) / PX) };
+}
