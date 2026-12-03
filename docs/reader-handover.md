@@ -6851,3 +6851,132 @@ the start of a take: 2222 raster [481-534] 48 heads at 0/48, 2220 photo [31-55] 
 music, then a jump to where it belongs); a head in a false pass gets its first time there. Pressing the time of the longest
 pass a head is in: 2222 vector 73.4 -> 80.5, raster 67.2 -> 81.7, photo 63.8 -> 75.7, 2220 vector 59.2 -> 64.5, photo
 53.1 -> 60.7. Not done: it breaks "first press, first time". The lead's choice.
+
+OPTION `attack: true` (src/analysis/attack-snap.js, off by default; `--opts '{"attack":true}'`, in the app `hybrid: { attack: true }`
+in the click options). WHY URMP WAS WORSE THAN THE OLD ALIGNER: 3339 of its notes the segmenter HEARD are re-placed (their
+anchor is not confirmed by `confirmRise`), and the path puts a DETACHED note a median 34 ms before its attack (the 186 ms frame
+reaches into the note while the rest of it is silence) where the stamps sit at -2; one take then has two clocks. A placed note is
+now put on its own-pitch rise if that rise starts from under 0.2 of its peak (near silence), or from any foot if it repeats
+the pitch before it. Design, RIGHT0 / @50z, hybrid -> with: urmp 79.2/87.1 -> 88.6/91.5 (old 85.2), expressive-written 75.2/77.9 ->
+80.8/81.9, mn-plain 77.5/77.8 -> 77.9/77.8, rhythm07 +0.4/+0.8; worst: mn-head @50z -0.3, mn-wrong @100 -0.3, mn-skip RIGHT0
+-0.7 (its median crosses the 11.6 ms frame grid: RIGHT is unchanged). DEAD END: the same with any shallower foot (depth 0.5 / 0.7 for
+every note), or snapping to the nearest heard start: urmp 92 / 88 but mn-plain @50z 77.8 -> 72-65 (ripple of a ringing string).
+
+## SHORT FRAME (gap-path.js `preset: 'short'`, off by default) — 93 ms comb frame (186 ms under 130 Hz), the recording's own tuning
+
+`hybrid: { preset: 'short' }` (bench: `--opts '{"preset":"short"}'`) = `frameSeconds` 0.093, `lowFrameSeconds` 0.186 for the pitches
+under `lowBelowHz` 130, `tuning: 'recording'`, `confirmRise` 0.5. `frameEvidence` also takes `a4`; nothing in the app passes the
+player's own A to it yet (a whole-semitone A such as 415 needs that).
+MEASURED, design, full length, RIGHT0 / @50z / @100, change from the 186 ms hybrid: x2 +2.3 / +2.0 / +0.1, x2-norhythm +2.9 / +2.1 / +0.6,
+x2-norhythm-mistakes +4.0 / +2.3 / +0.5, x1.5 +1.3 / +2.2 / +0.7, mn-plain +1.8 / +1.1 / +0.6, urmp 79.2 -> 90.3 (+11.1) / +6.2 / +0.8 (all twelve
+instruments up by RIGHT0), expressive-written +14.1 / +10.1 / +1.3, Bach @100 +0.3. Leak 0 of 185195. Control wrong, RIGHT: mn-plain 0.8, urmp 0.4.
+THE GAIN IS TIGHTER PLACING, NOT MORE NOTES FOUND. At each run's own best constant delay (approximate RIGHT) it is +0.9 urmp,
++0.5 x2, +1.5 x2-norhythm-mistakes, -0.6 restart, -0.2 norhythm and skip, -0.1 mix and silence; @50 there is up on every set but mid (0.0) (urmp
++5.5, expressive +11.4, x2 +1.9); @100 there is down on head -1.3, restart -0.5, mid and rhythm03 -0.1. At zero delay, which is what the app uses, raw @50
+is LOWER on the MusicNet sets at their own speed (mn-plain 51.1 -> 49.8, head 44.2 -> 41.2, restart 44.2 -> 42.6), raw RIGHT up or equal but restart
+84.6 -> 84.1, skip 83.7 -> 83.4 (MusicNet labels are 25-40 ms early). It is NOT better at every constant delay, nor on every set.
+WORSE BY THE TABLE: rhythm07 RIGHT0 70.5 -> 67.2 (@50z 58.2 -> 65.3, @100 +1.3), head RIGHT0 -2.3 and @100 -0.9, mid @50z -2.8 and @100 -0.7,
+restart @100 -0.3. rhythm07 is a lumpy median; head and restart are down at any delay. Recording 2220 (cello) is unstable: @100 head
+56.5 -> 23.5 (85 notes, the click a steady 220 ms late), rhythm03 63.8 -> 55.5, norhythm 52.5 -> 44.7, skip 50.4 -> 44.3, mix 57.6 -> 50.8,
+mistakes 62.7 -> 57.1, restart 38.9 -> 34.8, accel 59.4 -> 55.3, but x1.5, x2 and x2-norhythm-mistakes +0.5 to +5. "A player who ignores the written rhythm, on that take" is not shown to work.
+LOW NOTES. 93 ms ALONE loses low notes whose upper partials are weak (synthetic, 3 partials, top pitch right of 32: E1 31 -> 19, G1 32 -> 28, A1
+32 -> 25, C2 32 -> 29) and urmp under MIDI 47 (@100 92.8 -> 87.6 under MIDI 40, n 97; 90.1 -> 87.6 from 40 to 46, n 395; tuba 97.3 -> 95.0). With the
+long frame under 130 Hz: synthetic E1 31 and 32 of 32 elsewhere, urmp 91.8 and 92.9, tuba 97.7. No real double bass and no voice measured. The cutoff is the pitch below
+which 93 ms cannot separate the 1st or 2nd partial of two neighbouring semitones; 90, 130 and 180 Hz were tried on design (180: mix @100 -0.9).
+TUNING. Within 1-3 cents of the reference at the median on MusicNet, Bach and urmp, 6 on expressive; the worst of 92 takes is 12 off (references on
+a 6 cent grid). Takes on design sit near A440, so it BUYS NOTHING MEASURABLE there (urmp and plain +0.2, expressive-violin -0.8) and can report -1 to
+-3 cents on a synthetic in-tune take. It is in the preset for takes away from A440, which are not on the bench.
+VERY FAST. REAL FAST under 100 ms, @100: mn-plain 77.7 -> 73.9 (238 notes; all in recording 2241), urmp 91.8 -> 93.2 (207 notes), Bach same, pooled 82.1 -> 81.6.
+Notes under 60 ms at x2 not more found. "Very fast works" still cannot be said. CPU of `frameEvidence`: 0.87 -> 0.45 s per minute of audio without low
+notes (2244), 0.83 -> 1.15 with them (2220), busy machine.
+TRIED AND NOT KEPT: the short frame only where the events come closer than 0.15 / 0.25 / 0.4 s (twice the time, urmp +0.6 /
++1.5 / +5.6 instead of +11.7); only in the gaps, or only at the anchors (gaps alone gets most of it at more than twice the time); the mean of both frames;
+46 ms (no better); whitening 40 bins (no better); `confirmRise` 0.3 (worse), 0.6 and 0.7 (urmp and x2 a little better, restart and
+rhythm07 @100 worse). `confirmRise` 0.5 / 0.6 at 186 ms does NOT give the gain (urmp -0.4 / +2.0): it is the frame.
+
+## FREE BENCH (tools/free-bench.mjs) — what its numbers mean since the 2026-12-02 repair
+
+`--quick` now hands the aligner the WHOLE score and the first 90 s of audio. The old `--quick` (score cut with the truth)
+is `--quick --excerpt-known`, labelled in the header and the JSON; every number published before (design plain 93.6, held-out
+93.9, exam 87.4, and `sync:click --quick`, which still cuts) is one of those. `--control leak` replaces the truth with random
+times and fails if one click changes: 0 of 58142 with the whole score, 5757 of 7414 with the cut one.
+MEASURED (hybrid, design, RIGHT %, same 90 s of audio): mn-plain 93.6 with the cut score, 60.7 with the whole score; full
+length 92.9. So a whole take is fine and A TAKE THAT STOPS PARTWAY IS NOT: the aligner spreads the rest of the score over the
+audio and never refuses a note that was not played (`refused` 0.0). mn-head and mn-mid are the sets for it.
+RIGHT is a one-sided window and goes up with a constant delay (urmp: +20 ms takes hybrid from 73.8 to 87.6). Compare aligners
+by RIGHT0 (the set's own signed median taken off every click), with @50z. Hybrid against old, RIGHT0, full length design:
+mn-plain 77.5 / 70.8, mn-norhythm 76.0 / 67.4, mn-x2-norhythm-mistakes 81.7 / 69.7, urmp 79.2 / 85.2 (hybrid is WORSE there),
+expressive-violin-written 75.2 / 76.4. RIGHTc moves the labels by each set's measured label offset (label-offsets.json:
+MusicNet design +40 ms, exam +25, x2 +20 / +15, urmp 0 / -5, expressive -15).
+Suspect labels are out of every denominator and printed beside it WITH them. The audit loses its power on short notes: it calls
+69% of the URMP notes under 100 ms suspect, and those labels were corrected by hand, so leaving them out flatters fast playing.
+Read both lines of REAL FAST. Bach prints @100 and @250 only. Design holds 112 unsuspect single notes really played under 60
+ms (mn-plain 48, mostly ornaments of 2241; Bach 46 on a 32 ms label grid; urmp 18), no set reaches the floor of 100, and @100
+spans more than one such note. "Very fast" is not measured on real audio by the design split; the x2 sets are sped-up recordings.
+
+## JUMPS ALIGNER (src/analysis/jump-path.js, option `jumps`) — what was tried on belief and short phrases
+
+One path that may start, stop, go back and skip anywhere. A whole take is refused when `believe` is under 1.45: the shape of the
+path on the frames, plus `told`, the share of the heard time the path is on that pitch. The frames alone at the same strictness
+refused one short take in ten. MEASURED AND NOT BUILT (design, 243-1271 takes against 144-160 wrong pieces): a gain from the 75th or
+90th percentile of the pitches' loud ends (`gainAt`) and a rise weighted by that gain (`gainRise`) move refusals and wrong
+acceptances together, and at 0.9 cost 1 point of path hits on mn-wrong and mn-repeat; a cheap short jump for every take gives
+real takes 1.4 -> 7 runs. What works is a SECOND reading with cheap jumps, taken only where it is believed 0.2 more (no real take of
+132 changes, 165 of 926 loops do), or above 2.0 by itself (the best wrong piece got 1.95).
+A passage written twice in the score and played once goes to either copy: about a third of the MusicNet windows of 8-30 notes
+have no click on the copy the label names, and no refusal either. The audio cannot say; only the player can.
+Known weak: a handful of chord-dense notes over and over, a tone written many times at one pitch from the middle of a piece,
+single left-out notes inside a run (not refused).
+
+JUMPS + ATTACK + SHORT, COMBINED (branch w3-sync, 2026-12-02). w2-aligner-b, w2-onset and w2-fast merged; `old` and `hybrid` give the same
+click on every row of every design set (full length and --quick 20/40/60/90) as ba05d82, `jumps` the same as w2-aligner-b, hybrid
+`attack` the same as w2-onset, hybrid `preset: 'short'` the same as w2-fast. `jumps: { attack: true }` puts the placed notes of every
+run on their own attack (hybridClicks `audioFrom`: a run's evidence is a piece of the take). Design, RIGHT0 / @50z, jumps -> jumps+attack:
+urmp 79.1/87.2 -> 88.7/91.6, expressive-written 76.0/78.9 -> 81.5/83.0, expressive 75.4/73.5 -> 79.0/76.2; MusicNet sets within
+-0.6..+0.8 RIGHT0 (skip -0.6, restart -0.3), @100 -0.3 on wrong/extra/mistakes; raw @50 (no delay removed, as the app plays it)
+about -0.5 on MusicNet (labels 25-40 ms early) and +6.5 on urmp. urmp-12-3-vc still 79.4 -> 71.5. Loops (aligner-a review benches):
+u-* RIGHT0 +3..+9, mn-* within 0.5. Leak 0 of 185195; wrong-piece nulls unchanged (100% mn-*, 89.4% urmp). Off by default.
+Not tuned for jumps: the attack and short numbers are wave 2's, tuned under the hybrid.
+
+JUMPS OPTIONS, ROUND 2 (w3-sync, 2026-12-03; numbers in ~/data/sync-bench/wave3/sync/REPORT.md "round 2"). What each option of
+`jumps` (JUMP_DEFAULTS in jump-path.js) does:
+- `inRun` (ON): an ESTIMATED time that falls outside its run's stretch of the recording (a run's own pairing from few pairs can put
+  notes seconds past the end of the take) is replaced by the path's own moment for that note, marked estimated. Design within 0.1.
+- `fillNull` (OFF): a believed run whose own pairing found NOTHING (every note null; a loop of 8 over accompaniment) gives its
+  notes the path's moments, marked estimated. Short MusicNet loops gain (mn-x8-8 press ok +7, x3-8 +13) but it gives times to
+  another piece wherever such a piece is believed: --control wrong urmp null 89.4 -> 88.1, loop-bench wrong control u-* 0.4-3.8
+  lower. No gate was found: the runs it fills on wrong-piece audio (329 on the urmp control, 646 on the loop control) and on real
+  loops (183) have the same spread of run quality (0.7-1.9) and of `told` (0.4-1.0). Dead end as it stands.
+- `wrong` (OFF; 2.5 turns it on): a wrong-note state, "a sound began here at another pitch". Anywhere in the path (round 1) it
+  lifted synthetic 40%-wrong takes 52 -> 88% placed right but let another piece through (null mn-plain 100 -> 92.7, urmp 89.4 ->
+  82.6). Since round 2 it is a SECOND reading that may only redraw runs the plain reading already believes (`withWrong`): a run
+  of it replaces the believed runs it holds if it is believed on its right notes alone at `shortQuality`, has no more wrong notes
+  than right, accounts for as many sounds, is believed more than they were, is cut to their written notes (never reaches past
+  them), and takes no time another believed run accounts for. The cut and the time rule each closed a leak found on a
+  --control wrong run (urmp; loop bench u-x3-30). ROUND 3: how free the take's rhythm is (`strayOf`, which turns on near
+  anchors and lowers the written rhythm's trust) is read on the plain runs, before the redraw. Read on the redrawn runs, a wrong
+  note's length (it sits wherever a sound began) made another recording look free: on the loop bench wrong control a believed
+  chance run whose pairing gave nothing got 19 of 19 notes a time (score notes outside the loop given a time 4451 -> 4518).
+  With all of it: wrong-piece null counts identical to `wrong` off on all four wrong controls (design mn-*/urmp, both loop
+  benches); score notes outside the loop given a time 4451 = 4451 (bench 2), 3641 -> 3642 (bench 1: one note, in a run the
+  plain reading already believed and timed); leak 0; design within 0.25 (x2 sets lose up to 0.24). Synthetic 40/50% wrong
+  52/35 -> 64/48 (not 88/76); synthetic other tune of 60 notes on the score's own pitches 192 -> 213 clicks (inside whole takes
+  the plain reading already believes, told 0.86-0.96: no gate separates them from real wrong-note takes, told 0.63-0.86).
+  The one real-loop gain of round 2 (u-x1-20 +0.40) was the rhythm flip and is gone. Stays OFF: the real loop benches do not
+  move (no real loop has many wrong notes).
+- `attack` (OFF): a placed note out of near silence is put on its own attack. Its MusicNet RIGHT0 gain (+0..+0.8) is a DELAY,
+  not a gain: raw @50 (nothing removed, as the app plays it) falls 0.2-1.0 on every MusicNet set, whose labels sit 25-40 ms early.
+  The real gain is on urmp and expressive-violin (re-run round 2, jumps -> jumps+attack: RIGHT0 +3.6..+9.6, raw @50 +3.4..+6.6).
+- `gap: null` means the gap path's defaults (it threw before round 2).
+
+## TUNING DISPLAY UNDER `jumps` (w3-all, after merging w3-sync into the tuning display)
+score-view.js paint: the click route is asked for every paint (the tuning display's rule: colours are the press's verdict),
+and with `aligner: 'jumps'` it is handed every heard sound (w3-sync's list, unchanged) whether or not the page has a picker,
+so the reader's colours and the review's agree under jumps too. A press shows the verdict pill (of the FIRST playing:
+note-verdict.js judges `click.start`) and then plays the next playing in turn (pressesOf); a note jumps refused is a fix
+target with no pill. urmp design, tools/tuning-display-bench.mjs: coloured 39.0% old, 27.3% hybrid, 27.0% jumps, 27.0%
+jumps+attack; |p90| 2.0 / 1.9 / 1.9 / 1.9 c; crosses 244 (208 false) / 143 (128) / 140 (125) / 217 (183). Attack adds 77
+crosses at the same coverage: not understood. tools/tuning-display-check.mjs with ALIGNERS=jumps SHOT_ALIGNER=jumps: 2
+notation checks fail on the synthetic take, the same way every run: the note played an octave up (its sound is G5) gets no
+press on its sound, so the page draws no 8ve and the sound's tile still speaks cents ("not on the page, not judged");
+the two unplayed last notes get dotted guess rings, not refusals (the take ends before them). Not fixed.

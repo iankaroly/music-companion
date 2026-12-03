@@ -50,10 +50,12 @@
 // LIMITS: MusicNet labels were made by aligning a score to the audio and
 // checked by musicians (estimated 4% error). Never read a result tighter than
 // +/-50 ms as real, and look at disputed notes before blaming the app.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, realpathSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
+import { isMainThread } from 'node:worker_threads';
+import { fileURLToPath } from 'node:url';
 import { Analyzer } from '../src/audio/analyzer.js';
 import { NoteSegmenter } from '../src/analysis/notes.js';
 import { segmentation, setInstrument, instrument, instrumentById, INSTRUMENTS } from '../src/analysis/instruments.js';
@@ -64,7 +66,10 @@ import { timeStretch } from '../src/audio/stretch.js';
 import { hybridClicks } from '../src/analysis/gap-path.js';
 import { tuning as ownRiseTuning, broadTuning } from '../src/audio/own-rise.js';
 
-const argv = process.argv.slice(2);
+// Imported (tools/free-bench.mjs, tools/bench-data/*) this file runs nothing and reads no flags: every option
+// below is its default. Run as a script it behaves exactly as before.
+const IS_CLI = isMainThread && Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+const argv = IS_CLI ? process.argv.slice(2) : [];
 const has = (n) => argv.includes(`--${n}`);
 const flag = (n, d) => (has(n) ? argv[argv.indexOf(`--${n}`) + 1] : d);
 const DATA = flag('data', join(homedir(), 'data/musicnet-cello/musicnet'));
@@ -80,7 +85,7 @@ const DATA_OTHER = flag('data-other', join(homedir(), 'data/musicnet-other/music
 // dropped from the SCORE and from the truth. The audio still holds them, which is the point.
 // Not available (the archive never delivered them): 2112 2204 2242 2243 2288 2659.
 // ---------------------------------------------------------------------------
-const REC = {};
+export const REC = {};
 function addRecs(ids, spec) { for (const id of ids) REC[id] = { id, ...spec }; }
 addRecs([2217, 2218, 2219, 2220, 2221, 2222], { instrument: 'cello', code: '43', root: DATA, split: 'design', group: 'cello_design' });
 addRecs([2241, 2244], { instrument: 'violin', code: '41', root: DATA_OTHER, split: 'design', group: 'violin_design' });
@@ -99,7 +104,7 @@ const GROUP_ORDER = ['cello_design', 'violin_design', 'cello_heldout', 'violin_h
 // The profile the APP selects for an instrument: the family src/analysis/instruments.js lists the
 // instrument under (its `examples`), applied by setInstrument() exactly as the settings control does.
 // Nothing here is tuned; --profile <id> exists only to see what a different pick would have done.
-function profileFor(instrumentName) {
+export function profileFor(instrumentName) {
   const forced = flag('profile', 'auto');
   if (forced !== 'auto') return instrumentById(forced).id;
   const fam = INSTRUMENTS.find((f) => f.examples.split(/[,\s]+/).includes(instrumentName));
@@ -150,14 +155,14 @@ const log = (...a) => console.log(...a);
 // ---------------------------------------------------------------------------
 // files
 // ---------------------------------------------------------------------------
-function paths(id) {
+export function paths(id) {
   const root = REC[id]?.root ?? DATA;
   const split = existsSync(join(root, `train_labels/${id}.csv`)) ? 'train' : 'test';
   return { wav: join(root, `${split}_data/${id}.wav`), csv: join(root, `${split}_labels/${id}.csv`) };
 }
 
 // RIFF reader: PCM 16/24/32 and float32, any channel count (mixed down).
-function readWav(path) {
+export function readWav(path) {
   const buf = readFileSync(path);
   if (buf.toString('ascii', 0, 4) !== 'RIFF') throw new Error(`${path}: not a RIFF file`);
   let p = 12;
@@ -191,7 +196,7 @@ function readWav(path) {
   throw new Error(`${path}: no data chunk`);
 }
 
-function parseCsv(path) {
+export function parseCsv(path) {
   const lines = readFileSync(path, 'utf8').trim().split('\n');
   const head = lines[0].split(',');
   return lines.slice(1).map((l) => {
@@ -205,7 +210,7 @@ function parseCsv(path) {
 // ---------------------------------------------------------------------------
 // The score: NO TIMES. Whitelisted fields only; `row` is the label row index, an
 // opaque handle that `compare` uses to find the truth and `predict` never reads.
-function readScore(rows, count) {
+export function readScore(rows, count) {
   const notes = rows.slice(0, count ?? rows.length).map((r, row) => ({
     row,
     midi: Number(r.note),
@@ -216,7 +221,7 @@ function readScore(rows, count) {
   return notes.map((n, i) => ({ id: i, row: n.row, midi: n.midi, onsetBeats: n.onsetBeats, durBeats: n.durBeats }));
 }
 // The truth: times in seconds, by label row. Used by `compare` and the oracle only.
-function readTruth(rows) {
+export function readTruth(rows) {
   return rows.map((r) => ({ start: Number(r.start_time) / LABEL_SR, end: Number(r.end_time) / LABEL_SR, midi: Number(r.note) }));
 }
 // How many score notes an excerpt of `seconds` holds. This is "which part of the
@@ -264,10 +269,10 @@ function hear(samples, sr) {
   if (hfile) { mkdirSync(hdir, { recursive: true }); writeFileSync(hfile, JSON.stringify(heardOut)); }
   return heardOut;
 }
-function hearLive(samples, sr) {
+export function hearLive(samples, sr, a4 = A4) {
   const dir = flag('readings-cache', null);
   const cacheFile = dir && CACHE_ID ? join(dir, `${CACHE_ID}-${samples.length}-${sr}.json`) : null;
-  const segmenter = new NoteSegmenter({ a4: A4, ownRise: OWNRISE_ON, broadRise: BROADRISE_ON, ...segmentation() });
+  const segmenter = new NoteSegmenter({ a4, ownRise: OWNRISE_ON, broadRise: BROADRISE_ON, ...segmentation() });
   const heard = [];
   let readings = null;
   let live = false;
@@ -299,7 +304,7 @@ function hearLive(samples, sr) {
 }
 
 // The app's join, with the pairing built the way scan-view.js:alignByPitch builds it.
-function appClicks(played, score) {
+export function appClicks(played, score) {
   const heads = score.map((n, i) => ({ page: 0, x: i, y: 0, midi: n.midi }));
   const window = heads.map((head, id) => ({ ...head, id }));
   if (window.length < 2 || played.length < 2) return { direct: score.map(() => null), pairedNote: score.map(() => null), pairIdx: score.map(() => null), verdict: score.map(() => null), bridge: null, heads };
@@ -329,7 +334,7 @@ function appClicks(played, score) {
 // What the app clicks to: src/analysis/scan-sync.js:clickTimesOf, the SHIPPED
 // function (the notation view uses it). `--estimate off` is the old harness-side
 // linear interpolation, kept only so before/after can be run from one tree.
-function clicksFor(score, direct, bridge, heads, options) {
+export function clicksFor(score, direct, bridge, heads, options) {
   const positions = score.map((n, i) => (AXIS === 'index' ? i : n.onsetBeats));
   // --clickopts '{"trust":"all","chords":false}' reproduces the pre-round-2 click rules from the same tree.
   if (ESTIMATE && bridge) return clickTimesOf({ bridge, heads, positions, options: { ...(CLICKOPTS ?? {}), ...(options ?? {}) } });
@@ -493,7 +498,7 @@ function summarize(notes) {
 // ---------------------------------------------------------------------------
 // one recording
 // ---------------------------------------------------------------------------
-function loadRecording(id) {
+export function loadRecording(id) {
   const p = paths(id);
   // TARGET INSTRUMENT ONLY: the score is the label list of the instrument the user plays, not the
   // piano under it. Sorted by start so an excerpt (`excerptCount`) is a prefix of the music.
@@ -781,7 +786,7 @@ async function main() {
   const cmd = `npm run sync:click -- ${argv.join(' ')}`;
   log('CLICK ACCURACY on real recordings (MusicNet, CC-BY 4.0; each recording scored for its TARGET instrument only)');
   log(`reproduce: ${cmd}`);
-  log(`recordings: ${ids.map((id) => `${id}(${REC[id].group})`).join(' ')}   mode: ${NULLMODE ? `NULL ${NULLMODE}` : 'real'}${QUICK ? `   QUICK first ${QUICK_SECONDS} s` : '   full length'}   stretch x${STRETCH}   nearMiss ${NEARMISS}   a4 ${A4}   workers ${workers}`);
+  log(`recordings: ${ids.map((id) => `${id}(${REC[id].group})`).join(' ')}   mode: ${NULLMODE ? `NULL ${NULLMODE}` : 'real'}${QUICK ? `   QUICK first ${QUICK_SECONDS} s, EXCERPT KNOWN (score cut at that moment by the labels; tools/free-bench.mjs --quick gives the whole score)` : '   full length'}   stretch x${STRETCH}   nearMiss ${NEARMISS}   a4 ${A4}   workers ${workers}`);
   log('click time = scan-sync syncTake.timeOf(head).start over alignScore pairing of Analyzer{dual,hop512}+NoteSegmenter(instrument profile) notes; a note with no sound of its own is estimated by the shipped clickTimesOf. Labels: +/-50 ms is the floor of what is knowable.');
   const t0 = Date.now();
   const sub = (name) => join(out, name);
@@ -832,4 +837,4 @@ async function main() {
   log(`\nruntime ${summary.totalRuntimeSeconds.toFixed(0)} s   per-recording JSON + PNG in ${sub(NULLMODE ? `null-${NULLMODE}` : 'main')}`);
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+if (IS_CLI) main().catch((e) => { console.error(e); process.exit(1); });

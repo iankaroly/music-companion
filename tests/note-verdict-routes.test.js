@@ -78,9 +78,9 @@ describe('notation: one source of truth per note, the playing the press goes to'
     expect(notationVerdicts({ attempts, clicks, heard: TAKE, readings: READINGS }).get('n6').kind).toBe('none');
   });
 
-  // THE SAME RULE FOR EVERY ALIGNER. 'jumps' lives on w3-sync and is not on this branch yet: clicksFromAlignment takes
-  // an aligner it does not know as the old estimate, so this runs the old route under that name until the merge, and
-  // the path with jumps after it, with no edit.
+  // THE SAME RULE FOR EVERY ALIGNER. 'jumps' (jump-path.js, merged from w3-sync) runs the path itself here: before the
+  // merge clicksFromAlignment took the name it did not know as the old estimate, and the check below that the path's
+  // own answer (every playing in `times`) came back is what fails if it ever does again.
   for (const aligner of ['old', 'hybrid', 'jumps']) {
     it(`${aligner}: every judged note is judged on the sound its press starts at, and a note with no press on nothing`, () => {
       // the take skips beats 9-11 (nothing heard there), so the aligners have gaps to fill
@@ -89,6 +89,7 @@ describe('notation: one source of truth per note, the playing the press goes to'
       const audio = { samples: render(take, 0.3 + 17 * BEAT), sampleRate: RATE };
       const options = aligner === 'old' ? undefined : { aligner, audio, hybrid: { confirmRise: 0.1 }, heard: take };
       const clicks = clicksFromAlignment(attempts, options);
+      if (aligner === 'jumps') expect([...clicks.values()].every((c) => Array.isArray(c.times))).toBe(true);
       const v = notationVerdicts({ attempts, clicks, heard: take, readings: readingsFor(take) });
       let judged = 0;
       for (const a of attempts.filter((x) => (x.pass ?? 0) === 0)) {

@@ -5,6 +5,9 @@
 //            (score-view.js as it was)
 //   old      note-verdict.js with the old click route (clicksFromAlignment, no options)
 //   hybrid   note-verdict.js with the hybrid click route (the take's audio)
+//   jumps    note-verdict.js with the path that jumps (jump-path.js; the take's audio and every heard note, as
+//            score-view.js hands them), and jumps+a the same with `jumps: { attack: true }` (an option, not in the app's
+//            setting). `--no-jumps` leaves both out (they are the slow ones).
 // Per display: share of score notes coloured, |p90| of the coloured notes' cents against the truth (cents of the F0
 // track's median against the printed note), colour flips against the truth's colour, sharp drawn flat or the reverse,
 // and crosses drawn (urmp players play the printed notes: a cross where the truth's pitch is the printed one is false).
@@ -31,7 +34,8 @@ const A4 = 440;
 const srcHash = sourceHash();
 
 const tally = () => ({ notes: 0, coloured: 0, errs: [], flips: 0, wrongWay: 0, crosses: 0, falseCrosses: 0, byInst: new Map() });
-const T = { before: tally(), old: tally(), hybrid: tally() };
+const JUMPS = !argv.includes('--no-jumps');
+const T = { before: tally(), old: tally(), hybrid: tally(), ...(JUMPS ? { jumps: tally(), 'jumps+a': tally() } : {}) };
 const COLOURED = ['good', 'sharp', 'flat'];
 
 for (const f of readdirSync(DIR).filter((x) => x.endsWith('.json')).sort()) {
@@ -61,6 +65,14 @@ for (const f of readdirSync(DIR).filter((x) => x.endsWith('.json')).sort()) {
     old: notationVerdicts({ attempts, clicks: clicksFromAlignment(attempts), heard, features, family: profile, goodWithin: 8 }),
     hybrid: notationVerdicts({ attempts, clicks: clicksFromAlignment(attempts, { aligner: 'hybrid', audio: { samples, sampleRate: sr } }), heard, features, family: profile, goodWithin: 8 }),
   };
+  if (JUMPS) {
+    // every heard note, in time order: what score-view.js hands the path (the pairing's sounds and its leftovers)
+    const all = [...heard].filter((n) => Number.isFinite(n?.start)).sort((x, y) => x.start - y.start);
+    for (const [k, extra] of [['jumps', {}], ['jumps+a', { jumps: { attack: true } }]]) {
+      const clicks = clicksFromAlignment(attempts, { aligner: 'jumps', audio: { samples, sampleRate: sr }, heard: all, ...extra });
+      displays[k] = notationVerdicts({ attempts, clicks, heard, features, family: profile, goodWithin: 8 });
+    }
+  }
   const first = attempts.filter((a) => (a.pass ?? 0) === 0);
   for (const a of first) {
     const truth = truthOf.get(a.scoreNoteId);
@@ -81,7 +93,7 @@ for (const f of readdirSync(DIR).filter((x) => x.endsWith('.json')).sort()) {
     // before: the pairing's sound, its nearest-semitone cents, a cross on wrong / octave
     const p = a.played;
     add(T.before, p ? intonationHue(p.cents) : null, p ? p.cents : null, ['wrong', 'octave'].includes(a.verdict));
-    for (const k of ['old', 'hybrid']) {
+    for (const k of Object.keys(displays)) {
       const v = displays[k].get(a.scoreNoteId);
       add(T[k], COLOURED.includes(v?.kind) ? v.kind : null, v?.cents, ['wrong', 'octave'].includes(v?.kind));
     }

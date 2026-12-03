@@ -35,6 +35,11 @@ const check = (name, pass, detail = '') => {
   results.push(pass);
   console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail ? `  - ${detail}` : ''}`);
 };
+// ALIGNERS=old,hybrid (default) runs the notation checks once per aligner; SHOT_ALIGNER=old (default) is the one the
+// 1280 picture and the pill sweeps use. ALIGNERS=jumps SHOT_ALIGNER=jumps: the same checks and pictures on the path that
+// jumps (jump-path.js), which is an option of its own and not in the default run.
+const ALIGNERS = (process.env.ALIGNERS ?? 'old,hybrid').split(',').filter(Boolean);
+const SHOT = process.env.SHOT_ALIGNER ?? 'old';
 const settle = (ms = 300) => new Promise((r) => setTimeout(r, ms));
 const browser = await puppeteer.launch({ executablePath: SHELL, headless: true, args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'], protocolTimeout: 240000 });
 
@@ -128,7 +133,7 @@ async function notation(width, height, aligner) {
   return { page, got };
 }
 
-for (const aligner of ['old', 'hybrid']) {
+for (const aligner of ALIGNERS) {
   const { page, got } = await notation(390, 844, aligner);
   const hue = (c) => (Math.abs(c) < 8 ? 'good' : c > 0 ? 'sharp' : 'flat');
   const coloured = got.rows.filter((r) => ['good', 'sharp', 'flat'].includes(r.kind));
@@ -284,8 +289,8 @@ for (const aligner of ['old', 'hybrid']) {
   await page.close();
 }
 {
-  const { page } = await notation(1280, 900, 'old');
-  await page.screenshot({ path: `${OUT}/notation-old-1280.png` });
+  const { page } = await notation(1280, 900, SHOT);
+  await page.screenshot({ path: `${OUT}/notation-${SHOT}-1280.png` });
   await page.close();
 }
 
@@ -294,7 +299,7 @@ for (const aligner of ['old', 'hybrid']) {
 // Every notehead, every mark (✕, 8ve, ?, ○, ×n, timing) and the score's title, in the page's own pixels: the pill box
 // may touch none of them, for any note pressed, at phone and desktop width.
 async function pillSweepNotation(width, height) {
-  const { page } = await notation(width, height, 'old');
+  const { page } = await notation(width, height, SHOT);
   const res = await page.evaluate(async () => {
     const v = window.__view;
     const host = document.querySelector('#score-stage .osmd-page');

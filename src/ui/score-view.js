@@ -16,7 +16,7 @@ import { palette } from './theme.js';
 import { intonationBounds } from './chart-utils.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { reconcile } from '../analysis/score-map.js';
-import { clicksFromAlignment } from '../analysis/scan-sync.js';
+import { clicksFromAlignment, lookFor, pressesOf } from '../analysis/scan-sync.js';
 import { notationVerdicts, sayVerdict } from '../analysis/note-verdict.js';
 import { instrument } from '../analysis/instruments.js';
 import { sayAt } from './note-press.js';
@@ -414,10 +414,20 @@ export function paint(view, {
 
   // `pins` are the places the player set by hand (analysis/click-correction.js); the alignment is solved
   // around them, so a correction moves its neighbours too.
+  // The path that jumps reads the whole take again, so it is handed every sound of it: what the pairing left over may be a
+  // second playing. Its answer is where a press goes, and the presses of the painting before have to go first (a fix and its
+  // undo paint again, and a note can lose its time as well as get one).
+  const jumps = clickOptions?.aligner === 'jumps';
+  const jumpsHeard = jumps ? { heard: [...(aligned?.attempts ?? []).map((a) => a?.played), ...(aligned?.extras ?? [])].filter(Boolean).sort((a, b) => a.start - b.start) } : null;
   // Asked for even where nothing can be pressed (the reader paints without a picker): the colours are the press's
   // verdict, so they need the press's answer. Without clickOptions that is the old estimate, cheap and pure.
-  const clicks = clicksFromAlignment(aligned?.attempts, pins?.size ? { ...(clickOptions ?? {}), pins: pins.map ?? pins } : (clickOptions ?? undefined));
+  const clicks = clicksFromAlignment(aligned?.attempts, pins?.size ? { ...(clickOptions ?? {}), ...jumpsHeard, pins: pins.map ?? pins } : (clickOptions ? { ...clickOptions, ...jumpsHeard } : undefined));
   view.clicks = onPickNote ? clicks : new Map();
+  view.presses?.abort();
+  view.presses = jumps ? new AbortController() : null;
+  const listening = view.presses ? { signal: view.presses.signal } : undefined;
+  // a note it found nobody played is played from nowhere, and the player can still say where it is
+  const lookAt = jumps && onFixNote ? lookFor([...map.keys()], view.clicks, (id) => aligned?.latest?.get(id)?.played?.start) : null;
   // Every sound of the take, the pairing's leftovers too: the click route may put a press on one of them.
   const heard = [...new Set([...(aligned?.attempts ?? []).map((a) => a?.played), ...(aligned?.extras ?? [])])]
     .filter((n) => Number.isFinite(n?.start)).sort((a, b) => a.start - b.start);
@@ -432,7 +442,7 @@ export function paint(view, {
   if (onPickNote && !comparison) publishPageVerdicts(verdicts);
   // The played note nearest an estimated moment: the report keys its close-up
   // on a played note, and the moment itself rides alongside as `atTime`.
-  const playedNotes = (aligned?.attempts ?? []).map((a) => a.played).filter(Boolean);
+  const playedNotes = jumpsHeard?.heard ?? (aligned?.attempts ?? []).map((a) => a.played).filter(Boolean);
   const nearestPlayed = (t) => {
     let best = null; let bestDistance = Infinity;
     for (const note of playedNotes) {
@@ -496,7 +506,19 @@ export function paint(view, {
     const uncertain = !!click?.uncertain && !!onFixNote;
     const pinned = !!click?.pinned;
     const moment = estimated || pinned;
-    if (onPickNote && (moment || attempt?.played)) {
+    // with the path that jumps (analysis/jump-path.js) the click says what was played, not the pairing: every playing of the
+    // note in turn, and a note it found nobody played is not a press, whatever the pairing gave it
+    const presses = onPickNote && jumps ? pressesOf(click, playedNotes) : null;
+    let press = 0;
+    const fix = (start) => onFixNote({
+      scoreNoteId, start, pinned, played: nearestPlayed(start),
+      label: `${attempt?.score?.measure != null ? `Bar ${attempt.score.measure}, ` : ''}${attempt?.score?.midi != null ? midiToName(attempt.score.midi) : 'this note'}`,
+    });
+    if (presses) { // painted again: what the painting before said about this note may no longer be so
+      element.removeAttribute('data-refused'); element.removeAttribute('data-estimated');
+      element.style.opacity = ''; element.style.cursor = '';
+    }
+    if (onPickNote && (presses ? presses.length : moment || attempt?.played)) {
       element.style.cursor = 'pointer';
       if (estimated) {
         element.setAttribute('data-estimated', 'true');
@@ -516,17 +538,21 @@ export function paint(view, {
       element.addEventListener('click', (e) => {
         e.stopPropagation();
         tell(element, verdicts.get(scoreNoteId), attempt);
-        if (moment) onPickNote({ ...(attempt ?? {}), played: nearestPlayed(click.start) }, { atTime: click.start, estimated: true });
+        if (presses) {
+          const { at, sound } = presses[press++ % presses.length];
+          if (sound) onPickNote({ ...(attempt ?? {}), played: sound });
+          else onPickNote({ ...(attempt ?? {}), played: nearestPlayed(at) }, { atTime: at, estimated: true });
+        } else if (moment) onPickNote({ ...(attempt ?? {}), played: nearestPlayed(click.start) }, { atTime: click.start, estimated: true });
         else onPickNote(attempt);
         // The second half of the fix is the player's: the page has said where it THINKS the note is.
-        if ((uncertain || pinned) && onFixNote) {
-          const bar = attempt?.score?.measure;
-          onFixNote({
-            scoreNoteId, start: click.start, pinned, played: nearestPlayed(click.start),
-            label: `${bar != null ? `Bar ${bar}, ` : ''}${attempt?.score?.midi != null ? midiToName(attempt.score.midi) : 'this note'}`,
-          });
-        }
-      });
+        if ((uncertain || pinned) && onFixNote) fix(click.start);
+      }, listening);
+    } else if (lookAt?.has(scoreNoteId)) {
+      element.style.cursor = 'pointer';
+      element.setAttribute('data-refused', 'true');
+      element.setAttribute('role', 'img');
+      element.setAttribute('aria-label', `${label ? `${label}, ` : ''}not found in the recording, tap to set it`);
+      element.addEventListener('click', (e) => { e.stopPropagation(); fix(lookAt.get(scoreNoteId)); }, listening);
     }
 
     // Measured against the page the notehead is ON, not against the stack of
