@@ -114,21 +114,21 @@ describe('one path with jumps (jump-path.js)', () => {
     for (const i of range(19, 40)) expect(clicks[i].start).toBeNull();
   });
 
-  it('wrong notes in twos and threes: the path keeps its place through them, and each wrong one is where its sound began', () => {
+  it('`wrong` (an option, off): wrong notes in twos and threes: the path keeps its place through them, and each wrong one is where its sound began', () => {
     // a semitone too high, in clusters; nothing else wrong
     const wrong = new Set([6, 7, 14, 15, 16, 22, 23, 30, 31, 32]);
     const played = play(range(0, 40)).map((p) => (wrong.has(p.i) ? { ...p, midi: p.midi + 1 } : p));
-    const clicks = solve(played);
+    const clicks = solve(played, { options: { jumps: { minRun: 3, gap: { confirmRise: 0.1 }, wrong: 2.5 } } });
     for (const p of played) expect(Math.abs(clicks[p.i].start - p.start)).toBeLessThan(0.1);
     // without the wrong-note step the path jumps away from every cluster and leaves the notes in it without a time
     const before = solve(played, { options: { jumps: { minRun: 3, gap: { confirmRise: 0.1 }, wrong: null } } });
     expect([...wrong].filter((i) => before[i].start === null).length).toBeGreaterThanOrEqual(6);
   });
 
-  it('wrong notes one at a time: each is placed on its own sound, not on the note after it', () => {
+  it('`wrong` (an option, off): wrong notes one at a time: each is placed on its own sound, not on the note after it', () => {
     const wrong = new Set([3, 7, 11, 15, 23, 27, 31, 35]);
     const played = play(range(0, 40)).map((p) => (wrong.has(p.i) ? { ...p, midi: p.midi + 1 } : p));
-    const clicks = solve(played);
+    const clicks = solve(played, { options: { jumps: { minRun: 3, gap: { confirmRise: 0.1 }, wrong: 2.5 } } });
     for (const p of played.filter((x) => wrong.has(x.i))) expect(Math.abs(clicks[p.i].start - p.start)).toBeLessThan(0.05);
     const before = solve(played, { options: { jumps: { minRun: 3, gap: { confirmRise: 0.1 }, wrong: null } } });
     expect(played.filter((p) => wrong.has(p.i) && !(Math.abs(before[p.i].start - p.start) < 0.05)).length).toBeGreaterThanOrEqual(4);
@@ -362,7 +362,7 @@ describe('the option, in scan-sync.js and the app', () => {
     const samples = render(played);
     const heard = played.map(({ midi, start, end }) => ({ midi, start, end: end - 0.02, cents: 0 }));
     const nothing = (h, n) => n.map(() => ({ start: null, estimated: true }));
-    const of = (inRun) => jumpClicks({ samples, sampleRate: RATE, notes: NOTES, heard, baseline: nothing(heard, NOTES), baselineOf: nothing, options: { minRun: 3, inRun } }).clicks;
+    const of = (fillNull) => jumpClicks({ samples, sampleRate: RATE, notes: NOTES, heard, baseline: nothing(heard, NOTES), baselineOf: nothing, options: { minRun: 3, fillNull } }).clicks;
     const on = of(true);
     for (const p of played) expect(near(on[p.i].times, p.start)).toBe(true);
     expect(range(5, 19).every((i) => on[i].estimated)).toBe(true);

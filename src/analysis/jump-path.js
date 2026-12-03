@@ -8,8 +8,8 @@
 //      "stopped at note e" (silence, noise, a sound that is not the score) and "not on the score at all". It may stay, go on
 //      to the next note, step over one, stop and carry on, or JUMP: a short one (back or forward, `near`) or a long one
 //      (`jump`). It may begin and end at any note. Pitch order decides: no note is charged for how long it lasts.
-//      A note may also be played WRONG (`wrong`): the path goes on to it where the segmenter heard some other sound begin, so
-//      a wrong note or three keep the path in its place instead of sending it off to another copy of the passage.
+//      With `wrong` set, a note may also be played WRONG: the path goes on to it where the segmenter heard some other sound
+//      begin, so a wrong note or three keep the path in its place instead of sending it off elsewhere (off by default).
 //   2. What moves it: the frame evidence of the note's pitches, what the segmenter heard (a weak vote: the frames are the
 //      better witness), and above all whether that evidence RISES where the path turns to a note. Going on to a note that
 //      does not begin costs more than it pays, which is what stops the path from running through notes nobody played.
@@ -44,9 +44,12 @@ export const JUMP_DEFAULTS = Object.freeze({
   nearSpan: 96,
   jump: 80,          // a longer one: under this the wrong notes of one take (mn-wrong-2222) sent it to another copy of the passage
   startAt: 6,        // beginning anywhere but at the first note
-  wrong: 2.5,        // a note played at another pitch (a wrong note) costs what stepping over one costs, on top of going on to
-                     // it; it pays for a sound that begins there, of any pitch. Above onset - advance, so a chain of wrong notes
-                     // never pays by itself. null = no wrong notes (the path before 2026-12-02: it jumped away from a cluster of them)
+  wrong: null,       // OFF. A number turns on WRONG NOTES: a note played at another pitch costs this (2.5 = what stepping over one
+                     // costs) on top of going on to it, and pays for a sound the segmenter heard begin there, of any pitch. Above
+                     // onset - advance, so a chain of wrong notes never pays by itself. MEASURED (wave 3 sync REPORT.md) with 2.5:
+                     // the reviewer's synthetic takes with 30/40/50% wrong notes 85/52/35 -> 93/88/75% placed right (hybrid
+                     // 93/89/82), but --control wrong lets another piece through (null rate mn-plain 100 -> 91.7, urmp 89.4 ->
+                     // 81.6) and design mix/repeat/skip/rubato/silence lose 0.3-0.9 RIGHT0, so it stays an option.
   wrongShare: 0.5,   // a run, or a take, with more wrong notes than right ones is not believed: pitch order no longer says which is which
   // belief
   takeQuality: 1.45, runQuality: 0.7, minRun: 6, shortQuality: 1.2,
@@ -65,6 +68,8 @@ export const JUMP_DEFAULTS = Object.freeze({
   trustMin: 0.4,     // how much the written length still says then (1 = all)
   strayNear: 0.12,   // ... and a heard note this near (s) to the path is then an anchor, whatever the beat line says
   inRun: true,       // an estimated time outside its run's stretch of the recording is replaced by the path's moment
+  fillNull: true,    // ... and so is no time at all, where most of what was heard in the run is what the path says
+  fillTold: 0.5,     // (a majority: another piece believed by mistake had its nulls turned into times, --control wrong)
   attack: false,     // true (or attack-snap.js options): a placed note that came out of near silence is put on its own attack (gap-path.js `attack`)
   gap: {},           // options of gap-path.js
 });
@@ -382,7 +387,7 @@ function nominalOf(run, events, when, shift) {
 
 // The times of a run, from its own piece of the score and its own piece of the recording: pairing, estimate and gap path
 // exactly as a take of that piece alone would get them.
-function solveRun({ run, events, notes, heard, F, at, samples, sampleRate, baselineOf, pins, o, whole }) {
+function solveRun({ run, events, notes, heard, F, at, samples, sampleRate, baselineOf, pins, o, whole, said = 1 }) {
   const ids = [];
   for (let e = run.first; e <= run.last; e++) ids.push(...events[e].notes);
   ids.sort((a, b) => a - b);
@@ -410,7 +415,8 @@ function solveRun({ run, events, notes, heard, F, at, samples, sampleRate, basel
     if (Number.isFinite(pin) && (whole || (pin >= run.from - o.lead && pin < run.to))) { baseline[k] = { start: pin, estimated: false }; return; }
     const b = baseline[k];
     const e = eventOf.get(i);
-    if (o.inRun && b?.estimated && e >= e0 && e <= e1 && (!Number.isFinite(b.start) || b.start < lo || b.start > hi)) baseline[k] = { start: moment[e - run.first], estimated: true };
+    const off = Number.isFinite(b?.start) ? o.inRun && (b.start < lo || b.start > hi) : o.fillNull && said >= o.fillTold;
+    if (b?.estimated && e >= e0 && e <= e1 && off) baseline[k] = { start: moment[e - run.first], estimated: true };
     if (t === undefined) return;
     const p = pairs[k]?.paired;
     if (o.anchorNear && Number.isFinite(p) && Math.abs(p - t - o.anchorAt) <= o.anchorNear) baseline[k] = { start: p, estimated: false };
@@ -466,7 +472,9 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   };
   const found = notes.map(() => []);
   for (const run of runs) {
-    const part = solveRun({ run, events, notes, heard, F, at: path.at, samples, sampleRate, baselineOf, pins, o: how, whole: whole ? baseline : null });
+    // what the segmenter heard in this run's stretch is mostly what the path says (`told` of this run alone)
+    const said = told({ ...path, visits: run.visits }, heard.filter((n) => n.start >= run.from - o.lead && n.start < run.to), pitchesOf);
+    const part = solveRun({ run, events, notes, heard, F, at: path.at, samples, sampleRate, baselineOf, pins, o: how, whole: whole ? baseline : null, said });
     const silent = unheard(path, run, o);
     const event = new Map();
     for (const e of silent) for (const i of events[e].notes) event.set(i, e);
