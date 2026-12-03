@@ -357,7 +357,7 @@ describe('the option, in scan-sync.js and the app', () => {
     expect(outside(of({ inRun: false }))).toBeGreaterThan(0);
   });
 
-  it('a believed run whose own pairing found nothing: its notes get the path\'s moments, marked as guesses, not nothing', () => {
+  it('`fillNull` (an option, off): a believed run whose own pairing found nothing: its notes get the path\'s moments, marked as guesses, not nothing', () => {
     const played = play([...range(4, 20), -1, ...range(4, 20)]);
     const samples = render(played);
     const heard = played.map(({ midi, start, end }) => ({ midi, start, end: end - 0.02, cents: 0 }));

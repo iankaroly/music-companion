@@ -68,8 +68,9 @@ export const JUMP_DEFAULTS = Object.freeze({
   trustMin: 0.4,     // how much the written length still says then (1 = all)
   strayNear: 0.12,   // ... and a heard note this near (s) to the path is then an anchor, whatever the beat line says
   inRun: true,       // an estimated time outside its run's stretch of the recording is replaced by the path's moment
-  fillNull: true,    // ... and so is no time at all, where most of what was heard in the run is what the path says
-  fillTold: 0.5,     // (a majority: another piece believed by mistake had its nulls turned into times, --control wrong)
+  fillNull: false,   // OFF. true: no time at all is replaced too, where most (fillTold) of what was heard in the run is what the
+  fillTold: 0.5,     // path says. MEASURED (wave 3 sync REPORT.md): short loops on MusicNet gain (mn-x8-8 press ok +7, x3-8 +13) but
+                     // --control wrong on urmp lets another piece through (null 89.4 -> 88.1): the told gate does not tell them apart.
   attack: false,     // true (or attack-snap.js options): a placed note that came out of near silence is put on its own attack (gap-path.js `attack`)
   gap: {},           // options of gap-path.js
 });
