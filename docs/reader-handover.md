@@ -6813,3 +6813,27 @@ urmp 79.1/87.2 -> 88.7/91.6, expressive-written 76.0/78.9 -> 81.5/83.0, expressi
 about -0.5 on MusicNet (labels 25-40 ms early) and +6.5 on urmp. urmp-12-3-vc still 79.4 -> 71.5. Loops (aligner-a review benches):
 u-* RIGHT0 +3..+9, mn-* within 0.5. Leak 0 of 185195; wrong-piece nulls unchanged (100% mn-*, 89.4% urmp). Off by default.
 Not tuned for jumps: the attack and short numbers are wave 2's, tuned under the hybrid.
+
+JUMPS OPTIONS, ROUND 2 (w3-sync, 2026-12-03; numbers in ~/data/sync-bench/wave3/sync/REPORT.md "round 2"). What each option of
+`jumps` (JUMP_DEFAULTS in jump-path.js) does:
+- `inRun` (ON): an ESTIMATED time that falls outside its run's stretch of the recording (a run's own pairing from few pairs can put
+  notes seconds past the end of the take) is replaced by the path's own moment for that note, marked estimated. Design within 0.1.
+- `fillNull` (OFF): a believed run whose own pairing found NOTHING (every note null; a loop of 8 over accompaniment) gives its
+  notes the path's moments, marked estimated. Short MusicNet loops gain (mn-x8-8 press ok +7, x3-8 +13) but it gives times to
+  another piece wherever such a piece is believed: --control wrong urmp null 89.4 -> 88.1, loop-bench wrong control u-* 0.4-3.8
+  lower. No gate was found: the runs it fills on wrong-piece audio (329 on the urmp control, 646 on the loop control) and on real
+  loops (183) have the same spread of run quality (0.7-1.9) and of `told` (0.4-1.0). Dead end as it stands.
+- `wrong` (OFF; 2.5 turns it on): a wrong-note state, "a sound began here at another pitch". Anywhere in the path (round 1) it
+  lifted synthetic 40%-wrong takes 52 -> 88% placed right but let another piece through (null mn-plain 100 -> 92.7, urmp 89.4 ->
+  82.6). Since round 2 it is a SECOND reading that may only redraw runs the plain reading already believes (`withWrong`): a run
+  of it replaces the believed runs it holds if it is believed on its right notes alone at `shortQuality`, has no more wrong notes
+  than right, accounts for as many sounds, is believed more than they were, is cut to their written notes (never reaches past
+  them), and takes no time another believed run accounts for. The cut and the time rule each closed a leak found on a
+  --control wrong run (urmp; loop bench u-x3-30). With all of it, wrong-piece null counts are identical to
+  `wrong` off on all four wrong controls (design mn-*/urmp, both loop benches), leak 0, design within 0.25 (x2 sets lose up to
+  0.24). Cost of that safety: synthetic 40/50% wrong 52/35 -> 66/52 (not 88/76). Stays OFF: the real loop benches do not move
+  (no real loop has many wrong notes), and the round's done rule asked for them to improve.
+- `attack` (OFF): a placed note out of near silence is put on its own attack. Its MusicNet RIGHT0 gain (+0..+0.8) is a DELAY,
+  not a gain: raw @50 (nothing removed, as the app plays it) falls 0.2-1.0 on every MusicNet set, whose labels sit 25-40 ms early.
+  The real gain is on urmp and expressive-violin (re-run round 2, jumps -> jumps+attack: RIGHT0 +3.6..+9.6, raw @50 +3.4..+6.6).
+- `gap: null` means the gap path's defaults (it threw before round 2).

@@ -8,8 +8,9 @@
 //      "stopped at note e" (silence, noise, a sound that is not the score) and "not on the score at all". It may stay, go on
 //      to the next note, step over one, stop and carry on, or JUMP: a short one (back or forward, `near`) or a long one
 //      (`jump`). It may begin and end at any note. Pitch order decides: no note is charged for how long it lasts.
-//      With `wrong` set, a note may also be played WRONG: the path goes on to it where the segmenter heard some other sound
-//      begin, so a wrong note or three keep the path in its place instead of sending it off elsewhere (off by default).
+//      With `wrong` set, a second reading lets a note be played WRONG: the path goes on to it where the segmenter heard some
+//      other sound begin, so a wrong note or three keep the path in its place instead of sending it off elsewhere. That
+//      reading may only redraw what the first one already believes (`withWrong`; off by default).
 //   2. What moves it: the frame evidence of the note's pitches, what the segmenter heard (a weak vote: the frames are the
 //      better witness), and above all whether that evidence RISES where the path turns to a note. Going on to a note that
 //      does not begin costs more than it pays, which is what stops the path from running through notes nobody played.
@@ -46,11 +47,13 @@ export const JUMP_DEFAULTS = Object.freeze({
   startAt: 6,        // beginning anywhere but at the first note
   wrong: null,       // OFF. A number turns on WRONG NOTES: a note played at another pitch costs this (2.5 = what stepping over one
                      // costs) on top of going on to it, and pays for a sound the segmenter heard begin there, of any pitch. Above
-                     // onset - advance, so a chain of wrong notes never pays by itself. MEASURED (wave 3 sync REPORT.md) with 2.5:
-                     // the reviewer's synthetic takes with 30/40/50% wrong notes 85/52/35 -> 93/88/75% placed right (hybrid
-                     // 93/89/82), but --control wrong lets another piece through (null rate mn-plain 100 -> 91.7, urmp 89.4 ->
-                     // 81.6) and design mix/repeat/skip/rubato/silence lose 0.3-0.9 RIGHT0, so it stays an option.
-  wrongShare: 0.5,   // a run, or a take, with more wrong notes than right ones is not believed: pitch order no longer says which is which
+                     // onset - advance, so a chain of wrong notes never pays by itself. Only inside runs already believed
+                     // without it (`withWrong`). MEASURED round 2 (wave 3 sync REPORT.md), 2.5: --control wrong null counts
+                     // identical on all four wrong controls (mn-* 100%, urmp 11568 of 12945, both loop benches); design
+                     // within 0.25 of off on every set (x2 sets lose up to 0.24); synthetic 40/50% wrong 52/35 -> 66/52%
+                     // placed right; real loop benches flat, so it stays off. Anywhere in the path (round 1) it was 88/76%
+                     // but let another piece through (null mn-plain 100 -> 92.7, urmp 89.4 -> 82.6).
+  wrongShare: 0.5,   // a run with more wrong notes than right ones is not believed: pitch order no longer says which is which
   // belief
   takeQuality: 1.45, runQuality: 0.7, minRun: 6, shortQuality: 1.2,
   nearAgain: 6,      // the take is read a second time with short jumps at this price (a short passage over and over), and
@@ -238,11 +241,13 @@ export function jumpPath({ F, events, heard = [], samples, sampleRate, options =
   const tOf = (sec) => Math.round(((sec - F.frameSeconds / 2) / F.hop - (step - 1) / 2) / step);
   const { ems, rises, cls, anyRise, silent } = evidenceOf({ F, events, heard, samples, sampleRate, o, step, T, at, tOf });
   const E = { ems, rises, cls, anyRise, silent, M, T };
-  let { visits, score } = viterbi({ ...E, o, scale: 1 });
+  // the reading every take gets has no wrong notes; `wrong` is a second reading, asked only inside what this one believes
+  const plain = o.wrong == null ? o : { ...o, wrong: null };
+  let { visits, score } = viterbi({ ...E, o: plain, scale: 1 });
   let sounding = 0; let n = 0;
   for (const v of visits) { sounding += v.to - v.from + 1; if (v.how !== 5) n++; }
   const scale = Math.max(o.scaleMin, Math.min(1, (o.noteFrames * n) / Math.max(1, sounding)));
-  if (scale < 0.95) ({ visits, score } = viterbi({ ...E, o, scale }));
+  if (scale < 0.95) ({ visits, score } = viterbi({ ...E, o: plain, scale }));
   // the same evidence read again with other prices
   const again = (more) => ({ ...path, ...viterbi({ ...E, o: { ...o, ...more }, scale }) });
   const path = { visits, at, tOf, ems, cls, rises, anyRise, T, score, scale, hop: F.hop * step, again };
@@ -282,16 +287,10 @@ function believe(path, runs, o, heard, pitchesOf) {
   const top = new Float32Array(path.T);
   for (const em of path.ems) for (let t = 0; t < path.T; t++) if (em[t] > top[t]) top[t] = em[t];
   let sum = 0; let all = 0;
-  let wrong = 0;
+  // (no reading this is asked about has wrong notes: those are weighed by `ownRun`, inside runs believed here)
   for (const run of runs) {
-    let em = 0; let best = 0; let rise = 0; let thin = 0; let n = 0; let w = 0;
+    let em = 0; let best = 0; let rise = 0; let thin = 0; let n = 0;
     for (const v of run.visits) {
-      // A WRONG NOTE says the player was here, not that this is the piece: it began (a sound started where the path turned to
-      // it) and it is thin (not this note's pitch), and its frames are left out of the evidence either way. MEASURED on the
-      // reviewer's synthetic takes (wave 3, sync REPORT.md): weighed like any note, a take with 40% wrong notes was refused
-      // whole 6 times in 12; left out of the counts altogether, another tune's notes came back null less often (60 notes: 67%
-      // against 70% counted as here; 73% with `wrong` off).
-      if (v.wrong) { w++; n++; thin++; rise += path.anyRise[v.from]; continue; }
       let m = 0;
       for (let t = v.from; t <= v.to; t++) { m += path.ems[path.cls[v.e]][t]; best += top[t]; }
       em += m;
@@ -299,19 +298,106 @@ function believe(path, runs, o, heard, pitchesOf) {
       n++; rise += path.rises[path.cls[v.e]][v.from];
       if (m < 0) thin++;
     }
-    run.quality = best > 0 && n && w <= o.wrongShare * n ? rise / n + em / best - thin / n : 0;
-    sum += run.quality * n; all += n; wrong += w;
-    run.count = n - w; // notes heard at their own pitch
+    run.quality = best > 0 && n ? rise / n + em / best - thin / n : 0;
+    sum += run.quality * n; all += n;
+    run.count = n;
   }
   const said = told(path, heard, pitchesOf);
   const quality = (all ? sum / all : 0) + said;
-  if (quality < o.takeQuality || wrong > o.wrongShare * all) return { kept: [], quality };
+  if (quality < o.takeQuality) return { kept: [], quality };
   const good = runs.filter((r) => r.quality >= o.runQuality);
   const long = good.filter((r) => r.count >= o.minRun);
   // a run too short to be believed by itself is, as another playing of what one that is long enough has played
   const kept = good.filter((r) => r.count >= o.minRun || (r.count >= 3 && r.quality >= o.shortQuality && long.some((x) => x.first <= r.first && r.last <= x.last)));
   // a bar or two over and over may have no run that long: then the ones there are
   return { kept: kept.length ? kept : runs.length === 1 ? runs : good.filter((r) => r.count >= 3), quality };
+}
+
+// A RUN OF THE READING WITH WRONG NOTES, believed on its RIGHT notes alone: rise, evidence and thinness of the visits at the
+// note's own pitch, as `believe` weighs any run; the wrong ones say nothing for it. Wrong notes at either end are cut off:
+// with no right note beyond them nothing says they belong to this run; so is what lies outside the written notes lo..hi.
+// Returns the run trimmed, with `own` (0 to 2), `count` (right notes) and `w` (wrong ones), or null.
+function ownRun(path, run, top, lo = 0, hi = Infinity) {
+  const isNote = (v) => v.how !== 5;
+  let a = 0; let b = run.visits.length - 1;
+  const out = (v) => v.wrong || !isNote(v) || v.e < lo || v.e > hi;
+  while (a <= b && out(run.visits[a])) a++;
+  while (b >= a && out(run.visits[b])) b--;
+  if (a > b) return null;
+  const visits = run.visits.slice(a, b + 1);
+  let em = 0; let best = 0; let rise = 0; let thin = 0; let n = 0; let w = 0;
+  for (const v of visits) {
+    if (v.wrong) { w++; continue; }
+    let m = 0;
+    for (let t = v.from; t <= v.to; t++) { m += path.ems[path.cls[v.e]][t]; best += top[t]; }
+    em += m;
+    if (!isNote(v)) continue;
+    n++; rise += path.rises[path.cls[v.e]][v.from];
+    if (m < 0) thin++;
+  }
+  const first = visits[0]; const last = visits[visits.length - 1];
+  return {
+    first: first.e, last: last.e, from: path.at(first.from), to: path.at(last.to), visits,
+    own: best > 0 && n ? rise / n + em / best - thin / n : 0, count: n, w,
+  };
+}
+
+// The written notes a run has at their own pitch and sounding (the path on them, their evidence for them): each once.
+function soundingIn(path, runs) {
+  const out = new Set();
+  for (const run of runs) {
+    for (const v of run.visits) {
+      if (v.wrong || v.how === 5) continue;
+      let m = 0;
+      for (let t = v.from; t <= v.to; t++) m += path.ems[path.cls[v.e]][t];
+      if (m >= 0) out.add(v.e);
+    }
+  }
+  return out.size;
+}
+
+// WRONG NOTES, ONLY WHERE THE TAKE IS ALREADY BELIEVED. A wrong-note state anywhere lets another piece through: a path of
+// chance right notes bridged by "wrong" ones is a path through anything (wave 3 sync REPORT.md: --control wrong null rate
+// mn-plain 100 -> 92.7, urmp 89.4 -> 82.6). So the reading without wrong notes decides WHETHER and WHERE the take is this
+// piece, as it always has, and the reading with them may only redraw a stretch inside that. A run of it replaces the believed
+// runs it holds when
+//   - it is believed on its own right notes as strictly as a run that needs help is (`shortQuality`, `minRun`),
+//   - it has no more wrong notes than right ones (`wrongShare`),
+//   - it accounts for at least as many sounds as they did together (a right note sounding, or a wrong one, which began where
+//     a sound began; against their notes sounding),
+//   - and it is believed more than they were (a wrong note the plain reading ran through is a thin note there).
+// It is cut to their written notes and may not take time that another believed run accounts for: each of those two closed a
+// leak found on a --control wrong run (REPORT.md round 2). A take refused whole stays refused whole; a run that meets a
+// believed one without holding it changes nothing.
+function withWrong(first, kept, o) {
+  const B = first.again({ wrong: o.wrong });
+  const top = new Float32Array(B.T);
+  for (const em of B.ems) for (let t = 0; t < B.T; t++) if (em[t] > top[t]) top[t] = em[t];
+  let out = [...kept];
+  let used = 0;
+  const tol = 0.25; // seconds: a believed run's ends may sit a step or two outside the run that holds it
+  for (const run of runsOf(B)) {
+    if (!run.visits.some((v) => v.wrong)) continue; // no wrong note: nothing the plain reading could not say
+    // the believed runs it meets, and the run cut to the written notes between their first and their last: it may redraw
+    // what they hold and join them up, never reach past them (another piece's recording, believed in part against the score
+    // of urmp-10-1-tpt in --control wrong, was carried on twelve written notes further)
+    const meets = (a, b) => a.from <= b.to && a.to >= b.from && a.first <= b.last && a.last >= b.first;
+    const inside = out.filter((a) => meets(a, run));
+    if (!inside.length) continue;
+    const b = ownRun(B, run, top, Math.min(...inside.map((a) => a.first)), Math.max(...inside.map((a) => a.last)));
+    if (!b || !b.w || b.own < o.shortQuality || b.count < o.minRun || b.w > o.wrongShare * (b.count + b.w)) continue;
+    if (!inside.every((a) => meets(a, b) && a.from >= b.from - tol && a.to <= b.to + tol)) continue;
+    // nor take a stretch of the recording that a believed run of other notes already accounts for: one moment is one place in
+    // the score (--control wrong on the loop bench: another recording against u-x3-30-urmp-24-3-va-0.3, two believed runs of
+    // chance matches joined across the time of five others, 6 of 90 notes given a time -> 90)
+    if (out.some((a) => !inside.includes(a) && a.from < b.to - tol && a.to > b.from + tol)) continue;
+    const held = inside.reduce((x, a) => x + a.count, 0);
+    if (soundingIn(B, [b]) + b.w < soundingIn(B, inside)) continue;
+    if (b.own <= inside.reduce((x, a) => x + a.quality * a.count, 0) / Math.max(1, held)) continue;
+    out = [...out.filter((a) => !inside.includes(a)), { ...b, quality: b.own }].sort((x, y) => x.from - y.from);
+    used++;
+  }
+  return { runs: out, used, path: B };
 }
 
 // The share of the heard time (of sounds of 50 ms and more) during which the path is on a note of that pitch. Nothing heard
@@ -447,6 +533,7 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   for (const ev of events) ev.pitchRows = [...new Set(ev.notes.map((i) => row.get(notes[i].midi)))];
   let path = jumpPath({ F, events, heard, samples, sampleRate, options: o });
   if (!path) return { clicks: none(), stats: { runs: [] } };
+  const first = path;
   const pitchesOf = (e) => events[e].pitchRows.map((r) => F.midis[r]);
   let runs = runsOf(path);
   let { kept, quality } = believe(path, runs, o, heard, pitchesOf);
@@ -462,6 +549,11 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
     if (says.kept.length && says.quality > (kept.length ? quality + o.againGain : o.againAlone)) { path = other; runs = its; ({ kept, quality } = says); }
   }
   if (!kept.length) return { clicks: none(), stats: { runs: [], quality, score: path.score } };
+  let wrongRuns = 0;
+  if (o.wrong != null) {
+    const w = withWrong(first, kept, o);
+    if (w.used) { kept = w.runs; path = w.path; wrongRuns = w.used; }
+  }
   runs.splice(0, runs.length, ...kept);
   const whole = runs.length === 1 && runs[0].first <= o.slack && runs[0].last >= events.length - 1 - o.slack;
   if (whole) { runs[0].first = 0; runs[0].last = events.length - 1; }
@@ -471,7 +563,8 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   const how = {
     ...o,
     anchorNear: free > 0.5 ? o.strayNear : 0,
-    gap: { ...o.gap, attack: o.gap.attack ?? o.attack, trust: 1 - (1 - o.trustMin) * free },
+    // `gap: null` means the defaults (as it does to gap-path.js itself), not a crash
+    gap: { ...(o.gap ?? {}), attack: o.gap?.attack ?? o.attack, trust: 1 - (1 - o.trustMin) * free },
   };
   const found = notes.map(() => []);
   for (const run of runs) {
@@ -491,5 +584,5 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
     const pick = list[0];
     return { ...pick, times: list.map((c) => c.start) };
   });
-  return { clicks, stats: { runs: runs.map(({ visits, ...r }) => ({ ...r, events: visits.length })), stray, quality, score: path.score } };
+  return { clicks, stats: { runs: runs.map(({ visits, ...r }) => ({ ...r, events: visits.length })), stray, quality, score: path.score, wrongRuns } };
 }

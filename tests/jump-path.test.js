@@ -134,6 +134,58 @@ describe('one path with jumps (jump-path.js)', () => {
     expect(played.filter((p) => wrong.has(p.i) && !(Math.abs(before[p.i].start - p.start) < 0.05)).length).toBeGreaterThanOrEqual(4);
   });
 
+  // A fixed generator, and tunes made of the score's own pitches in another order (the same generator every time).
+  const lcg = (seed) => { let x = seed; return () => { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; }; };
+  const otherTune = (seed, n) => { const r = lcg(seed); return Array.from({ length: n }, () => MIDIS[Math.floor(r() * MIDIS.length)]); };
+
+  it('`wrong` (an option, off): about three notes in ten wrong, a semitone up or a tone down: a press on any note plays it, right or wrong', () => {
+    const r = lcg(31);
+    const wrong = new Set(range(0, 40).filter(() => r() < 0.3));
+    const played = play(range(0, 40), () => 0.25).map((p) => (wrong.has(p.i) ? { ...p, midi: p.midi + (r() < 0.5 ? 1 : -2) } : p));
+    const plays = (clicks) => played.filter((p) => clicks[p.i].start !== null && Math.abs(clicks[p.i].start - p.start) < 0.1).length;
+    // 36 of 40 with, 23 without. Also 23 while the wrong-note reading had to hear as many notes sounding at their own pitch as
+    // the believed runs it replaces with its wrong notes not counted as sounds it accounts for.
+    expect(plays(solve(played, { options: { jumps: { minRun: 3, gap: { confirmRise: 0.1 }, wrong: 2.5 } } }))).toBeGreaterThanOrEqual(34);
+    expect(plays(solve(played, { options: { jumps: { minRun: 3, gap: { confirmRise: 0.1 } } } }))).toBeLessThanOrEqual(26);
+  });
+
+  it('`wrong` counts only inside a run already believed without it: another tune refused without wrong notes is refused with them', () => {
+    // with a wrong-note state anywhere in the path (before round 2 of wave 3) these two came back with 15 and 14 clicks
+    for (const seed of [15, 16]) {
+      const played = otherTune(seed * 7919, 24).map((midi, k) => ({ midi, start: 0.4 + k * 0.3, end: 0.7 + k * 0.3 }));
+      expect(solve(played, { options: { jumps: { minRun: 3, gap: { confirmRise: 0.1 } } } }).filter((c) => c.start !== null)).toHaveLength(0);
+      expect(solve(played, { options: { jumps: { minRun: 3, gap: { confirmRise: 0.1 }, wrong: 2.5 } } }).filter((c) => c.start !== null)).toHaveLength(0);
+    }
+  });
+
+  // A passage (notes 4-17), then twenty notes of noodling on the score's own pitches.
+  const noodle = (seed) => {
+    const r = lcg(seed * 104729);
+    let t = 0.4; const played = [];
+    for (const i of range(4, 18)) { played.push({ i, midi: MIDIS[i], start: t, end: t + 0.28 }); t += 0.3; }
+    for (let k = 0; k < 20; k++) { played.push({ i: -1, midi: MIDIS[Math.floor(r() * MIDIS.length)], start: t, end: t + 0.28 }); t += 0.3; }
+    return played;
+  };
+  const outside = (played, jumps) => solve(played, { options: { jumps: { minRun: 3, gap: { confirmRise: 0.1 }, ...jumps } } }).filter((c, i) => c.start !== null && (i < 4 || i > 17)).length;
+
+  it('`wrong` never takes a stretch of the recording that a believed run of other notes accounts for', () => {
+    // joining two believed runs across the time of others gave these 17 and 14 notes outside the passage a time, against 8
+    // and 12 without wrong notes
+    for (const seed of [13, 16]) {
+      const played = noodle(seed);
+      expect(outside(played, { wrong: 2.5 })).toBe(outside(played, {}));
+    }
+  });
+
+  it('`wrong` never carries a believed run past its own written notes: a passage, then noodling on the same pitches', () => {
+    // with the wrong-note reading allowed to reach past the believed runs it holds, these gave 17 and 11 notes outside the
+    // passage a time, against 6 and 6 without wrong notes
+    for (const seed of [4, 7]) {
+      const played = noodle(seed);
+      expect(outside(played, { wrong: 2.5 })).toBe(outside(played, {}));
+    }
+  });
+
   it('a take that does not keep the written rhythm: the written lengths say less, and a note the segmenter missed lands nearer', () => {
     // written lengths scrambled (0.5 to 3 beats), played lengths that have nothing to do with them; every third note unheard
     const wl = MIDIS.map((_, k) => [0.5, 3, 1, 2, 0.5, 1.5, 3, 0.5][(k * 5 + 3) % 8]);
@@ -368,6 +420,17 @@ describe('the option, in scan-sync.js and the app', () => {
     expect(range(5, 19).every((i) => on[i].estimated)).toBe(true);
     for (const i of [...range(0, 3), ...range(21, 40)]) expect(on[i].start).toBeNull();
     expect(of(false).every((c) => c.start === null)).toBe(true);
+  });
+
+  it('`gap: null` means the gap path\'s defaults, as it does to gap-path.js, and does not throw', () => {
+    const played = play(range(0, 20));
+    const samples = render(played);
+    const heard = played.map(({ midi, start, end }) => ({ midi, start, end: end - 0.02, cents: 0 }));
+    const nothing = (h, n) => n.map(() => ({ start: null, estimated: true }));
+    const of = (gap) => jumpClicks({ samples, sampleRate: RATE, notes: NOTES, heard, baseline: nothing(heard, NOTES), baselineOf: nothing, options: { minRun: 3, gap } }).clicks;
+    const off = of(null);
+    expect(off.map((c) => c.start)).toEqual(of({}).map((c) => c.start));
+    expect(of(undefined).map((c) => c.start)).toEqual(of({}).map((c) => c.start));
   });
 
   it('is stored and handed on like the hybrid, and anything else stays old', () => {
