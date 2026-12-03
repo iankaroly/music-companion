@@ -8,6 +8,8 @@
 //      "stopped at note e" (silence, noise, a sound that is not the score) and "not on the score at all". It may stay, go on
 //      to the next note, step over one, stop and carry on, or JUMP: a short one (back or forward, `near`) or a long one
 //      (`jump`). It may begin and end at any note. Pitch order decides: no note is charged for how long it lasts.
+//      A note may also be played WRONG (`wrong`): the path goes on to it where the segmenter heard some other sound begin, so
+//      a wrong note or three keep the path in its place instead of sending it off to another copy of the passage.
 //   2. What moves it: the frame evidence of the note's pitches, what the segmenter heard (a weak vote: the frames are the
 //      better witness), and above all whether that evidence RISES where the path turns to a note. Going on to a note that
 //      does not begin costs more than it pays, which is what stops the path from running through notes nobody played.
@@ -42,6 +44,10 @@ export const JUMP_DEFAULTS = Object.freeze({
   nearSpan: 96,
   jump: 80,          // a longer one: under this the wrong notes of one take (mn-wrong-2222) sent it to another copy of the passage
   startAt: 6,        // beginning anywhere but at the first note
+  wrong: 2.5,        // a note played at another pitch (a wrong note) costs what stepping over one costs, on top of going on to
+                     // it; it pays for a sound that begins there, of any pitch. Above onset - advance, so a chain of wrong notes
+                     // never pays by itself. null = no wrong notes (the path before 2026-12-02: it jumped away from a cluster of them)
+  wrongShare: 0.5,   // a run, or a take, with more wrong notes than right ones is not believed: pitch order no longer says which is which
   // belief
   takeQuality: 1.45, runQuality: 0.7, minRun: 6, shortQuality: 1.2,
   nearAgain: 6,      // the take is read a second time with short jumps at this price (a short passage over and over), and
@@ -58,6 +64,7 @@ export const JUMP_DEFAULTS = Object.freeze({
   strayLow: 0.5, strayHigh: 0.9, // `strayOf` from "keeps the rhythm" to "does not"
   trustMin: 0.4,     // how much the written length still says then (1 = all)
   strayNear: 0.12,   // ... and a heard note this near (s) to the path is then an anchor, whatever the beat line says
+  inRun: true,       // an estimated time outside its run's stretch of the recording is replaced by the path's moment
   attack: false,     // true (or attack-snap.js options): a placed note that came out of near silence is put on its own attack (gap-path.js `attack`)
   gap: {},           // options of gap-path.js
 });
@@ -89,6 +96,11 @@ function evidenceOf({ F, events, heard, samples, sampleRate, o, step, T, at, tOf
     const loud = Float32Array.from(db).sort()[Math.floor(T * 0.9)];
     for (let t = 0; t < T; t++) if (db[t] < loud - o.quietDb) silent[t] = 1;
   }
+  // WHAT A WRONG NOTE IS PAID FOR: a sound the segmenter heard begin at this step, of whatever pitch. Not the frames: a
+  // broadband rise lasts several steps and would let the path turn to the wrong note anywhere in them; and one step only, or
+  // three wrong notes in a row could all be paid for by the first one's start.
+  const anyRise = new Float32Array(T);
+  if (o.wrong != null) for (const n of heard) { const t = tOf(n.start); if (t >= 0 && t < T && !silent[t]) anyRise[t] = 1; }
   const classes = new Map();
   const cls = new Int32Array(events.length);
   const ems = []; const rises = [];
@@ -116,25 +128,31 @@ function evidenceOf({ F, events, heard, samples, sampleRate, o, step, T, at, tOf
     }
     cls[e] = classes.get(key);
   });
-  return { ems, rises, cls };
+  return { ems, rises, cls, anyRise, silent };
 }
 
-// The path through the evidence: [{ e, from, to, how }], event e sounding over steps [from, to]; how = how the path came to
-// it (1-4 from a note before, 5 from a stop at the same note, 6 and 7 by a jump, 8 the first).
-function viterbi({ ems, rises, cls, M, T, o, scale }) {
+// The path through the evidence: [{ e, from, to, how, wrong? }], event e sounding over steps [from, to]; how = how the path came
+// to it (1-4 from a note before, 5 from a stop at the same note, 6 and 7 by a jump, 8 the first); wrong = it was played at
+// another pitch (a sound began there, not this note's).
+function viterbi({ ems, rises, cls, anyRise, silent, M, T, o, scale }) {
+  const W_ON = o.wrong != null;
   let V = new Float32Array(M).fill(-1e9); let R = new Float32Array(M).fill(-1e9); // sounding; stopped
-  let V2 = new Float32Array(M); let R2 = new Float32Array(M);
-  // Per cell: low bits = where V came from, bit 4 = R came from V. The only source of a jump is the best place on the score
-  // one step before, so one number per step is kept for that, not one per cell.
+  let W = new Float32Array(M).fill(-1e9); // sounding at another pitch
+  let V2 = new Float32Array(M); let R2 = new Float32Array(M); let W2 = new Float32Array(M).fill(-1e9);
+  // Per cell: low bits = where V came from, bit 4 = R came from V, bits 5-6 = where W came from, bit 7 = R came from W. The
+  // only source of a jump is the best place on the score one step before, so one number per step is kept for that, not one
+  // per cell.
   const bp = new Uint8Array(M * T);
-  const bestAt = new Int32Array(T).fill(-1); // the best state after step t: event * 2, + 1 if stopped there
+  const bestAt = new Int32Array(T).fill(-1); // the best state after step t: event * 3, + 1 if stopped there, + 2 if wrong
   const left = new Int32Array(T).fill(-1);   // "not on the score" at step t was come to from this state; -1 = was there already
   let J = -1e9; // not on the score
   let best = -1e9;
   for (let t = 0; t < T; t++) {
-    const from = t > 0 ? bestAt[t - 1] >> 1 : -1;
+    const from = t > 0 ? Math.floor(bestAt[t - 1] / 3) : -1;
     const was = best; const J0 = J;
     best = -1e9;
+    const wrongOn = W_ON ? o.onset * anyRise[t] - o.advance - o.wrong : 0;
+    const wrongEm = W_ON && silent[t] ? -o.quiet * scale : 0;
     for (let e = 0; e < M; e++) {
       const c = cls[e];
       const on = o.onset * rises[c][t] - o.advance;
@@ -144,37 +162,60 @@ function viterbi({ ems, rises, cls, M, T, o, scale }) {
         x = R[e] + on; if (x > v) { v = x; b = 5; }
         if (e > 0) { x = V[e - 1] + on; if (x > v) { v = x; b = 1; } x = R[e - 1] + on; if (x > v) { v = x; b = 2; } }
         if (e > 1) { x = V[e - 2] + on - o.skip; if (x > v) { v = x; b = 3; } x = R[e - 2] + on - o.skip; if (x > v) { v = x; b = 4; } }
+        if (W_ON && e > 0) { x = W[e - 1] + on; if (x > v) { v = x; b = 9; } }
         if (Math.abs(e - from) <= o.nearSpan) { x = was - o.near + on; if (x > v) { v = x; b = 7; } }
         x = J0 - o.jump / 2 + on; if (x > v) { v = x; b = 6; }
       }
       const stop = t > 0 ? V[e] - o.rest : -1e9;
       V2[e] = v + scale * ems[c][t];
       if (t > 0 && R[e] >= stop) R2[e] = R[e]; else { R2[e] = stop; b |= 16; }
+      if (W_ON && t > 0) {
+        const stopW = W[e] - o.rest;
+        if (stopW > R2[e]) { R2[e] = stopW; b = (b & ~16) | 128; }
+        let w = W[e]; let wb = 0;
+        if (e > 0) {
+          let x = V[e - 1] + wrongOn; if (x > w) { w = x; wb = 1; }
+          x = R[e - 1] + wrongOn; if (x > w) { w = x; wb = 2; }
+          x = W[e - 1] + wrongOn; if (x > w) { w = x; wb = 3; }
+        }
+        W2[e] = w + wrongEm;
+        b |= wb << 5;
+      }
       bp[t * M + e] = b;
-      if (V2[e] > best) { best = V2[e]; bestAt[t] = 2 * e; }
-      if (R2[e] > best) { best = R2[e]; bestAt[t] = 2 * e + 1; }
+      if (V2[e] > best) { best = V2[e]; bestAt[t] = 3 * e; }
+      if (R2[e] > best) { best = R2[e]; bestAt[t] = 3 * e + 1; }
+      if (W_ON && W2[e] > best) { best = W2[e]; bestAt[t] = 3 * e + 2; }
     }
     if (t > 0 && was - o.jump / 2 > J0) { J = was - o.jump / 2; left[t] = bestAt[t - 1]; }
-    [V, V2] = [V2, V]; [R, R2] = [R2, R];
+    [V, V2] = [V2, V]; [R, R2] = [R2, R]; [W, W2] = [W2, W];
   }
   const visits = [];
   let t = T - 1; let end = t; let e = -1;
   let state = 'none';
-  const land = (s) => { e = s >> 1; state = s & 1 ? 'stopped' : 'sounds'; };
+  const land = (s) => { e = Math.floor(s / 3); state = ['sounds', 'stopped', 'wrong'][s % 3]; };
   if (best > 0) land(bestAt[t]);
   while (t >= 0 && state !== 'none') {
     if (state === 'away') { const s = left[t]; t--; if (s >= 0) { land(s); end = t; } continue; }
     const code = bp[t * M + e];
-    if (state === 'stopped') { if (code & 16) { state = 'sounds'; end = t - 1; } t--; continue; }
+    if (state === 'stopped') { if (code & 16) { state = 'sounds'; end = t - 1; } else if (code & 128) { state = 'wrong'; end = t - 1; } t--; continue; }
+    if (state === 'wrong') {
+      const wb = (code >> 5) & 3;
+      if (wb === 0) { t--; continue; }
+      visits.push({ e, from: t, to: end, how: wb === 2 ? 2 : 1, wrong: true });
+      t--; end = t; e -= 1;
+      state = wb === 1 ? 'sounds' : wb === 2 ? 'stopped' : 'wrong';
+      continue;
+    }
     const b = code & 15;
     if (b === 0) { t--; continue; }
-    visits.push({ e, from: t, to: end, how: b });
+    visits.push({ e, from: t, to: end, how: b === 9 ? 1 : b });
     t--; end = t;
     if (b === 1) e -= 1;
     else if (b === 2) { e -= 1; state = 'stopped'; } else if (b === 3) e -= 2;
     else if (b === 4) { e -= 2; state = 'stopped'; } else if (b === 5) state = 'stopped';
     else if (b === 6) state = 'away';
     else if (b === 7) land(bestAt[t]);
+    else if (b === 9) { e -= 1; state = 'wrong'; }
     else state = 'none';
   }
   visits.reverse();
@@ -189,15 +230,16 @@ export function jumpPath({ F, events, heard = [], samples, sampleRate, options =
   if (!M || T < 2) return null;
   const at = (t) => F.centre(t * step + (step - 1) / 2);
   const tOf = (sec) => Math.round(((sec - F.frameSeconds / 2) / F.hop - (step - 1) / 2) / step);
-  const { ems, rises, cls } = evidenceOf({ F, events, heard, samples, sampleRate, o, step, T, at, tOf });
-  let { visits, score } = viterbi({ ems, rises, cls, M, T, o, scale: 1 });
+  const { ems, rises, cls, anyRise, silent } = evidenceOf({ F, events, heard, samples, sampleRate, o, step, T, at, tOf });
+  const E = { ems, rises, cls, anyRise, silent, M, T };
+  let { visits, score } = viterbi({ ...E, o, scale: 1 });
   let sounding = 0; let n = 0;
   for (const v of visits) { sounding += v.to - v.from + 1; if (v.how !== 5) n++; }
   const scale = Math.max(o.scaleMin, Math.min(1, (o.noteFrames * n) / Math.max(1, sounding)));
-  if (scale < 0.95) ({ visits, score } = viterbi({ ems, rises, cls, M, T, o, scale }));
+  if (scale < 0.95) ({ visits, score } = viterbi({ ...E, o, scale }));
   // the same evidence read again with other prices
-  const again = (more) => ({ ...path, ...viterbi({ ems, rises, cls, M, T, o: { ...o, ...more }, scale }) });
-  const path = { visits, at, tOf, ems, cls, rises, T, score, scale, hop: F.hop * step, again };
+  const again = (more) => ({ ...path, ...viterbi({ ...E, o: { ...o, ...more }, scale }) });
+  const path = { visits, at, tOf, ems, cls, rises, anyRise, T, score, scale, hop: F.hop * step, again };
   return path;
 }
 
@@ -234,9 +276,15 @@ function believe(path, runs, o, heard, pitchesOf) {
   const top = new Float32Array(path.T);
   for (const em of path.ems) for (let t = 0; t < path.T; t++) if (em[t] > top[t]) top[t] = em[t];
   let sum = 0; let all = 0;
+  let wrong = 0;
   for (const run of runs) {
-    let em = 0; let best = 0; let rise = 0; let thin = 0; let n = 0;
+    let em = 0; let best = 0; let rise = 0; let thin = 0; let n = 0; let w = 0;
     for (const v of run.visits) {
+      // A WRONG NOTE says the player was here, not that this is the piece: it began (a sound started where the path turned to
+      // it) and it is thin (not this note's pitch), and its frames are left out of the evidence either way. MEASURED on the
+      // reviewer's synthetic takes (wave 3, sync REPORT.md): weighed like any note, a take one note in three wrong was refused
+      // whole 6 times in 12; left out altogether, another tune of 12-20 notes was believed 4 times more in 12.
+      if (v.wrong) { w++; n++; thin++; rise += path.anyRise[v.from]; continue; }
       let m = 0;
       for (let t = v.from; t <= v.to; t++) { m += path.ems[path.cls[v.e]][t]; best += top[t]; }
       em += m;
@@ -244,12 +292,13 @@ function believe(path, runs, o, heard, pitchesOf) {
       n++; rise += path.rises[path.cls[v.e]][v.from];
       if (m < 0) thin++;
     }
-    run.quality = best > 0 && n ? rise / n + em / best - thin / n : 0;
-    sum += run.quality * n; all += n;
-    run.count = n;
+    run.quality = best > 0 && n && w <= o.wrongShare * n ? rise / n + em / best - thin / n : 0;
+    sum += run.quality * n; all += n; wrong += w;
+    run.count = n - w; // notes heard at their own pitch
   }
-  const quality = (all ? sum / all : 0) + told(path, heard, pitchesOf);
-  if (quality < o.takeQuality) return { kept: [], quality };
+  const said = told(path, heard, pitchesOf);
+  const quality = (all ? sum / all : 0) + said;
+  if (quality < o.takeQuality || wrong > o.wrongShare * all) return { kept: [], quality };
   const good = runs.filter((r) => r.quality >= o.runQuality);
   const long = good.filter((r) => r.count >= o.minRun);
   // a run too short to be believed by itself is, as another playing of what one that is long enough has played
@@ -277,9 +326,10 @@ function told(path, heard, pitchesOf) {
 
 // Stretches of a run the path only passed THROUGH: several written notes running, each a step or two long, none of them
 // sounding or beginning. They were left out, not played.
-function unheard(path, run, o) {
+export function unheard(path, run, o) {
   const v = run.visits.filter((x) => x.how !== 5);
   const st = v.map((x) => {
+    if (x.wrong) return { e: x.e, em: 1, rise: 1, steps: x.to - x.from + 1 }; // a sound began there: it was played
     let m = 0;
     for (let t = x.from; t <= x.to; t++) m += path.ems[path.cls[x.e]][t];
     return { e: x.e, em: m / (x.to - x.from + 1), rise: path.rises[path.cls[x.e]][x.from], steps: x.to - x.from + 1 };
@@ -345,10 +395,16 @@ function solveRun({ run, events, notes, heard, F, at, samples, sampleRate, basel
   for (const v of run.visits) if (!when.has(v.e)) when.set(v.e, at(v.from));
   const eventOf = new Map();
   for (let e = run.first; e <= run.last; e++) for (const i of events[e].notes) eventOf.set(i, e);
+  // A note of this run is somewhere in this run's stretch of the recording: an estimate from a pairing that went wrong can be
+  // anywhere (seconds after the end of the take), and then the path's own moment is the better guess.
+  const lo = whole ? 0 : run.from - o.lead; const hi = whole ? F.centre(F.frames - 1) : run.to + o.lead;
+  const moment = nominalOf(run, events, when, 0);
   ids.forEach((i, k) => {
     const t = when.get(eventOf.get(i));
     const pin = pins?.[i];
     if (Number.isFinite(pin) && (whole || (pin >= run.from - o.lead && pin < run.to))) { baseline[k] = { start: pin, estimated: false }; return; }
+    const b = baseline[k];
+    if (o.inRun && b?.estimated && Number.isFinite(b.start) && (b.start < lo || b.start > hi)) baseline[k] = { start: moment[eventOf.get(i) - run.first], estimated: true };
     if (t === undefined) return;
     const p = pairs[k]?.paired;
     if (o.anchorNear && Number.isFinite(p) && Math.abs(p - t - o.anchorAt) <= o.anchorNear) baseline[k] = { start: p, estimated: false };
@@ -383,7 +439,9 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   // A passage practised over and over: where the jumps are short the path may rather run through a dozen notes nobody played
   // than pay for one, and the same at the beginning. Read again with both cheap.
   if (o.nearAgain < o.near) {
-    const other = path.again({ near: o.nearAgain, startAt: Math.min(o.startAt, o.startAgain) });
+    // with no wrong notes: cheap jumps and wrong notes together stitch chance matches of another tune into a believed take
+    // (reviewer's synthetic other tunes, 12-20 notes: refused whole 8 and 7 of 12 without them, 3 and 4 with)
+    const other = path.again({ near: o.nearAgain, startAt: Math.min(o.startAt, o.startAgain), wrong: null });
     const its = runsOf(other);
     const says = believe(other, its, o, heard, pitchesOf);
     if (says.kept.length && says.quality > (kept.length ? quality + o.againGain : o.againAlone)) { path = other; runs = its; ({ kept, quality } = says); }

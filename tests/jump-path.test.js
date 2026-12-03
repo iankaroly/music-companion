@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { jumpClicks } from '../src/analysis/jump-path.js';
+import { jumpClicks, unheard, JUMP_DEFAULTS } from '../src/analysis/jump-path.js';
 import { clickTimesOf, clicksFromAlignment, lookFor, pressesOf } from '../src/analysis/scan-sync.js';
 import { loadAligner, saveAligner, clickOptionsFor } from '../src/analysis/aligner-option.js';
 
@@ -112,6 +112,84 @@ describe('one path with jumps (jump-path.js)', () => {
     const clicks = solve(played, { notes: NOTES.map((n) => ({ ...n, midi: n.midi + 2 })) });
     for (const p of played) expect(Math.abs(clicks[p.i].start - p.start)).toBeLessThan(0.15);
     for (const i of range(19, 40)) expect(clicks[i].start).toBeNull();
+  });
+
+  it('wrong notes in twos and threes: the path keeps its place through them, and each wrong one is where its sound began', () => {
+    // a semitone too high, in clusters; nothing else wrong
+    const wrong = new Set([6, 7, 14, 15, 16, 22, 23, 30, 31, 32]);
+    const played = play(range(0, 40)).map((p) => (wrong.has(p.i) ? { ...p, midi: p.midi + 1 } : p));
+    const clicks = solve(played);
+    for (const p of played) expect(Math.abs(clicks[p.i].start - p.start)).toBeLessThan(0.1);
+    // without the wrong-note step the path jumps away from every cluster and leaves the notes in it without a time
+    const before = solve(played, { options: { jumps: { minRun: 3, gap: { confirmRise: 0.1 }, wrong: null } } });
+    expect([...wrong].filter((i) => before[i].start === null).length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('wrong notes one at a time: each is placed on its own sound, not on the note after it', () => {
+    const wrong = new Set([3, 7, 11, 15, 23, 27, 31, 35]);
+    const played = play(range(0, 40)).map((p) => (wrong.has(p.i) ? { ...p, midi: p.midi + 1 } : p));
+    const clicks = solve(played);
+    for (const p of played.filter((x) => wrong.has(x.i))) expect(Math.abs(clicks[p.i].start - p.start)).toBeLessThan(0.05);
+    const before = solve(played, { options: { jumps: { minRun: 3, gap: { confirmRise: 0.1 }, wrong: null } } });
+    expect(played.filter((p) => wrong.has(p.i) && !(Math.abs(before[p.i].start - p.start) < 0.05)).length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('a take that does not keep the written rhythm: the written lengths say less, and a note the segmenter missed lands nearer', () => {
+    // written lengths scrambled (0.5 to 3 beats), played lengths that have nothing to do with them; every third note unheard
+    const wl = MIDIS.map((_, k) => [0.5, 3, 1, 2, 0.5, 1.5, 3, 0.5][(k * 5 + 3) % 8]);
+    let beat = 0;
+    const notes = MIDIS.map((midi, k) => { const n = { midi, onsetBeats: beat, durBeats: wl[k] }; beat += wl[k]; return n; });
+    const run = (rhythm, jumps) => {
+      let t = 0.4;
+      const played = MIDIS.map((midi, i) => { const d = rhythm(i); const p = { i, midi, start: t, end: t + d }; t += d; return p; });
+      const samples = render(played);
+      const heard = played.filter((p) => p.i % 3 !== 1).map(({ midi, start, end }) => ({ midi, start, end: end - 0.02, cents: 0 }));
+      let stray = null;
+      const clicks = clickTimesOf({
+        bridge: { timesOf: () => [], timeOf: () => null }, heads: notes.map((n, i) => ({ page: 0, x: i, y: 0, midi: n.midi })), positions: notes.map((n) => n.onsetBeats),
+        options: { aligner: 'jumps', audio: { samples, sampleRate: RATE }, notes, heard, jumps: { minRun: 3, gap: { confirmRise: 0.1 }, ...jumps }, onStats: (s) => { stray = s.stray; } },
+      });
+      const missed = played.filter((p) => p.i % 3 === 1);
+      return { clicks, stray, ok: missed.filter((p) => Math.abs(clicks[p.i].start - p.start) < 0.05).length };
+    };
+    const free = (i) => 0.16 + 0.13 * ((i * 7) % 3);
+    const adaptive = run(free, {});
+    const written = run(free, { trustMin: 1 }); // the written rhythm trusted whatever the take shows
+    expect(adaptive.stray).toBeGreaterThan(JUMP_DEFAULTS.strayHigh);
+    expect(adaptive.ok).toBeGreaterThanOrEqual(written.ok + 2);
+    // a take that keeps the written rhythm is not touched by it
+    const kept = (i) => 0.12 * wl[i] + 0.04;
+    const a = run(kept, {}); const b = run(kept, { trustMin: 1, strayNear: 0 });
+    expect(a.stray).toBeLessThan(JUMP_DEFAULTS.strayLow);
+    expect(a.clicks).toEqual(b.clicks);
+  });
+
+  it('unheard(): a stretch the path only ran through, step by step with nothing sounding, is left out; a short or a held one is not', () => {
+    // twenty events, one pitch class each; a visit = [event, steps]; `low` events have no evidence and no rise
+    const make = (plan, low) => {
+      const T = plan.reduce((a, [, n]) => a + n, 0);
+      const ems = []; const rises = []; const visits = []; let t = 0;
+      for (const [e, n] of plan) {
+        const em = new Float32Array(T); const rise = new Float32Array(T);
+        for (let k = t; k < t + n; k++) em[k] = low.has(e) ? -0.5 : 0.5;
+        rise[t] = low.has(e) ? 0 : 1;
+        ems[e] = em; rises[e] = rise; visits.push({ e, from: t, to: t + n - 1, how: 1 }); t += n;
+      }
+      return { path: { ems, rises, cls: Int32Array.from(range(0, plan.length)) }, run: { visits } };
+    };
+    const o = JUMP_DEFAULTS;
+    const ran = range(6, 14);
+    let { path, run } = make(range(0, 20).map((e) => [e, ran.includes(e) ? 1 : 8]), new Set(ran));
+    // the edges are blurred by the five-note window it is judged in: the inner six, and nothing that sounded
+    const out = unheard(path, run, o);
+    expect(range(7, 13).every((e) => out.has(e))).toBe(true);
+    expect([...out].every((e) => ran.includes(e))).toBe(true);
+    // three such notes: too few to say
+    ({ path, run } = make(range(0, 20).map((e) => [e, e >= 6 && e < 9 ? 1 : 8]), new Set([6, 7, 8])));
+    expect(unheard(path, run, o).size).toBe(0);
+    // the same eight held for eight steps each (played softly, or not at all, but the path stayed): not passed through
+    ({ path, run } = make(range(0, 20).map((e) => [e, 8]), new Set(ran)));
+    expect(unheard(path, run, o).size).toBe(0);
   });
 
   it('reads nothing but the audio, the notes and what was heard', () => {
@@ -261,6 +339,22 @@ describe('the option, in scan-sync.js and the app', () => {
       expect(b[b.length >> 1]).toBeLessThan(0.012);
     }
     expect(on.map((c) => c.times.length)).toEqual(off.map((c) => c.times.length));
+  });
+
+  it('a run whose own pairing is poor: no note gets a time outside the stretch of the take the run was played in', () => {
+    // one note in three heard, a jump back (builder 1 of wave 3 saw notes of the second run at 28-59 s in a 21 s take)
+    const order = [...range(0, 22), -1, ...range(12, 40)];
+    const played = play(order, () => 0.4);
+    const samples = render(played.map((p) => ({ ...p, end: p.end - 0.12 })));
+    const heard = played.filter((_, k) => k % 3 === 0).map(({ midi, start, end }) => ({ midi, start, end: end - 0.14, cents: 0 }));
+    const of = (jumps) => clickTimesOf({
+      bridge: { timesOf: () => [], timeOf: () => null }, heads: NOTES.map((n, i) => ({ page: 0, x: i, y: 0, midi: n.midi })), positions: NOTES.map((n) => n.onsetBeats),
+      options: { aligner: 'jumps', audio: { samples, sampleRate: RATE }, notes: NOTES, heard, jumps: { minRun: 3, gap: { confirmRise: 0.1 }, ...jumps } },
+    });
+    const end = samples.length / RATE;
+    const outside = (clicks) => clicks.flatMap((c) => c.times ?? []).filter((t) => t < 0 || t > end).length;
+    expect(outside(of({}))).toBe(0);
+    expect(outside(of({ inRun: false }))).toBeGreaterThan(0);
   });
 
   it('is stored and handed on like the hybrid, and anything else stays old', () => {
