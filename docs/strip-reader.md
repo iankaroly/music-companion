@@ -51,6 +51,10 @@ The network marks a note a little before its head's middle: about 0.42 staff spa
 four of the author's photographs), and each line's own median error is then taken off before the second pairing. A chord's
 notes are marked one after another around the chord, so they stand at their mean and nothing is taken off; pairing them from
 the first mark put a wide chord out of reach of its heads and left each head standing twice (a note split in two).
+The chord mean and the leftover join (SAME_X, SAME_STEP) were looked at on the third cello suite's chords, and the whole
+design split of `sync:e2e` is that suite (bwv1009, recordings 2217-2222), so the e2e gains of that change (strict pitch
+97.4 to 98.8, phantoms 663 to 591, the sarabande back from 55.0 to 68.2) are IN-SAMPLE; no chord-heavy page outside it
+was checked.
 
 ## What breaks
 
@@ -66,9 +70,24 @@ the first mark put a wide chord out of reach of its heads and left each head sta
   99.2% of the names the uncropped page gets (2.5% before this rule, when they were wiped); the same 40 bowed sideways as
   photographs (synthetic), so the straightening cuts lines, 99.04% right, 0.12% wrong (78.7 and 20.2 with every opening believed).
 - Not believed, so left to the neighbours or to the app's own reading: one line alone at the edge of a page; a page where
-  one line at the edge has no clef, or an unannounced change; a page the model itself misread surely on EVERY line (cut
-  evenly through the clefs, 2 or 4 spaces in): its openings can be believed and the names are then wrong (synthetic, about
-  30% of the names on such pages at 2 spaces, 10% at 4; the app's own reader gives 18% and 5% wrong there).
+  one line at the edge has no clef, or an unannounced change; a page whose lines at the edge all open in a TENOR clef
+  with no whole line further in to say so; a page whose accidentals do not fit the clef and key its edge lines read (at
+  least two that change nothing and that nothing earlier on the page explains, and at least half as many as those that
+  do change a note: `accidentalsFit` in `strip-tokens.js`). A scrap further in, shorter than a tenth of the page's
+  longest line (a line of words the finder traced as a staff), is no witness either way.
+- PAGES CUT EVENLY THROUGH THEIR CLEFS (synthetic crops; no real photograph in the bench is cut like this) are where the
+  reader names wrong: it reads the remains surely and alike on every line. Before the two rules above, on 88 survey pages
+  cut 1.5 to 4.5 spaces in by steps of 0.3, wrong names rose from 5.5% at 1.5 spaces to a peak of 33.1% at 2.4 and 29.4%
+  at 2.7 (on the reviewer's 24 pages 45.2% and 48.9%), then fell to about 10% at 4.5. Treble clefs read right to 2.1
+  spaces and then as TENOR (the treble clef's remains or the key signature taken for a C clef); alto and bass clefs read
+  as each other from 1.8. With the rules, wrong names the strip reader makes itself (not counting pages it gives back as
+  the app read them), on 75 pages of three sets the rules were NOT chosen on (24 survey pages nobody used before, the
+  reviewer's 24, 27 LilyPond pages): at 2.7 spaces 0.1 / 5.3 / 3.9% (were 22.6 / 33.0 / 9.8), at 2.4 0.1 / 9.9 / 7.4
+  (0.1 / 26.1 / 14.2), at 1.8 4.8 / 7.9 / 13.3 (14.1 / 15.4 / 27.7). Uncut and tight pages (A, B0, B2) and pages cut half
+  a space or a space in: no name changes. What is left is alto read as bass and bass as alto between 1.8 and 2.7 spaces
+  where the page prints too few accidentals to say. The page's total wrong names at those depths are now about the app's
+  own reading of the same page, which is what the app shows there with this option off (at 2.7: 22.2 / 26.3 / 31.1%
+  against the app's 22.1 / 21.0 / 27.2). Full tables: `~/data/sync-bench/wave3/reader/REPORT.md`.
 - A page on which no line keeps a clef comes back exactly as the app read it.
 - `strips:app`: the app's staves often start to the right of the clef, so the reader guesses a clef.
 - Two-staff (piano) parts are not supported; a page that does not read as music is left as the app read it.
