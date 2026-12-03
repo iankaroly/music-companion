@@ -172,6 +172,45 @@ export function notesOf(tokens, start) {
   return { notes, bars };
 }
 
+/**
+ * DO THE PRINTED ACCIDENTALS FIT THE CLEF AND KEY? `lines` [{ tokens, clef, key }], each read under its own opening.
+ * An engraver prints an accidental to change a note: a sharp on an F the key leaves natural, a natural on an F it makes
+ * sharp. Under a wrong clef the same marks fall on other letters, and under a key read short they fall on letters it does
+ * not touch, so they change nothing. Counted: `need` (it changes the note), `polite` (it changes nothing, but its letter
+ * was printed otherwise earlier on the page: a courtesy, which engravers print often), `idle` (nothing explains it).
+ */
+export function accidentalsFit(lines) {
+  const c = { need: 0, idle: 0, polite: 0 };
+  const seen = new Map(); // letter (0..6) -> the alterations printed on it so far
+  for (const { tokens, clef, key } of lines) {
+    if (!clef) continue;
+    let bottom = bottomLine(clef); let sharps = keySharps(key ?? 'key-0');
+    let bar = new Map(); let pending = null; let opened = false;
+    for (const t of tokens) {
+      const kind = kindOf(t);
+      if (kind === 'clef' && clefOk(t)) { if (opened) bottom = bottomLine(t); opened = true; continue; }
+      if (kind === 'key' && keyOk(t)) { sharps = keySharps(t); continue; }
+      if (kind === 'acc') { pending = t.slice(4) in DRAWN ? DRAWN[t.slice(4)] : null; continue; }
+      if (kind === 'note' || kind === 'grace') {
+        const place = placeSteps(t.slice(kind.length + 1).split('_')[0]);
+        if (place !== null && pending !== null) {
+          const count = bottom + place; const k = ((count % 7) + 7) % 7;
+          const was = bar.has(count) ? bar.get(count) : keyAlter(sharps, LETTERS[k]);
+          if (pending !== was) c.need += 1;
+          else if ([...(seen.get(k) ?? [])].some((v) => v !== pending)) c.polite += 1;
+          else c.idle += 1;
+          bar.set(count, pending);
+          seen.set(k, new Set([...(seen.get(k) ?? []), pending]));
+        }
+        pending = null; continue;
+      }
+      pending = null;
+      if (BARS.has(t)) bar = new Map();
+    }
+  }
+  return c;
+}
+
 // --- a measure's arithmetic ------------------------------------------------
 // A triplet printed with no figure looks like plain notes; only the measure's length tells them apart. The cheapest
 // change of triplet marks that makes a measure add up, cheapest by how sure the reader was of what it changes.
