@@ -2,7 +2,7 @@
 // asks the pairing alone, with heard notes and no audio): the scan aligner option of scan-clicks.js against the pairings.
 //
 //   node tools/scan-times-check.mjs --out FILE [--cond vector,...] [--own 2217,...] [--reads DIR] [--foreign ITEMS.txt]
-//                                   [--no-parts] [--no-loops] [--kinds right,wrong,...] [--names clef,wild]
+//                                   [--no-parts] [--no-loops] [--kinds right,wrong,...] [--names clef,wild] [--hybrid]
 //   node tools/scan-times-check.mjs --table A.json,B.json,...       the tables from saved runs
 //
 // DESIGN SPLIT ONLY (Suite 3, 2217-2222): it will not run anything else.
@@ -215,6 +215,15 @@ function ask({ cond, kind, pages, who, heads, audio, heard, evidenceOf, sounds =
   const bridge = syncTake({ heads, played: notes, pairing: pathPairing });
   const score = sounds ? {} : null;
   if (sounds) score['press-path'] = scoreTimes(scanClicks({ heads, bridge, pairing: pathPairing }), sounds);
+  // --hybrid: the press with aligner 'hybrid' under BOTH pairings, and today's press under the old pairing (the app's default
+  // pairing, aligner-option.js loadPairing): what the scan aligner choice changes where each pairing places the take
+  if (sounds && has('hybrid')) {
+    const oldBridge = syncTake({ heads, played: notes, pairing: old });
+    const hybrid = { aligner: 'hybrid', audio, heard: notes, evidenceOf };
+    score['press-old'] = scoreTimes(scanClicks({ heads, bridge: oldBridge, pairing: old }), sounds);
+    score['hybrid-old'] = scoreTimes(scanClicks({ heads, bridge: oldBridge, pairing: old, options: hybrid }), sounds);
+    score['hybrid-path'] = scoreTimes(scanClicks({ heads, bridge, pairing: pathPairing, options: hybrid }), sounds);
+  }
   row.ms.pairings = performance.now() - t0;
   for (const names of NAMES) {
     const t1 = performance.now();

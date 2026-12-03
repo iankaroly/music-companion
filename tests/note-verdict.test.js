@@ -113,6 +113,13 @@ describe('the sound a press goes to, whichever aligner placed it', () => {
     expect(pressSound(null, heard)).toBe(null);
     expect(pressSound({ start: null }, heard)).toBe(null);
   });
+  it('a guess just before the paired sound that the route says it reaches (`toward`) is that sound, unsure; nothing else', () => {
+    // scan-clicks.js 'reach': the press plays the gap or the tail before, then the paired sound
+    expect(pressSound({ start: 1.45, estimated: true, toward: 1.5 }, heard, { paired: b })).toEqual({ sound: b, sure: false });
+    expect(pressSound({ start: 1.45, estimated: true }, heard, { paired: b })).toBe(null);
+    expect(pressSound({ start: 1.45, estimated: true, toward: 1.5 }, heard, { paired: a })).toBe(null); // not the sound it reaches
+    expect(pressSound({ start: 1.95, estimated: true, toward: 1.5 }, heard, { paired: b })).toBe(null); // after it: plays the next
+  });
 });
 
 describe('what the readings say about a note (as the bench measures it)', () => {

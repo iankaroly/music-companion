@@ -144,8 +144,9 @@ const SAME = 1e-3;   // seconds: a press time that IS a heard note's start (scan
  * `heard` = every heard note of the take, `paired` = the note the pairing gave this printed note (or null).
  * Returns { sound, sure } or null:
  *   sure  - the press time is a heard note's start and the route vouches for it (not estimated): that sound, judged fully;
- *   !sure - the press is a guessed moment that falls inside the very sound the pairing gave this note: the two routes
- *           agree which sound it is, so a wrong note may say so, but its cents are not judged (an unsure match);
+ *   !sure - the press is a guessed moment that falls inside the very sound the pairing gave this note, or just before it
+ *           where the click route says the press reaches it (`click.toward`): the two routes agree which sound it is, so
+ *           a wrong note may say so, but its cents are not judged (an unsure match);
  *   null  - anything else: no verdict.
  */
 export function pressSound(click, heard = [], { paired = null } = {}) {
@@ -156,6 +157,9 @@ export function pressSound(click, heard = [], { paired = null } = {}) {
     if (sound) return { sound, sure: true };
   }
   if (paired && Number.isFinite(paired.start) && at >= paired.start - SAME && at < paired.end) return { sound: paired, sure: false };
+  // a guess just before the paired sound that the click route says it reaches (`toward`, scan-clicks.js 'reach', only with
+  // the scan aligner option): the press plays into that sound; unsure, as a guess inside it
+  if (paired && Number.isFinite(click.toward) && Math.abs(click.toward - paired.start) < SAME && at < paired.start) return { sound: paired, sure: false };
   return null;
 }
 

@@ -67,6 +67,7 @@ import { barAtPoint } from '../src/analysis/bar-map.js';
 import { scanClicks } from '../src/analysis/scan-clicks.js';
 import { frameEvidence as evidenceOfPitches } from '../src/analysis/gap-path.js';
 import { pressCheck } from './e2e-press.mjs';
+import { pressSound } from '../src/analysis/note-verdict.js';
 
 const argv = process.argv.slice(2);
 const has = (n) => argv.includes(`--${n}`);
@@ -92,6 +93,15 @@ const PRESS = {
   'p-hybrid-knn': { aligner: 'hybrid', keep: 'next+near' },
   'p-hybrid-kc': { aligner: 'hybrid', keep: 'clash' },
   'p-hybrid-krn': { aligner: 'hybrid', keep: 'repeat+near' },
+  'p-hybrid-ks': { aligner: 'hybrid', keep: 'repeat+sound' },        // + a guess within half a frame of its own sound (scan-clicks.js 'sound')
+  'p-hybrid-ks2': { aligner: 'hybrid', keep: 'repeat+sound', reach: 0.186 }, // the same within a whole frame
+  'p-hybrid-s': { aligner: 'hybrid', keep: 'sound' },
+  'p-hybrid-kr': { aligner: 'hybrid', keep: 'repeat+reach' },        // the time stays; the ring is told the sound it reaches ('reach')
+  'p-hybrid-krl': { aligner: 'hybrid', keep: 'repeat+reach+late' },  // + a guess past the end of its own short sound goes to its start
+  'p-jumps-hr': { aligner: 'jumps', names: 'heard', keep: 'repeat+reach' },
+  'p-jumps-hrl': { aligner: 'jumps', names: 'heard', keep: 'repeat+reach+late' },
+  'p-jumps-hs': { aligner: 'jumps', names: 'heard', keep: 'repeat+sound' },
+  'p-jumps-hs2': { aligner: 'jumps', names: 'heard', keep: 'repeat+sound', reach: 0.186 },
   'p-jumps-hrn': { aligner: 'jumps', names: 'heard', keep: 'repeat+near' },
   'p-jumps-hc': { aligner: 'jumps', names: 'heard', keep: 'clash' },
   'p-jumps-hnn': { aligner: 'jumps', names: 'heard', keep: 'next+near' },
@@ -518,7 +528,7 @@ function runVariant(items, truthHeads, played, aligner, audio, { gates = true } 
     const t0 = performance.now();
     const clicks = scanClicks({ heads, bridge, pairing, options: { ...PRESS[aligner], audio, heard: played, evidenceOf: evidenceShared(audio) } });
     const ms = performance.now() - t0;
-    return { pairing, bridge, heads, ms, accepted: clicks.some((c) => finite(c?.start)), times: clicks.map((c) => c?.times?.map((t) => t.start) ?? (c ? [c.start] : [])), clicks: clicks.map((c) => c?.start ?? null), est: clicks.map((c) => (c ? !!c.estimated : null)) };
+    return { pairing, bridge, heads, ms, accepted: clicks.some((c) => finite(c?.start)), times: clicks.map((c) => c?.times?.map((t) => t.start) ?? (c ? [c.start] : [])), clicks: clicks.map((c) => c?.start ?? null), est: clicks.map((c) => (c ? !!c.estimated : null)), toward: clicks.map((c) => c?.toward ?? null) };
   }
   if (aligner === 'press' || aligner === 'press-heard') { // the app's own: scan-clicks.js, what a press on this head is answered with
     const clicks = scanClicks({ heads, bridge, pairing });
@@ -653,14 +663,33 @@ try {
             sol.solid++; if (r.ok) sol.solidOk++;
             if (starts.some((t) => Math.abs(t - r.t) < 1e-3)) { sol.sounded++; if (r.ok) sol.soundedOk++; }
           }
+          // RINGS (note-verdict.js scanVerdicts, as the page asks it): of the sure heads the pairing ringed and the route
+          // gave a time, how many presses land on a sound the ring can be judged on (pressSound not null), and how many
+          // of those sounds are the true note (its start from 30 ms before the true start to the next note's start)
+          const marksOf = new Map();
+          for (const m of v.pairing?.marks ?? []) if (Number.isInteger(m?.headIndex)) (marksOf.get(m.headIndex) ?? marksOf.set(m.headIndex, []).get(m.headIndex)).push(m);
+          sol.ringed = 0; sol.judged = 0; sol.judgedOk = 0;
+          for (const r of list) {
+            const di = t2d.get(r.ti);
+            const all = marksOf.get(di);
+            if (r.t === null || !all) continue;
+            sol.ringed++;
+            const at = r.t;
+            const paired = all.find((m) => m.note && at >= m.note.start - 1e-3 && at < m.note.end)?.note ?? all[0].note ?? null;
+            const press = pressSound({ start: at, estimated: !!v.est[di], ...(finite(v.toward?.[di]) ? { toward: v.toward[di] } : {}) }, finitePlayed, { paired });
+            if (!press) continue;
+            sol.judged++;
+            const h = truthHeads[r.ti];
+            if (h.occ.some((o) => press.sound.start >= o.t - EARLY && press.sound.start < o.next)) sol.judgedOk++;
+          }
           (row.solid ??= {})[route] = sol;
         }
         // --diff A,B: every sure head that one of two press routes puts on the right note and the other does not, printed
         if (has('diff')) {
           const [A, B] = flag('diff').split(',');
           diffs[route] = { list, v }; // kept beside the row, not in it: the JSON would carry every pairing
-          if (route === B && diffs[A]) {
-            const a = diffs[A]; const sounds = finitePlayed;
+          if ((route === B && diffs[A]) || (route === A && diffs[B])) { // whichever of the two runs second (the --press order)
+            const a = diffs[A]; const { list, v } = diffs[B]; const sounds = finitePlayed;
             const soundAt = (t) => sounds.findIndex((n) => t >= n.start - 1e-3 && t < n.end);
             for (const [q, r] of list.entries()) {
               const ra = a.list[q];
@@ -884,6 +913,7 @@ for (const split of ['design', 'heldout']) {
     if (rows[0].solid) {
       for (const route of Object.keys(rows[0].solid)) {
         const t = {}; for (const r of rows) for (const [k, x] of Object.entries(r.solid?.[route] ?? {})) t[k] = (t[k] ?? 0) + x;
+        log(`  ${route.padEnd(14)} rings ${t.ringed} judged ${t.judged} (${f(100 * t.judged / (t.ringed || 1)).trim()}%), on the true note ${f(100 * t.judgedOk / (t.judged || 1)).trim()}%`);
         log(`  ${route.padEnd(14)} solid ${t.solid} right ${f(100 * t.solidOk / (t.solid || 1)).trim()}% (on a heard start ${t.sounded}, right ${f(100 * t.soundedOk / (t.sounded || 1)).trim()}%) | dotted ${t.dotted} right ${f(100 * t.dottedOk / (t.dotted || 1)).trim()}%`);
       }
     }

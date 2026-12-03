@@ -7019,3 +7019,32 @@ pairing must place the take AND the path must believe it). Design e2e 2217-2222,
   against 64.7% (app reader vector). Fewer rings can be coloured; those that are, are more often right.
 - NOT FIXED: 2220 (a movement with a repeat) app reader photo: hybrid sends heads 32-54 to the second time through
   (45-56 s) where today's press has the first (20-31 s); both are guesses. 2220 photo-soft 37.0 -> 31.3.
+
+### Scan aligner, second review fix (after the review of 9694fc9): rings that get no verdict
+- THE FAULT WAS A CLASS, AND ON REAL TAKES IT IS LARGE. 'repeat' fixed one take. On clean tones at 0.1-0.4 s a note
+  (tests/scan-aligner.test.js, the reviewer's tune) 1-6 of 24 rings still had no verdict under hybrid and jumps: guesses
+  from the 186 ms frames land 4-60 ms BEFORE their own sound (in the gap, or the tail of the note before) and pressSound
+  finds nothing. tools/e2e-click.mjs now counts it on the real takes ("rings": of the sure heads the pairing ringed and
+  the route timed, how many presses land on a sound the ring can be judged on, and how often that sound is the true
+  note). App reader vector: today's press 75.8% judged (78.4% the true note); hybrid 45.9% (82.8%).
+- 'reach' (scan-clicks.js reachingOwn, now default with 'repeat'): a guess at most half a frame (93 ms) before the sound
+  the pairing heard its head at, exact pitch, keeps its TIME and carries `toward` = that sound's start; note-verdict.js
+  pressSound then takes the paired sound, unsure (a wrong note says so, cents are grey). App reader vector 45.9 -> 61.4%
+  judged, 85.2% the true note; strips 48.8 -> 66.6%; jumps 45.2 -> 51.2%. Right note and within100 do not move.
+- DEAD ENDS: moving those guesses to their sound's start ('sound') judges as many rings and costs within100 73.7 -> 69.1
+  (app reader vector), 82.1 -> 76.7 (strips): the segmenter's starts are late against the audio's. 'late' (a guess in
+  the silence after its own short sound, within 93 ms of its start, moved to it) clears the last synthetic ring and costs
+  12 per-take sets of 60 -0.2 to -0.5 (2220 strips vector 74.4 -> 73.9): a short sound then silence is mostly a blip
+  before the note. Kept as options.
+- LEFT: at 0.1 s the first note is placed 93 ms late (a press plays the next note), at 0.08 s three rings, at 0.3 s one
+  note 101 ms early. tools/scan-review-check.mjs's new fast take (0.1 s) fails on ring 0 under hybrid and jumps, and on
+  rings 0, 11-13 under jumps+attack: its attack snap puts a fast clean run one note late (+100 ms; gap-path/jump-path,
+  not touched here).
+- tools/scan-review-check.mjs: every take now gets its recording (before, four of five ran the old press under every
+  SCAN_ALIGNER) and a check that the option and the audio were asked for every take.
+- THE PAIRING DECIDES MORE THAN THE ALIGNER. Under the app's default pairing ('old') the six whole design takes are
+  refused, so the scan aligner changes nothing on them; it moves only short excerpts (tools/scan-times-check.mjs --hybrid,
+  sounds landed: right-200 34.7 -> 41.6%, right-40 37.3 -> 43.8, right-20 30.5 -> 30.1). Its gain on whole takes
+  (71.9 -> 84.0) needs pairing 'path', which refuses every wrong and foreign loop (old accepts 31/234 and 170/1404) and
+  loses short excerpts (right-20 sounds landed: old 30.5%, path 0).
+- Report: ~/data/sync-bench/wave3/scan-times/REPORT.md.

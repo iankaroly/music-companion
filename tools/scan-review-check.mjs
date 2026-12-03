@@ -38,6 +38,20 @@ page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 // whole check with the option on. The take is a tone made from its own notes (it was silence, which an aligner that listens
 // cannot be checked on) and the review is handed the recording, as main.js hands it. Unset: the app's default.
 if (process.env.SCAN_ALIGNER) await page.evaluateOnNewDocument((v) => localStorage.setItem('scan-aligner', v), process.env.SCAN_ALIGNER);
+// …and every question the press times are asked (ui/scan-times.js, a worker per take) is written down: which aligner it
+// asked and whether the audio went with it. The last check below holds every take with a pairing to the option.
+await page.evaluateOnNewDocument(() => {
+  const W = window.Worker;
+  window.__asked = [];
+  window.Worker = class extends W {
+    postMessage(m, ...rest) {
+      if (Array.isArray(m?.heads) && Array.isArray(m?.spans) && m.spans.length) {
+        window.__asked.push({ aligner: m.options?.aligner ?? 'old', samples: m.options?.audio?.samples?.length ?? 0 });
+      }
+      return super.postMessage(m, ...rest);
+    }
+  };
+});
 
 const results = [];
 const check = (name, pass, detail = '') => {
@@ -95,6 +109,16 @@ const built = await page.evaluate(async ({ b64 }) => {
   });
   await setRecordingScore(recId, scoreId);
   window.__written = written;
+  // EVERY TAKE BELOW IS HANDED ITS RECORDING TOO, a tone of its own notes, as main.js hands the review the recorder: with
+  // the scan aligner on, a take without audio falls back to the old press, and the coloured rings, the cents, the
+  // semitone question, the refusal and the cover page were checked on the old press under every choice (the review of
+  // 9694fc9: one request of five asked the option).
+  window.__recordingOf = async (list) => {
+    const { Recorder } = await import('/src/audio/recording.js');
+    const rec = new Recorder(44100);
+    rec.push(toneOf(list, Math.ceil(Math.max(...list.map((n) => n.end))) + 1));
+    return rec;
+  };
   return { scoreId, recId, notes: notes.length };
 }, { b64: font });
 
@@ -488,7 +512,7 @@ const across = await page.evaluate(async () => {
       time: n.start, frequency: n.frequency, confidence: 0.95, rms: 0.05,
       midi: n.midi, cents: n.cents,
     })),
-    a4: 440,
+    a4: 440, recording: await window.__recordingOf(notes),
   });
   await renderScoreTab();
   await new Promise((r) => setTimeout(r, 900));
@@ -502,6 +526,34 @@ const across = await page.evaluate(async () => {
 check('a take of the whole part is marked on both its pages',
   across.pages.length === 2 && across.rings > 0,
   `${across.rings} rings for ${across.played} notes, on pages ${across.pages.join(', ')}`);
+
+// --- a FAST take: every ring still answers ------------------------------------
+//
+// The first take is at 0.2 s a note. At ten notes a second, a press the scan aligner puts a few tens of ms before its own
+// sound (the frames are 186 ms) found no sound and its ring had no verdict at all (the review of 9694fc9, on a clean tone).
+// The same fifty notes at 0.1 s: every ring has to answer, whatever it says.
+const fast = await page.evaluate(async () => {
+  const { annotateTake, renderScoreTab, clearSheet } = await import('/src/ui/score.js');
+  const { takeFromWritten } = await import('/src/fixtures/engraved-page.js');
+  clearSheet();
+  const written = window.__written ?? [];
+  const notes = takeFromWritten(written, { from: 0, count: 50, spacing: 0.1, sounding: 0.09, lead: 0 });
+  await annotateTake(notes, {
+    readings: notes.map((n) => ({ time: n.start, frequency: n.frequency, confidence: 0.95, rms: 0.05, midi: n.midi, cents: n.cents })),
+    a4: 440, recording: await window.__recordingOf(notes),
+  });
+  await renderScoreTab();
+  let rings = [];
+  for (let i = 0; i < 60; i += 1) {
+    rings = [...document.querySelectorAll('#score-stage .scan-note')];
+    if (rings.length && rings.every((n) => n.dataset.tone)) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return { rings: rings.length, untoned: rings.map((n, i) => (n.dataset.tone ? null : i)).filter((i) => i !== null) };
+});
+check('a fast take (0.1 s a note): every ring answers',
+  fast.rings >= 40 && fast.untoned.length === 0,
+  `${fast.rings} rings${fast.untoned.length ? `; no tone on rings ${fast.untoned.join(',')}` : ', all answer'}`);
 
 // --- a take that can be judged ----------------------------------------------
 //
@@ -520,7 +572,7 @@ const judged = await page.evaluate(async () => {
     .map((n, i) => (i === 5 ? { ...n, midi: n.midi + 1, cents: -40, frequency: 440 * 2 ** ((n.midi + 0.6 - 69) / 12) } : n));
   const readings = [];
   for (const n of notes) for (let t = n.start; t <= n.end; t += 0.01) readings.push({ time: t, frequency: n.frequency, confidence: 0.95, rms: 0.05 });
-  await annotateTake(notes, { readings, a4: 440 });
+  await annotateTake(notes, { readings, a4: 440, recording: await window.__recordingOf(notes) });
   await renderScoreTab();
   for (let i = 0; i < 50; i += 1) {
     const all = [...document.querySelectorAll('#score-stage .scan-note')];
@@ -572,7 +624,7 @@ const spread = await page.evaluate(async ({ scoreId }) => {
       time: n.start, frequency: n.frequency, confidence: 0.95, rms: 0.05,
       midi: n.midi, cents: n.cents,
     })),
-    a4: 440,
+    a4: 440, recording: await window.__recordingOf(many),
   });
   await renderScoreTab();
   await new Promise((r) => setTimeout(r, 900));
@@ -679,7 +731,7 @@ const cover = await page.evaluate(async ({ b64 }) => {
   await selectScore(scoreId);
   const { loadRecording } = await import('/src/store/db.js');
   const data = await loadRecording(recId);
-  await annotateTake(data.notes, { readings: data.readings, a4: data.a4, recordingId: recId });
+  await annotateTake(data.notes, { readings: data.readings, a4: data.a4, recordingId: recId, recording: await window.__recordingOf(data.notes) });
   await renderScoreTab();
   await new Promise((r) => setTimeout(r, 1500));
 
@@ -731,6 +783,14 @@ check('…and handing it back puts it in its own order',
   handedBack.order.join(',') === INORDER, handedBack.order.join(', ') || 'nothing came back');
 check('…and leaves nothing behind in the dock',
   handedBack.dock.length === 0, handedBack.dock.join(', ') || 'empty');
+
+if (process.env.SCAN_ALIGNER) {
+  const asked = await page.evaluate(() => window.__asked ?? []);
+  const want = process.env.SCAN_ALIGNER.split('+')[0];
+  check(`every take with a pairing asked its press times with the option (${process.env.SCAN_ALIGNER}) and its audio`,
+    asked.length >= 5 && asked.every((a) => a.aligner === want && a.samples > 0),
+    asked.map((a) => `${a.aligner}/${a.samples}`).join(', ') || 'nothing asked');
+}
 
 if (errors.length) {
   console.log('\nerrors on the page:');

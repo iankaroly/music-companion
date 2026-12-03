@@ -4,6 +4,7 @@ import { syncTake } from '../src/analysis/scan-sync.js';
 import { packClicks, scanClicks, clicksOfPack, guessesInOrder } from '../src/analysis/scan-clicks.js';
 import { jumpClicks } from '../src/analysis/jump-path.js';
 import { estimateOf } from '../src/analysis/scan-sync.js';
+import { pressSound } from '../src/analysis/note-verdict.js';
 import { loadScanAligner, saveScanAligner, scanClickOptionsFor, loadAligner } from '../src/analysis/aligner-option.js';
 
 // THE SCAN ALIGNER OPTION (scan-clicks.js): a scanned page's press times from the audio, by the hybrid or by the path with
@@ -237,6 +238,47 @@ describe('a scanned page with the hybrid (scan aligner option)', () => {
       expect(onItsSound(now)).toBe(repeated.length);
       // the same take before the rule (keep 'none'): the measured fault, so this test can fail
       expect(onItsSound(scanClicks({ heads, bridge, pairing, options: { ...options, keep: 'none' } }))).toBeLessThan(repeated.length);
+    }
+  });
+
+  it('on a clean take at six tempi, a press on every ring plays a sound it can be judged on, as with today\'s press (hybrid and jumps)', () => {
+    // the review of 9694fc9 (its tools/zz-rev-repeat): the same tune at 0.1-0.4 s a note, legato or detached. Guesses from
+    // the frames landed 4-60 ms before their own sound, in the gap or in the tail of the note before (repeats shorter than
+    // 0.1 s too), so pressSound found no sound and the ring had no verdict: 1-6 of 24 rings, today's press 0.
+    const tune = [57, 59, 59, 59, 59, 59, 57, 54, 55, 57, 59, 60, 62, 59, 59, 59, 59, 57, 55, 54, 52, 55, 57, 59];
+    const heads = tune.map((midi, i) => ({ page: 0, staff: Math.floor(i / 12), x: 0.05 + (i % 12) * 0.07, y: 0.2, space: 0.01, aspect: 1, midi, matchMidi: midi }));
+    const SR = 44100;
+    const unjudged = (clicks, take) => take.filter((n, i) => !pressSound(clicks[i], take, { paired: n })).length;
+    // ONE IS LEFT, and it is the press, not the ring: at 0.1 s the first note is placed 93 ms late, in the silence after its
+    // own 90 ms sound, and a press there plays the next note. 'late' moves it back (not the default: real takes lose by it)
+    const allowed = { 0.1: 1 };
+    for (const [step, dur] of [[0.1, 0.09], [0.125, 0.11], [0.15, 0.14], [0.2, 0.18], [0.2, 0.2], [0.4, 0.38]]) {
+      const take = tune.map((midi, i) => ({ midi, start: step * i, end: step * i + dur, cents: 0 }));
+      const samples = new Float32Array(Math.ceil(SR * (step * tune.length + 1)));
+      for (const n of take) {
+        const f = hz(n.midi); const a = Math.floor(n.start * SR); const b = Math.floor(n.end * SR);
+        for (let i = a; i < b; i++) {
+          const t = (i - a) / SR; let v = 0;
+          for (let h = 1; h <= 4; h++) v += Math.sin(2 * Math.PI * f * h * i / SR) / h;
+          samples[i] += 0.2 * Math.min(1, t / 0.01) * Math.exp(-t * 2) * v;
+        }
+      }
+      const pairing = pairNotes(heads, take, { match: 'path' });
+      const bridge = syncTake({ heads, played: take, pairing });
+      expect(unjudged(scanClicks({ heads, bridge, pairing }), take)).toBe(0);
+      let before = 0;
+      for (const aligner of [{ aligner: 'hybrid' }, { aligner: 'jumps', names: 'heard' }]) {
+        const options = { ...aligner, audio: { samples, sampleRate: SR }, heard: take };
+        const now = scanClicks({ heads, bridge, pairing, options });
+        expect(unjudged(now, take), `${aligner.aligner} at ${step} s`).toBeLessThanOrEqual(allowed[step] ?? 0);
+        expect(unjudged(scanClicks({ heads, bridge, pairing, options: { ...options, keep: 'repeat+reach+late' } }), take)).toBe(0);
+        const was = scanClicks({ heads, bridge, pairing, options: { ...options, keep: 'repeat' } });
+        before += unjudged(was, take);
+        // 'reach' moves no time: only the ring is told which sound the press plays into
+        expect(now.map((c) => c?.start)).toEqual(was.map((c) => c?.start));
+      }
+      // without 'reach' (the previous default, keep 'repeat') more rings of each tempo had no verdict
+      expect(before, `keep 'repeat' at ${step} s`).toBeGreaterThan(2 * (allowed[step] ?? 0));
     }
   });
 
