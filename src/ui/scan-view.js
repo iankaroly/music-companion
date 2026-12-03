@@ -25,7 +25,9 @@ import { openPaper } from './paper.js';
 import { notesInOrder } from '../analysis/scan-read.js';
 import { pitchOf } from '../analysis/scan-notes.js';
 import { NO_KEY } from '../analysis/scan-key.js';
-import { intonationHue } from './chart-utils.js';
+import { intonationBounds } from './chart-utils.js';
+import { scanVerdicts, sayVerdict } from '../analysis/note-verdict.js';
+import { instrument } from '../analysis/instruments.js';
 import { findStart } from '../analysis/scan-align.js';
 import { alignScore } from '../analysis/align-score.js';
 import { syncTake } from '../analysis/scan-sync.js';
@@ -927,7 +929,9 @@ function silentMarkers(layer, heads, indices) {
 // false when there is no take loaded. Handed in rather than imported, because
 // this file is read by node and that one is wound round the page. Without it
 // the page is a picture with rings on it, as it was.
-export async function showScanScore(container, { payload, layout, notes, play = null } = {}) {
+export async function showScanScore(container, {
+  payload, layout, notes, play = null, readings = null, a4 = 440, family = null,
+} = {}) {
   const played = notes ?? [];
   const heads = headsOf(layout);
   const pairing = pairNotes(heads, played, { match: loadPairing() });
@@ -1089,10 +1093,15 @@ export async function showScanScore(container, { payload, layout, notes, play = 
       // Sized off the staff space the reader measured, so a ring is the size of
       // the notehead under it whatever the page is being shown at.
       dot.style.setProperty('--ring', `${(mark.space * 100 * 1.5).toFixed(3)}%`);
-      dot.dataset.tone = intonationHue(mark.note?.cents ?? 0);
-      const cents = Math.round(mark.note?.cents ?? 0);
-      dot.title = `${cents > 0 ? '+' : ''}${cents}¢`;
-      dot.setAttribute('aria-label', `note ${first.index + 1}, ${cents > 0 ? '+' : ''}${cents} cents${all.length > 1 ? `, played ${all.length} times` : ''}`);
+      // NO COLOUR UNTIL THE PRESS IS KNOWN. The ring's colour is the verdict on the sound a press on this head plays
+      // (note-verdict.js), against the PRINTED note; it used to be the played note's distance from its NEAREST
+      // semitone, which calls a note 60 cents sharp of the page "40 flat" (cents bench, src-cases A). The press times
+      // come from a worker a moment later (scan-times.js); until then the ring is the plain grey of "heard".
+      dot.dataset.ring = String(first.index + 1);
+      dot.dataset.plays = String(all.length);
+      dot.dataset.at = String(mark.headIndex);
+      dot.title = Number.isFinite(mark.midi) && !mark.estimated ? midiToName(mark.midi) : 'note';
+      dot.setAttribute('aria-label', `note ${first.index + 1}${all.length > 1 ? `, played ${all.length} times` : ''}`);
       box.append(dot);
       for (const m of all) byNote.set(m.note, dot);
       nodes.push(dot);
@@ -1184,6 +1193,15 @@ export async function showScanScore(container, { payload, layout, notes, play = 
     pager.append(back, counter, on);
     wrap.append(pager);
   }
+  // WHAT THE COLOURS MEAN AND WHICH A THEY ARE AGAINST, once, under the page: the rings carry no words at rest (a phone
+  // page of them would be unreadable) and the A is the one thing a ring cannot show. Only where there are rings.
+  if (pairing.marks.length) {
+    const ref = document.createElement('p');
+    ref.className = 'scan-ref';
+    ref.textContent = `Green in tune, red sharp, blue flat (A4 = ${Number.isFinite(a4) ? a4 : 440} Hz). `
+      + 'Grey: not judged. Tap a note to see why.';
+    wrap.append(ref);
+  }
 
   // --- pressing a note -------------------------------------------------------
   //
@@ -1235,6 +1253,11 @@ export async function showScanScore(container, { payload, layout, notes, play = 
     if (!click) { sayAt(holders[index], NOT_FOUND, x, y); return false; }
     flash(at);
     if (play(turns(at, click)) === false) { sayAt(holders[index], NO_RECORDING, x, y); return false; }
+    // What the press found, in words beside it: the printed name and, where it was judged, in tune / sharp / flat.
+    const verdict = verdicts.get(at);
+    const name = Number.isFinite(heads[at]?.midi) ? midiToName(heads[at].midi) : null;
+    const said = verdict && verdict.kind !== 'none' ? sayVerdict(verdict) : name;
+    if (said) sayAt(holders[index], said, x, y);
     return true;
   }
 
@@ -1309,16 +1332,36 @@ export async function showScanScore(container, { payload, layout, notes, play = 
     if (!byHead.has(span.headIndex)) byHead.set(span.headIndex, dot);
   }
 
-  let gone = false;
-  if (play) {
-    clicksSoon({ heads, bridge, pairing }).then((found) => {
-      if (gone) return;
-      clicks = found;
-      markGuesses([...nodes, ...quietNodes]);
-      if (early !== null) pressHead(early);
-      early = null;
-    }).catch(() => { /* a page with rings on it, as it was */ });
+  // THE RINGS' VERDICTS, from the press times: one source of truth per note, the sound a press goes to.
+  let verdicts = new Map();
+  const reference = Number.isFinite(a4) ? a4 : 440;
+  function judgeRings(found) {
+    verdicts = scanVerdicts({
+      heads, marks: pairing.marks, clicks: found, played, readings, a4: reference,
+      family: family ?? instrument()?.id ?? null, octaveShift: pairing.octaveShift ?? 0, goodWithin: intonationBounds().good,
+    });
+    for (const dot of nodes) {
+      const v = verdicts.get(Number(dot.dataset.at));
+      if (!v || v.kind === 'none') { delete dot.dataset.tone; continue; }
+      dot.dataset.tone = v.kind;
+      const said = sayVerdict(v);
+      dot.title = ['good', 'sharp', 'flat'].includes(v.kind) ? `${said} (A4 = ${reference} Hz)` : said;
+      const plays = Number(dot.dataset.plays);
+      dot.setAttribute('aria-label', `note ${dot.dataset.ring}, ${said.replace(' · ', ', ')}${plays > 1 ? `, played ${plays} times` : ''}`);
+    }
   }
+
+  let gone = false;
+  // Asked for even with nothing to play: the colours need the press times as much as a press does.
+  const timed = clicksSoon({ heads, bridge, pairing }).then((found) => {
+    if (gone) return;
+    judgeRings(found);
+    if (!play) return;
+    clicks = found;
+    markGuesses([...nodes, ...quietNodes]);
+    if (early !== null) pressHead(early);
+    early = null;
+  }).catch(() => { /* a page with grey rings on it */ });
 
   return {
     pages: nodes,
@@ -1328,6 +1371,9 @@ export async function showScanScore(container, { payload, layout, notes, play = 
     // Where a press on each head goes, or null: what the page will do, asked
     // rather than inferred from what it drew.
     get clicks() { return clicks; },
+    // headIndex -> what each ring says (note-verdict.js), once the press times are in; `timed` settles then.
+    get verdicts() { return verdicts; },
+    timed,
     press: pressHead,
     // The part, page by page. `showPage` is how a check turns one and how
     // anything else ever will; `page` is the one being looked at.

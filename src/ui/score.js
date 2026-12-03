@@ -612,7 +612,8 @@ async function readPaperScore(row) {
     // The take on screen goes with it: on a scan the reader marks the notes it
     // can — how in tune each one was — onto the noteheads read off the page.
     await openReader(row, {
-      take: pending ? { notes: pending.notes } : null,
+      // …judged as the review judges them (note-verdict.js), so it needs the readings and the A as well
+      take: pending ? { notes: pending.notes, readings: pending.readings ?? null, a4: pending.a4 ?? 440 } : null,
       setlist: programme,
       onSetlistMove: playFromSetlist,
     });
@@ -904,7 +905,7 @@ function askToFix(note) {
   });
 }
 
-function legend(sheet, anyGuess = false) {
+function legend(sheet, anyGuess = false, a4 = 440) {
   const row = document.createElement('div');
   row.id = 'score-legend';
   // Three colours, so three swatches. The colour says only which way a note
@@ -914,10 +915,12 @@ function legend(sheet, anyGuess = false) {
   const { good } = intonationBounds();
   const swatch = (token, label) => `<span><b style="color:var(${token})">■</b> ${label}</span>`;
   row.innerHTML = [
-    swatch('--good', `in tune (within ${good}¢)`),
+    swatch('--good', `in tune (±${good}¢, A4 = ${a4} Hz)`),
     swatch('--sharp', 'sharp'),
     swatch('--flat', 'flat'),
-    swatch('--muted', 'never sounded'),
+    // grey is two things and says both: a note nobody played, and one heard but not judged (too short, a chord, not
+    // steady, longer or shorter than written, or its place is a guess; note-verdict.js). Tap a note to hear which.
+    swatch('--muted', 'not played, or not judged'),
     '<span><b style="color:var(--bad)">✕</b> a different note</span>',
     '<span><b style="color:var(--bad)">›</b> late in</span>',
     '<span><b style="color:var(--off)">‹</b> early in</span>',
@@ -1292,6 +1295,9 @@ async function renderScanTab() {
       notes: ready.played,
       // A press on a printed note seeks the one player to that note's time.
       play: playTakeFrom,
+      // what the rings are judged from (note-verdict.js): how steady and how alone each note was, and the A it was heard at
+      readings: pending?.readings ?? null,
+      a4: pending?.a4 ?? 440,
     });
   } catch (err) {
     view = null;
@@ -1765,8 +1771,13 @@ async function renderScoreTabOnce() {
     clickOptions: clickOptionsFor(pending?.recording),
     pins,
     onFixNote: askToFix,
+    // what the colours are judged from: the take's readings (how steady, how alone each note was), the A it was
+    // heard at, and whether a semitone may be the page's (a part read off a photograph)
+    readings: pending?.readings ?? null,
+    a4: pending?.a4 ?? 440,
+    nearMiss: current.readFromPages === true,
   });
-  legend(stage, [...(view.clicks?.values() ?? [])].some((c) => c.uncertain));
+  legend(stage, [...(view.clicks?.values() ?? [])].some((c) => c.uncertain), pending?.a4 ?? 440);
   follow(view.noteheadFor);
   syncDockVisibility();
   return view;
@@ -1910,7 +1921,11 @@ export async function readCurrentScore() {
   }
   try {
     await openReader(current, {
-      take: ready ? { aligned: ready.aligned, timing: ready.timing } : null,
+      // the readings and the A go with it: the reader's colours are judged as the review's are (note-verdict.js)
+      take: ready ? {
+        aligned: ready.aligned, timing: ready.timing, readings: pending?.readings ?? null, a4: pending?.a4 ?? 440,
+        nearMiss: current.readFromPages === true,
+      } : null,
       setlist: programme,
       onSetlistMove: playFromSetlist,
     });

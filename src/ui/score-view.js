@@ -13,10 +13,13 @@
 // feature they don't open.
 
 import { palette } from './theme.js';
-import { intonationHue, intonationTone } from './chart-utils.js';
+import { intonationBounds } from './chart-utils.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { reconcile } from '../analysis/score-map.js';
 import { clicksFromAlignment } from '../analysis/scan-sync.js';
+import { notationVerdicts, sayVerdict } from '../analysis/note-verdict.js';
+import { instrument } from '../analysis/instruments.js';
+import { sayAt } from './note-press.js';
 import { repairForEngraving } from '../analysis/musicxml-repair.js';
 
 let osmdModulePromise = null;
@@ -76,40 +79,52 @@ function engravedNotes(osmd, instrument) {
 // page leaning one way is visible before a single number is read. How far off
 // a note was is not in the colour anywhere in the app; the review's numbers
 // and charts carry that.
-function verdictColour(attempt, colours) {
+//
+// THE VERDICT IS THE PRESS'S (analysis/note-verdict.js): the colour, the cross
+// and the words are about the sound a press on this notehead plays, judged
+// against the PRINTED note, and only where the cents bench says a reading can
+// be trusted. Everything else heard is grey: heard, not judged.
+//
+// A WRONG NOTE IS NO LONGER COLOURED. It used to be ("a wrong note played dead
+// in tune comes out green with a cross"), and that colour was the distance from
+// the nearest semitone, i.e. from the note that was NOT written: a note 60
+// cents sharp of an E came out "flat" because it is 40 under an F. It is grey
+// now, with the cross and both names.
+function verdictColour(verdict, attempt, colours) {
+  if (verdict && ['good', 'sharp', 'flat'].includes(verdict.kind)) return colours[verdict.kind];
+  if (verdict && verdict.kind !== 'none') return colours.muted;
   if (!attempt) return null;
   if (attempt.verdict === 'missed') return colours.muted;
-  if (attempt.verdict === 'not-taken') return null; // never played, nothing to say
-  // A note the take never reached — before it started, or after it stopped. It
-  // is not a note somebody failed to play, so it is not marked as one.
-  if (attempt.verdict === 'not-reached') return null;
-
-  // A wrong note is coloured too. The two facts are independent and both worth
-  // having: the colour says how close to a pitch centre you were, the ✕ says it
-  // was not the written pitch. A wrong note played dead in tune comes out green
-  // with a cross, which is exactly what happened.
-  const { good, sharp, flat } = colours;
-  return { good, sharp, flat, none: colours.muted }[intonationHue(attempt.played.cents)];
+  // never played, or outside the take: nothing to say
+  if (attempt.verdict === 'not-taken' || attempt.verdict === 'not-reached') return null;
+  // heard by the pairing, but the press goes to no sound of it: heard, not judged
+  return attempt.played ? colours.muted : null;
 }
 
 // Spoken form, because a coloured notehead says nothing to a screen reader.
-function describe(attempt, timing) {
+function describe(verdict, attempt, timing) {
   if (!attempt) return null;
   const bar = `bar ${attempt.score?.measure ?? '?'}`;
-  if (attempt.verdict === 'missed') return `${bar}: not played`;
-  if (attempt.verdict === 'not-taken') return `${bar}: repeat not taken`;
-  if (attempt.verdict === 'not-reached') return `${bar}: outside this take`;
-  if (attempt.verdict === 'octave') return `${bar}: played an octave out`;
-  if (attempt.verdict === 'wrong') return `${bar}: a different note was played`;
-  if (attempt.verdict === 'near') return `${bar}: a semitone from what the page says`;
-
-  const cents = Math.round(attempt.played.cents);
-  const { direction } = intonationTone(attempt.played.cents);
-  const tuning = direction === 'centred' ? 'in tune'
-    : `${Math.abs(cents)} cents ${direction}`;
+  const written = attempt.score?.midi != null ? `${midiToName(attempt.score.midi)}, ` : '';
+  if (!verdict || verdict.kind === 'none') {
+    if (attempt.verdict === 'missed') return `${bar}: ${written}not played`;
+    if (attempt.verdict === 'not-taken') return `${bar}: repeat not taken`;
+    if (attempt.verdict === 'not-reached') return `${bar}: outside this take`;
+    return attempt.played ? `${bar}: ${written}heard, not judged` : null;
+  }
+  let what;
+  switch (verdict.kind) {
+    case 'octave': what = `played ${verdict.played}, an octave out`; break;
+    case 'wrong': what = `played ${verdict.played}, a different note`; break;
+    case 'near': what = `played ${verdict.played}, a semitone from what the page says`; break;
+    case 'grey': what = `not judged, ${verdict.why}`; break;
+    case 'good': what = 'in tune'; break;
+    default: what = `${Math.abs(Math.round(verdict.cents))} cents ${verdict.kind}`;
+  }
   const ms = timing?.deviationMs;
-  if (ms === null || ms === undefined || timing.verdict === 'on') return `${bar}: ${tuning}`;
-  return `${bar}: ${tuning}, ${Math.abs(Math.round(ms))} milliseconds ${timing.verdict}`;
+  const late = ms === null || ms === undefined || timing.verdict === 'on' || !['good', 'sharp', 'flat'].includes(verdict.kind)
+    ? '' : `, ${Math.abs(Math.round(ms))} milliseconds ${timing.verdict}`;
+  return `${bar}: ${verdict.printed ? `${verdict.printed}, ` : ''}${what}${late}`;
 }
 
 // pageFormat: { width, height } in OSMD units turns the engraving into real
@@ -327,15 +342,28 @@ export function indexNoteheads(view, aligned) {
   return view.noteheadFor;
 }
 
+// WHAT A PRESS SAYS, beside the note, for a moment (note-press.js sayAt): the printed name and, where it was
+// judged, in tune / sharp / flat with the cents. One line, gone by itself, so a phone page carries no labels at rest.
+function tell(element, verdict, attempt) {
+  const host = element.closest('.osmd-page');
+  if (!host) return;
+  const text = verdict && verdict.kind !== 'none' ? sayVerdict(verdict)
+    : attempt?.score?.midi != null ? `${midiToName(attempt.score.midi)}${attempt.verdict === 'missed' ? ' · not played' : ''}` : null;
+  if (!text) return;
+  const hostBox = host.getBoundingClientRect();
+  const box = element.getBoundingClientRect();
+  sayAt(host, text, box.left - hostBox.left + box.width / 2, box.top - hostBox.top);
+}
+
 // Colour every notehead by what happened on it, and hang the marks that OSMD
 // has no concept of over the top.
 export function paint(view, {
   aligned, timing = null, landings = null, onPickNote = null, comparison = null, clickOptions = null,
-  pins = null, onFixNote = null,
+  pins = null, onFixNote = null, readings = null, a4 = 440, nearMiss = false, family = null,
 } = {}) {
   const colours = palette();
   const { map, page } = view;
-  view.last = { aligned, timing, landings, onPickNote, comparison, clickOptions, pins, onFixNote };
+  view.last = { aligned, timing, landings, onPickNote, comparison, clickOptions, pins, onFixNote, readings, a4, nearMiss, family };
   // One overlay per engraved page, so a mark lands on the page its notehead is
   // drawn on. With the music running on endlessly there is exactly one.
   for (const layer of page.querySelectorAll('.score-overlay')) layer.replaceChildren();
@@ -360,10 +388,18 @@ export function paint(view, {
 
   // `pins` are the places the player set by hand (analysis/click-correction.js); the alignment is solved
   // around them, so a correction moves its neighbours too.
-  const clicks = onPickNote
-    ? clicksFromAlignment(aligned?.attempts, pins?.size ? { ...(clickOptions ?? {}), pins: pins.map ?? pins } : (clickOptions ?? undefined))
-    : new Map();
-  view.clicks = clicks;
+  // Asked for even where nothing can be pressed (the reader paints without a picker): the colours are the press's
+  // verdict, so they need the press's answer. Without clickOptions that is the old estimate, cheap and pure.
+  const clicks = clicksFromAlignment(aligned?.attempts, pins?.size ? { ...(clickOptions ?? {}), pins: pins.map ?? pins } : (clickOptions ?? undefined));
+  view.clicks = onPickNote ? clicks : new Map();
+  // Every sound of the take, the pairing's leftovers too: the click route may put a press on one of them.
+  const heard = [...new Set([...(aligned?.attempts ?? []).map((a) => a?.played), ...(aligned?.extras ?? [])])]
+    .filter((n) => Number.isFinite(n?.start)).sort((a, b) => a.start - b.start);
+  const verdicts = notationVerdicts({
+    attempts: aligned?.attempts, clicks, heard, readings, a4, nearMiss,
+    family: family ?? instrument()?.id ?? null, goodWithin: intonationBounds().good,
+  });
+  view.verdicts = verdicts;
   // The played note nearest an estimated moment: the report keys its close-up
   // on a played note, and the moment itself rides alongside as `atTime`.
   const playedNotes = (aligned?.attempts ?? []).map((a) => a.played).filter(Boolean);
@@ -391,7 +427,7 @@ export function paint(view, {
       ? (change
         ? { better: colours.good, worse: colours.bad, same: colours.muted }[change.verdict]
         : colours.muted)
-      : verdictColour(attempt, colours);
+      : verdictColour(verdicts.get(scoreNoteId), attempt, colours);
     const gnote = engravedNote.gnote;
 
     if (colour) {
@@ -410,7 +446,7 @@ export function paint(view, {
       ? (change
         ? `bar ${attempt?.score?.measure ?? '?'}: ${Math.abs(change.delta).toFixed(0)} cents ${change.verdict === 'better' ? 'closer' : change.verdict === 'worse' ? 'further' : 'the same'} than last time`
         : null)
-      : describe(attempt, timingByNote.get(scoreNoteId));
+      : describe(verdicts.get(scoreNoteId), attempt, timingByNote.get(scoreNoteId));
     if (label) {
       element.setAttribute('role', 'img');
       element.setAttribute('aria-label', label);
@@ -449,6 +485,7 @@ export function paint(view, {
       // reader (score-tab.js), and picking a note is not asking for that.
       element.addEventListener('click', (e) => {
         e.stopPropagation();
+        tell(element, verdicts.get(scoreNoteId), attempt);
         if (moment) onPickNote({ ...(attempt ?? {}), played: nearestPlayed(click.start) }, { atTime: click.start, estimated: true });
         else onPickNote(attempt);
         // The second half of the fix is the player's: the page has said where it THINKS the note is.
@@ -476,14 +513,16 @@ export function paint(view, {
     const marks = [];
 
     // A note that was not the written one says so in words, since no amount of
-    // cents describes it.
-    if (attempt?.verdict === 'wrong') {
+    // cents describes it. The verdict is the PRESS'S (see verdictColour): the
+    // sound a press here plays, against the printed note.
+    const verdict = comparison ? null : verdicts.get(scoreNoteId);
+    if (verdict?.kind === 'wrong') {
       marks.push({
         className: 'score-mark wrong',
         text: '✕',
-        title: `written ${midiToName(attempt.score.midi)}, played ${midiToName(attempt.played.midi)}`,
+        title: `written ${verdict.printed}, played ${verdict.played}`,
       });
-    } else if (attempt?.verdict === 'near') {
+    } else if (verdict?.kind === 'near') {
       // A SEMITONE OUT, ON A SCORE THAT WAS READ OFF A PAGE.
       //
       // On those the aligner forgives a semitone, because an accidental the
@@ -499,15 +538,15 @@ export function paint(view, {
       marks.push({
         className: 'score-mark near',
         text: '~',
-        title: `the page says ${midiToName(attempt.score.midi)}, you played `
-          + `${midiToName(attempt.played.midi)} — a semitone apart, and the page was read `
+        title: `the page says ${verdict.printed}, you played `
+          + `${verdict.played} — a semitone apart, and the page was read `
           + 'off a photograph, so either could be the one that is wrong',
       });
-    } else if (attempt?.verdict === 'octave') {
+    } else if (verdict?.kind === 'octave') {
       marks.push({
         className: 'score-mark wrong',
         text: '8ve',
-        title: `played an octave ${attempt.played.midi > attempt.score.midi ? 'up' : 'down'}`,
+        title: `written ${verdict.printed}, played ${verdict.played}, an octave ${verdict.sound.midi > attempt.score.midi ? 'up' : 'down'}`,
       });
     }
 
@@ -517,7 +556,10 @@ export function paint(view, {
     // note it vanishes, which is why a professional's tendency map says
     // "everything is centring, nothing to fix". On the notehead it is the
     // whole point: "this shift arrives flat, every time."
-    const landing = landings?.get(scoreNoteId);
+    // …and only where the page judged the note, on the sound the pairing measured it from: the landing is a cents
+    // reading too, and a grey note's cents are not to be read.
+    const landing = ['good', 'sharp', 'flat'].includes(verdict?.kind) && verdict.sound === attempt?.played
+      ? landings?.get(scoreNoteId) : null;
     if (landing && landing.approach !== 'centred' && Math.abs(landing.travelCents) >= 8) {
       marks.push({
         className: `score-mark landing ${landing.approach}`,

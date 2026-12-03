@@ -137,6 +137,13 @@ const review = await page.evaluate(async ({ scoreId, recId }) => {
   // passed this check for the wrong reason in both directions.
   const readerEl = document.querySelector('#reader');
   const readerOpen = !!readerEl && !readerEl.hidden;
+  // A ring's colour is the verdict on the sound a PRESS plays (note-verdict.js), and the press times come from a
+  // worker a moment after the rings are drawn (scan-times.js): waited for, up to five seconds.
+  for (let i = 0; i < 50; i += 1) {
+    const all = [...document.querySelectorAll('#score-stage .scan-note')];
+    if (all.length && all.every((n) => n.dataset.tone)) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
   const notes = [...document.querySelectorAll('#score-stage .scan-note')];
   const onShownPage = notes.filter((n) => !n.closest('.scan-page')?.hidden);
   const dock = document.querySelector('#score-dock');
@@ -187,8 +194,11 @@ check('every note played has its ring on the page',
 // `npm run sync:e2e -- --shipped`.
 check('and each is big enough to see', review.smallest >= 11,
   `smallest ${review.smallest}px`);
-check('they are coloured by how the note landed',
-  review.tones.length > 1, `tones: ${review.tones.join(', ')}`);
+// THE TAKE HERE IS 0.18 s A NOTE IN THE BASS CLEF, one reading each: under the cents bench's gate (note-verdict.js)
+// none of it can be read to the cent (80 periods of C3 is 612 ms), so every ring answers and every one is grey. The
+// colours themselves are checked on a take of long, steady notes further down ("a take that can be judged").
+check('every ring answers once the press times are in, and none of this short take is judged to the cent',
+  review.tones.length === 1 && review.tones[0] === 'grey', `tones: ${review.tones.join(', ') || 'none'}`);
 check('the transport and the zoomed graph are under it',
   review.dockHas.includes('playback-controls') && review.dockHas.includes('note-zoom'),
   `dock: ${review.dockHas.join(', ')}`);
@@ -401,35 +411,31 @@ if (barsOn) {
 const random = await page.evaluate(async () => {
   const notes = window.__takeNotes ?? [];
   const rings = [...document.querySelectorAll('#score-stage .scan-note')];
-  // The app's own rule, imported rather than copied: `intonationHue` reads the
-  // tolerance the player set, so a threshold typed in here would be a second
-  // idea of "in tune" that drifts the moment somebody changes it.
-  const { intonationHue } = await import('/src/ui/chart-utils.js');
+  const { midiToName } = await import('/src/analysis/note-utils.js');
   const rows = [];
   for (const i of [3, 11, 23, 40]) {
     const ring = rings[i];
-    const want = Math.round(notes[i]?.cents ?? 0);
     rows.push({
       i,
       title: ring?.title ?? '',
       label: ring?.getAttribute('aria-label') ?? '',
       tone: ring?.dataset.tone ?? '',
-      wantCents: `${want > 0 ? '+' : ''}${want}¢`,
-      wantTone: intonationHue(want),
+      // the take is played from the written pitches, so the printed name is the played one
+      wantName: Number.isFinite(notes[i]?.midi) ? midiToName(notes[i].midi) : '?',
     });
   }
   return { rings: rings.length, rows };
 });
-const readsRight = random.rows.filter((r) => r.title === r.wantCents);
-const colouredRight = random.rows.filter((r) => r.tone === r.wantTone);
-check('a note picked out of the middle of the take shows its own reading',
-  readsRight.length === random.rows.length,
-  random.rows.map((r) => `${r.i}→"${r.title}" (want ${r.wantCents})`).join(' | '));
-check('sharp or flat is said in colour too, not only in numbers',
-  colouredRight.length === random.rows.length,
-  random.rows.map((r) => `${r.i}→${r.tone || '""'} (want ${r.wantTone})`).join(' | '));
+// A RING CARRIES ITS OWN PRINTED NOTE, and says why it is not judged. It used to carry the played note's distance from
+// its nearest semitone (`+12¢`), which is not a reading of the printed note (cents bench, src-cases A).
+check('a note picked out of the middle of the take shows its own printed name',
+  random.rows.every((r) => r.title.startsWith(`${r.wantName} ·`)),
+  random.rows.map((r) => `${r.i}→"${r.title}" (want ${r.wantName})`).join(' | '));
+check('…and says it is not judged, and why, in grey',
+  random.rows.every((r) => r.tone === 'grey' && /not judged: too short to read/.test(r.title)),
+  random.rows.map((r) => `${r.i}→${r.tone || '""'}`).join(' | '));
 check('and the ring says it out loud for a screen reader',
-  random.rows.every((r) => /cents/.test(r.label)),
+  random.rows.every((r) => r.label.includes(r.wantName) && /not judged/.test(r.label)),
   random.rows.map((r) => `"${r.label}"`).join(' | '));
 
 // --- a take across the page break, and one longer than the part -------------
@@ -476,6 +482,54 @@ const across = await page.evaluate(async () => {
 check('a take of the whole part is marked on both its pages',
   across.pages.length === 2 && across.rings > 0,
   `${across.rings} rings for ${across.played} notes, on pages ${across.pages.join(', ')}`);
+
+// --- a take that can be judged ----------------------------------------------
+//
+// Long, steady notes (1.1 s, readings every 10 ms, as the analyser gives them), so the cents bench's gate lets them
+// through: the colours are the distance from the PRINTED note. Note 5 is played 60 cents sharp of its printed pitch —
+// the segmenter calls it the next semitone, 40 flat, and the ring used to say "flat". On a page that was READ a
+// semitone is a question, not cents: it has to come back 'near'. Every coloured ring is compared with the played
+// note's own cents against its printed pitch, worked out here and not by the app.
+const judged = await page.evaluate(async () => {
+  const { annotateTake, renderScoreTab, clearSheet } = await import('/src/ui/score.js');
+  const { takeFromWritten } = await import('/src/fixtures/engraved-page.js');
+  const { intonationHue } = await import('/src/ui/chart-utils.js');
+  clearSheet();
+  const written = window.__written ?? [];
+  const notes = takeFromWritten(written, { from: 0, count: 24, spacing: 1.12, sounding: 1.1, lead: 0 })
+    .map((n, i) => (i === 5 ? { ...n, midi: n.midi + 1, cents: -40, frequency: 440 * 2 ** ((n.midi + 0.6 - 69) / 12) } : n));
+  const readings = [];
+  for (const n of notes) for (let t = n.start; t <= n.end; t += 0.01) readings.push({ time: t, frequency: n.frequency, confidence: 0.95, rms: 0.05 });
+  await annotateTake(notes, { readings, a4: 440 });
+  await renderScoreTab();
+  for (let i = 0; i < 50; i += 1) {
+    const all = [...document.querySelectorAll('#score-stage .scan-note')];
+    if (all.length && all.every((n) => n.dataset.tone)) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const rings = [...document.querySelectorAll('#score-stage .scan-note')];
+  return {
+    rings: rings.length,
+    rows: rings.map((ring, i) => {
+      const n = notes[i];
+      const printed = i === 5 ? n.midi - 1 : n.midi;
+      const cents = 100 * (n.midi - printed) + n.cents;
+      return { i, tone: ring.dataset.tone ?? '', title: ring.title, want: intonationHue(cents), cents: Math.round(cents) };
+    }),
+  };
+});
+const coloured = judged.rows.filter((r) => ['good', 'sharp', 'flat'].includes(r.tone));
+check('a take that can be judged is coloured, in more than one colour',
+  coloured.length >= judged.rows.length / 2 && new Set(coloured.map((r) => r.tone)).size > 1,
+  `${coloured.length} of ${judged.rows.length} rings coloured: ${[...new Set(judged.rows.map((r) => r.tone))].join(', ')}`);
+check('…each by its cents from the PRINTED note',
+  coloured.every((r) => r.tone === r.want && (r.tone === 'good' ? /in tune/.test(r.title) : r.title.includes(`${Math.abs(r.cents)}¢ ${r.tone}`))),
+  coloured.filter((r) => r.tone !== r.want).map((r) => `${r.i}: ${r.tone} want ${r.want} (${r.title})`).join(' | ') || 'all agree');
+check('…and a note 60 cents sharp of the page is a semitone question, not "40 flat"',
+  judged.rows[5]?.tone === 'near' && /played/.test(judged.rows[5]?.title ?? ''),
+  `ring 5: ${judged.rows[5]?.tone} "${judged.rows[5]?.title}"`);
+check('…and says which A it was judged against',
+  coloured.every((r) => /A4 = 440 Hz/.test(r.title)), coloured[0]?.title ?? 'none coloured');
 
 const spread = await page.evaluate(async ({ scoreId }) => {
   const { annotateTake, renderScoreTab, clearSheet } = await import('/src/ui/score.js');

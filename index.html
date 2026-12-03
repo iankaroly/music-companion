@@ -1220,6 +1220,14 @@
     /* The half of the analysis a photograph cannot do, said next to the thing
        that would fix it. Quiet — it is a footnote on a take that mostly worked,
        not a warning about one that did not. */
+    .scan-ref {
+      max-width: 30rem;
+      margin: 0.5rem auto 0;
+      color: var(--muted);
+      font-size: 0.72rem;
+      line-height: 1.45;
+      text-align: center;
+    }
     .score-scan-gap {
       max-width: 30rem;
       margin: 0.9rem auto 0;
@@ -1430,6 +1438,20 @@
     .scan-note[data-tone="good"] { color: var(--good); }
     .scan-note[data-tone="sharp"] { color: var(--sharp); }
     .scan-note[data-tone="flat"] { color: var(--flat); }
+    /* Not the printed note: grey like any note with no cents verdict, and a small
+       cross in the error colour, as on notation (.score-mark.wrong). A semitone
+       from a page that was READ is a question, not a mistake: dashed, no cross. */
+    .scan-note[data-tone="wrong"]::before, .scan-note[data-tone="octave"]::before {
+      content: '✕';
+      position: absolute;
+      left: 100%;
+      bottom: 70%;
+      color: var(--bad);
+      font-size: 0.6rem;
+      font-weight: 700;
+      line-height: 1;
+    }
+    .scan-note[data-tone="near"] { border-style: dashed; }
     /* Neither a ring nor a silent marker takes a press OF ITS OWN: the page
        under them does, and asks which head was nearest (scan-view.js). Two
        finger-sized boxes round notes four pixels apart would each take the

@@ -1,0 +1,317 @@
+// WHAT ONE PRINTED NOTE SAYS ABOUT HOW IT WAS PLAYED: in tune, sharp, flat, a different note, or nothing at all.
+//
+// One source of truth per note: THE PLAYING A PRESS ON IT GOES TO. Pressing a note plays the recording from the time
+// the click route gave it (scan-sync.js clicksFromAlignment on notation, clickTimesOfPasses on a scanned page, whichever
+// aligner made them). The colour, the cross and the words are about that same sound, so the page never says one thing
+// about a note and plays another. They used to come from the pairing (align-score.js) even where the click route had
+// put the press somewhere else (wave 2, aligner-a REPORT: "note COLOURS and X / 8ve marks still come from the old
+// pairing").
+//
+// And the sound is judged against the PRINTED note, not the nearest semitone. A note 60 cents sharp of an E is not
+// "an F, 40 cents flat": it is the wrong note, or (on a page read off a photograph) a semitone the page may have wrong.
+//
+// THE GATE: which notes may be coloured at all. From the cents bench (branch w3-tuning, f6c4d3b,
+// tools/cents-bench.mjs; ~/data/sync-bench/wave3/cents/REPORT.md). A note is coloured only when:
+//   - its sound is the one the press goes to, heard there, and is the printed pitch (match);
+//   - it was heard ALONE: not a second-voice note, a second pitch in <= 30% of its readings, and no other heard note
+//     over more than 30% of it (a chord or a double stop reads 24-46% gross under a shift);
+//   - its readings are STEADY: interquartile range under 40 cents;
+//   - it FITS ITS WRITTEN LENGTH: heard length 0.7-1.3 times the time to the next printed onset at the local tempo
+//     (in fast music a note heard long is usually two notes heard as one; outside the band urmp 1.5-2 reads |p90| 28.7,
+//     mn violin >1.3 reads 99-111);
+//   - it was heard LONG ENOUGH, counted in periods of the printed pitch, never under 100 ms: 50 periods, and 80 for a
+//     low note (below C3) or any note of a low-string part (strings going below a violin's G3). urmp absolute |p90| by
+//     periods heard: 30-40 10-12 c, 40-50 6.8, 50-60 3.7, 80-120 2.3; cello at 50-80 periods still read 12.5 c p90
+//     (n 282), at >= 80 3.5. 50 periods = 101 ms at B4, 191 at C4, 382 at C3; 80 at C2 = 1.2 s.
+// Under that gate, urmp absolute |p90| / coverage: every instrument 2.4 c / 49.3% (violin 2.9, viola 5.4, cello 6.1 at
+// 50 periods); bach 2.2 / 31.1%, mn cello 4.0 / 8.6%, mn violin 2.4 / 30.9% (by shift).
+// GREY whatever the gate says: low brass (brass below C3: the tuba read +12..+22 c sharp of the truth under every gate,
+// |p90| 29.9); a name the page reader only estimated; a press whose place is a guess. ACCOMPANIED playing is grey in
+// the bench (gated |p90| 14.9-18.3) but the app cannot tell it from what it hears: a take-level rule on the share of
+// notes not heard alone left the mixed urmp takes at |p90| 14.1-14.9 at every cut (tuning REPORT). Only the per-note
+// "alone" rule guards it.
+//
+// Pure: no DOM, no store. Used by ui/score-view.js and ui/scan-view.js; tests/note-verdict.test.js.
+
+import { midiToName } from './note-utils.js';
+
+export const GATE = Object.freeze({
+  iqrBelow: 40,         // cents, readings of the note
+  fits: [0.7, 1.3],     // heard length / written length at the local tempo
+  leastMs: 100,         // never under this, whatever the pitch
+  periods: 50,          // of the printed pitch
+  lowPeriods: 80,       // below C3, or a low-string part
+  lowBelow: 48,         // C3
+  lowStringsBelow: 55,  // G3: a strings part that goes below it is a viola, cello or bass part
+  alone: 0.3,           // share of readings with a second pitch / of the note covered by another heard note
+  confident: 0.6,       // readings this sure or more are the note's readings (as the bench)
+  around: 200,          // cents either side of the note's own pitch that count as its readings
+});
+
+export const hzOf = (midi, a4 = 440) => a4 * 2 ** ((midi - 69) / 12);
+
+/** The shortest a note of this printed pitch can be heard and still be judged, in ms. */
+export function floorMs(midi, { a4 = 440, low = false } = {}) {
+  const periods = low || midi < GATE.lowBelow ? GATE.lowPeriods : GATE.periods;
+  return Math.max(GATE.leastMs, (1000 * periods) / hzOf(midi, a4));
+}
+
+/** A strings part that goes below a violin's lowest string: its notes need the low floor. */
+export function isLowPart(printedMidis, family) {
+  if (family !== 'strings') return false;
+  let least = Infinity;
+  for (const m of printedMidis ?? []) if (Number.isFinite(m) && m < least) least = m;
+  return least < GATE.lowStringsBelow;
+}
+
+/** Cents of a heard note from a printed one (not folded): 100 * (heard - printed) + the heard note's own cents. */
+export const centsFrom = (sound, midi) => 100 * (sound.midi - midi) + (Number.isFinite(sound.cents) ? sound.cents : 0);
+
+const quantile = (sorted, q) => {
+  if (!sorted.length) return null;
+  const at = q * (sorted.length - 1); const lo = Math.floor(at); const hi = Math.ceil(at);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (at - lo);
+};
+
+/**
+ * What the readings say about each heard note, as the cents bench measured it (tools/cents-bench.mjs hearTake):
+ * `iqr` of its readings near its own pitch (null under 3), `second` = share of its readings with a second pitch, `over` =
+ * the most of it another heard note covers. Map note -> { iqr, second, over, n }. Without readings iqr is null (grey).
+ */
+export function soundFeatures(notes, readings, a4 = 440) {
+  const out = new Map();
+  const list = (notes ?? []).filter((n) => Number.isFinite(n?.start) && Number.isFinite(n?.end));
+  const rs = (readings ?? []).filter((r) => Number.isFinite(r?.time));
+  const sorted = rs.every((r, i) => i === 0 || rs[i - 1].time <= r.time) ? rs : [...rs].sort((a, b) => a.time - b.time);
+  const firstAt = (t) => { let lo = 0; let hi = sorted.length; while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m].time < t) lo = m + 1; else hi = m; } return lo; };
+  const byStart = [...list].sort((a, b) => a.start - b.start);
+  for (const n of list) {
+    const own = 100 * n.midi + (Number.isFinite(n.cents) ? n.cents : 0);
+    let count = 0; let second = 0; const near = [];
+    for (let i = firstAt(n.start); i < sorted.length && sorted[i].time <= n.end; i++) {
+      const r = sorted[i];
+      if (!Number.isFinite(r.frequency) || r.frequency <= 0 || !(r.confidence >= GATE.confident)) continue;
+      count += 1;
+      if (r.secondary) second += 1;
+      const c = 6900 + 1200 * Math.log2(r.frequency / a4);
+      if (Math.abs(c - own) < GATE.around) near.push(c);
+    }
+    near.sort((a, b) => a - b);
+    let over = 0;
+    for (const o of byStart) {
+      if (o.start >= n.end) break;
+      if (o === n || o.end <= n.start) continue;
+      const both = Math.min(o.end, n.end) - Math.max(o.start, n.start);
+      const short = Math.min(o.end - o.start, n.end - n.start);
+      if (short > 0) over = Math.max(over, Math.max(0, both) / short);
+    }
+    out.set(n, {
+      n: near.length,
+      iqr: near.length >= 3 ? quantile(near, 0.75) - quantile(near, 0.25) : null,
+      second: count ? second / count : 0,
+      over,
+    });
+  }
+  return out;
+}
+
+/**
+ * STRETCH, as the bench (tools/cents-bench-math.mjs stretchOf): heard length over the written length at the local
+ * tempo. `rows` in score order: [{ beats, pair: { start (s), dur (ms), verdict } | null }]. The written length is the
+ * time to the next printed onset; the tempo, this note's heard onset to the next score note heard as a clean match.
+ */
+export function stretchOf(rows) {
+  return rows.map((n, i) => {
+    const h = n.pair; if (!h || !Number.isFinite(n.beats) || !Number.isFinite(h.start)) return null;
+    let ioi = null;
+    for (let j = i + 1; j < rows.length; j++) if (rows[j].beats > n.beats + 1e-6) { ioi = rows[j].beats - n.beats; break; }
+    if (ioi === null) return null;
+    for (let j = i + 1; j < rows.length; j++) {
+      const p = rows[j].pair;
+      if (rows[j].beats > n.beats + 1e-6 && p?.verdict === 'match' && p.start > h.start + 0.02) {
+        const secPerBeat = (p.start - h.start) / (rows[j].beats - n.beats);
+        return h.dur / (1000 * ioi * secPerBeat);
+      }
+    }
+    return null;
+  });
+}
+
+const SAME = 1e-3;   // seconds: a press time that IS a heard note's start (scan-sync.js pressesOf uses the same)
+
+/**
+ * THE SOUND A PRESS GOES TO, whichever aligner placed it. `click` = { start, estimated?, pinned? } from the click route,
+ * `heard` = every heard note of the take, `paired` = the note the pairing gave this printed note (or null).
+ * Returns { sound, sure } or null:
+ *   sure  - the press time is a heard note's start and the route vouches for it (not estimated): that sound, judged fully;
+ *   !sure - the press is a guessed moment that falls inside the very sound the pairing gave this note: the two routes
+ *           agree which sound it is, so a wrong note may say so, but its cents are not judged (an unsure match);
+ *   null  - anything else: no verdict.
+ */
+export function pressSound(click, heard = [], { paired = null } = {}) {
+  const at = click?.start;
+  if (!Number.isFinite(at)) return null;
+  if (!click.estimated) {
+    const sound = heard.find((n) => Number.isFinite(n?.start) && Math.abs(n.start - at) < SAME);
+    if (sound) return { sound, sure: true };
+  }
+  if (paired && Number.isFinite(paired.start) && at >= paired.start - SAME && at < paired.end) return { sound: paired, sure: false };
+  return null;
+}
+
+/**
+ * The verdict of one printed note.
+ *  printed   the printed MIDI (null when unknown)
+ *  intended  the pitch the take is expected to sound for it (printed, minus a whole-take octave shift); default printed
+ *  nameSure  false: the page reader only estimated the name
+ *  press     pressSound's answer (or null)
+ *  feature   soundFeatures' entry for press.sound
+ *  stretch   stretchOf's entry for this note (null: unknown -> grey)
+ *  a4, family ('strings'|'winds'|'brass'|'voice'|'keys'), lowPart, nearMiss (a page read off a photograph)
+ * Returns { kind, tone, cents, printed, played, why, sound }:
+ *   kind 'good'|'sharp'|'flat' (coloured), 'grey' (heard, no verdict), 'wrong'|'near'|'octave', 'none' (no sound).
+ *   tone the colour token: 'good'|'sharp'|'flat' or 'grey'.
+ */
+export function judgeNote({
+  printed, intended = printed, nameSure = true, press = null, feature = null, stretch = null,
+  a4 = 440, family = null, lowPart = false, nearMiss = false, goodWithin = 5,
+} = {}) {
+  const printedName = Number.isFinite(printed) ? midiToName(printed) : null;
+  if (!press?.sound || !Number.isFinite(press.sound.midi)) return { kind: 'none', tone: null, cents: null, printed: printedName, played: null, why: null };
+  const { sound, sure } = press;
+  const played = midiToName(sound.midi);
+  const grey = (why, cents = null) => ({ kind: 'grey', tone: 'grey', cents, printed: printedName, played, why, sound });
+  if (!Number.isFinite(printed) || !nameSure) return grey('the name on the page is a guess');
+  const d = sound.midi - intended;
+  if (d !== 0) {
+    const kind = d % 12 === 0 ? 'octave' : nearMiss && Math.abs(d) === 1 ? 'near' : 'wrong';
+    return { kind, tone: 'grey', cents: null, printed: printedName, played, why: null, sound };
+  }
+  const cents = centsFrom(sound, intended);
+  if (!sure) return grey('its place in the recording is a guess', cents);
+  if (family === 'brass' && printed < GATE.lowBelow) return grey('low brass cannot be read to the cent', cents);
+  const ms = 1000 * (sound.end - sound.start);
+  if (!(ms >= floorMs(intended, { a4, low: lowPart }))) return grey('too short to read', cents);
+  if (sound.chord || !feature || feature.second > GATE.alone || feature.over > GATE.alone) return grey('another note sounded with it', cents);
+  if (!(feature.iqr !== null && feature.iqr < GATE.iqrBelow)) return grey('its pitch was not steady enough to read', cents);
+  if (!(stretch !== null && stretch >= GATE.fits[0] && stretch <= GATE.fits[1])) return grey('heard longer or shorter than written', cents);
+  const kind = Math.abs(cents) < goodWithin ? 'good' : cents > 0 ? 'sharp' : 'flat';
+  return { kind, tone: kind, cents, printed: printedName, played, why: null, sound };
+}
+
+/** The words for a verdict, short enough for a pill over a phone page. `a4` is said only where asked. */
+export function sayVerdict(v, { withA4 = null } = {}) {
+  if (!v) return '';
+  const name = v.printed ?? 'note';
+  const ref = withA4 ? ` (A4 = ${withA4} Hz)` : '';
+  const c = Number.isFinite(v.cents) ? Math.round(v.cents) : null;
+  switch (v.kind) {
+    case 'good': return `${name} · in tune${c ? `, ${c > 0 ? '+' : ''}${c}¢` : ''}${ref}`;
+    case 'sharp': return `${name} · ${Math.abs(c)}¢ sharp${ref}`;
+    case 'flat': return `${name} · ${Math.abs(c)}¢ flat${ref}`;
+    case 'wrong': return `${name} · played ${v.played}`;
+    case 'octave': return `${name} · played ${v.played}, an octave out`;
+    case 'near': return `${name} · played ${v.played}: page or playing?`;
+    case 'grey': return `${name} · not judged: ${v.why}`;
+    default: return name;
+  }
+}
+
+// --- a whole page of them --------------------------------------------------------------------------------------------
+
+/**
+ * Every note of a MusicXML part (ui/score-view.js). Aligner-agnostic: `clicks` is whatever the click route returned
+ * (Map scoreNoteId -> { start, estimated, times? }: 'old', 'hybrid', and 'jumps' once it is merged), `heard` every heard
+ * note of the take, `readings` the take's pitch readings. Returns Map scoreNoteId -> judgeNote's answer, for the notes
+ * of the first time through (a repeat's later passes are where the click route does not go).
+ */
+export function notationVerdicts({
+  attempts, clicks, heard = [], readings = null, a4 = 440, family = null, nearMiss = false, goodWithin = 5, features: given = null,
+} = {}) {
+  const rows = (attempts ?? []).filter((a) => a?.score && (a.pass ?? 0) === 0 && Number.isFinite(a.score.onsetBeats))
+    .map((a, k) => ({ a, k })).sort((x, y) => x.a.score.onsetBeats - y.a.score.onsetBeats || x.k - y.k).map((x) => x.a);
+  // `features` may be handed in (a bench that has them already); the app measures them from the readings
+  const features = given ?? soundFeatures(heard, readings, a4);
+  const lowPart = isLowPart(rows.map((a) => a.score.midi), family);
+  const presses = rows.map((a) => pressSound(clicks?.get?.(a.scoreNoteId), heard, { paired: a.played ?? null }));
+  const stretch = stretchOf(rows.map((a, k) => ({ beats: a.score.onsetBeats, pair: pairOf(presses[k], a.score.midi) })));
+  const out = new Map();
+  rows.forEach((a, k) => {
+    const press = presses[k];
+    out.set(a.scoreNoteId, judgeNote({
+      printed: a.score.midi, press, feature: press ? features.get(press.sound) : null, stretch: stretch[k],
+      a4, family, lowPart, nearMiss, goodWithin,
+    }));
+  });
+  return out;
+}
+
+// What stretchOf is handed for a note: only a sound the press goes to, sure, and a clean match only at the printed pitch.
+function pairOf(press, intended) {
+  if (!press?.sure) return null;
+  const { sound } = press;
+  return { start: sound.start, dur: 1000 * (sound.end - sound.start), verdict: sound.midi === intended ? 'match' : 'other' };
+}
+
+/**
+ * The printed COLUMNS of a scanned page as its only axis of time: a scan has pitch order and no length that can be
+ * trusted, so one column of heads is one step and the heads of a chord share it (as scan-sync.js printedColumns).
+ * `heads` in reading order. The stretch on a scan is therefore the heard length against the time to the next printed
+ * column at the local tempo: a held note before a run reads as stretched and is greyed. Not measured on the cents bench
+ * (it ran the MusicXML rhythm on both routes); said in the tuning REPORT.
+ */
+export function columnsOf(heads) {
+  const at = [];
+  let k = -1;
+  let prev = null;
+  for (const h of heads ?? []) {
+    if (!h || !prev || prev.page !== h.page || prev.staff !== h.staff
+      || Math.abs(prev.x - h.x) > (h.space ?? 0.01) * 0.45 * (h.aspect ?? 1)) { k += 1; prev = h; }
+    at.push(k);
+  }
+  return at;
+}
+
+/**
+ * Every ringed head of a scanned page (ui/scan-view.js). `marks` = the pairing's marks ({ headIndex, note, estimated }),
+ * `clicks` = one entry per head from the click route (clickTimesOfPasses: { start, estimated, times }) or null,
+ * `played` every heard note, `octaveShift` the pairing's whole-take octave. Returns Map headIndex -> judgeNote's answer.
+ * nearMiss is always on: the page was READ, and a semitone may be the reader's.
+ */
+export function scanVerdicts({
+  heads = [], marks = [], clicks = null, played = [], readings = null, a4 = 440, family = null, octaveShift = 0, goodWithin = 5,
+} = {}) {
+  const byHead = new Map();
+  for (const m of marks ?? []) {
+    if (!Number.isInteger(m?.headIndex)) continue;
+    if (!byHead.has(m.headIndex)) byHead.set(m.headIndex, []);
+    byHead.get(m.headIndex).push(m);
+  }
+  const features = soundFeatures(played, readings, a4);
+  const shift = Number.isFinite(octaveShift) ? octaveShift : 0;
+  const sureName = (i) => Number.isFinite(heads[i]?.midi) && !(byHead.get(i) ?? []).some((m) => m.estimated);
+  const lowPart = isLowPart(heads.filter((h, i) => sureName(i)).map((h) => h.midi), family);
+  const presses = heads.map((h, i) => {
+    const all = byHead.get(i);
+    const click = clicks?.[i];
+    if (!all || !click) return null;
+    const at = click.start;
+    const paired = all.find((m) => m.note && at >= m.note.start - 1e-3 && at < m.note.end)?.note ?? all[0].note ?? null;
+    return pressSound(click, played, { paired });
+  });
+  const cols = columnsOf(heads);
+  const stretch = stretchOf(heads.map((h, i) => ({
+    beats: cols[i], pair: Number.isFinite(h?.midi) ? pairOf(presses[i], h.midi - shift) : null,
+  })));
+  const out = new Map();
+  for (const i of byHead.keys()) {
+    const h = heads[i];
+    const printed = Number.isFinite(h?.midi) ? h.midi : null;
+    const press = presses[i];
+    out.set(i, judgeNote({
+      printed, intended: printed === null ? null : printed - shift, nameSure: sureName(i), press,
+      feature: press ? features.get(press.sound) : null, stretch: stretch[i], a4, family, lowPart, nearMiss: true, goodWithin,
+    }));
+  }
+  return out;
+}

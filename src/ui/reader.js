@@ -45,7 +45,9 @@ import {
 } from './reader-press.js';
 import { shapeFrom } from '../analysis/shape-snap.js';
 import { pageTurn } from './pedal.js';
-import { intonationHue } from './chart-utils.js';
+import { intonationBounds } from './chart-utils.js';
+import { instrument } from '../analysis/instruments.js';
+import { scanVerdicts } from '../analysis/note-verdict.js';
 import { actionMenu, closeAnyPop } from './controls.js';
 import { aidsElement, showAids, hideAids, aidsShowing, stopAids } from './score-aids.js';
 import { tap, readyHaptics } from './haptics.js';
@@ -5050,7 +5052,7 @@ async function togglePainted() {
   if (!take?.aligned || !view) return;
   painted = !painted;
   if (painted) {
-    paint(view, { aligned: take.aligned, timing: take.timing, landings: take.landings });
+    paint(view, { aligned: take.aligned, timing: take.timing, landings: take.landings, readings: take.readings, a4: take.a4, nearMiss: take.nearMiss });
   } else {
     await engrave();     // the only way back to un-coloured noteheads
     showPage(pageIndex);
@@ -7235,7 +7237,7 @@ async function engrave() {
     // asked for, they are asked for again. Rotating the iPad is not a request
     // to stop showing what you played.
     if (painted) {
-      paint(view, { aligned: take.aligned, timing: take.timing, landings: take.landings });
+      paint(view, { aligned: take.aligned, timing: take.timing, landings: take.landings, readings: take.readings, a4: take.a4, nearMiss: take.nearMiss });
     }
   }
   // The notes can be tapped again: the old noteheads went with the old pages.
@@ -7503,7 +7505,7 @@ function drawScanMarks(ctx) {
     // The same page-to-screen mapping the ink uses, so a ring and a fingering
     // written on the same note stay on the same note.
     const place = pageToScreen(head.page, head.x, head.y);
-    if (place) drawOneMark(ctx, head, place, style, colours, i === soundingMark);
+    if (place) drawOneMark(ctx, { ...head, tone: state.verdicts?.get(head.headIndex)?.tone ?? null }, place, style, colours, i === soundingMark);
   }
   drawGuesses(ctx, state, style);
 }
@@ -7540,6 +7542,12 @@ function clicksSoonOf(state) {
   clicksSoon({ heads: state.heads, bridge: state.bridge, pairing: state.pairing }).then((clicks) => {
     if (scanPair !== state) return;
     state.clicks = clicks;
+    // the rings' verdicts, from the same press times (note-verdict.js): one source of truth per note, as the review
+    state.verdicts = scanVerdicts({
+      heads: state.heads, marks: state.pairing?.marks ?? [], clicks, played: state.played, readings: take?.readings ?? null,
+      a4: take?.a4 ?? 440, family: instrument()?.id ?? null, octaveShift: state.pairing?.octaveShift ?? 0,
+      goodWithin: intonationBounds().good,
+    });
     state.turns = createPressTurns();
     dropDryInk();
     redraw();
@@ -7660,7 +7668,10 @@ function buildNoteKeys() {
 
 function drawOneMark(ctx, head, place, style, colours, lit = false) {
   {
-    const token = colours[intonationHue(head.cents)] ?? '--muted';
+    // THE PRESS'S VERDICT, against the printed note (note-verdict.js), and grey until the press times are in. It used
+    // to be the played note's distance from its NEAREST semitone (`head.cents`), which calls a note 60 cents sharp of
+    // the page "40 flat".
+    const token = colours[head.tone] ?? '--muted';
     ctx.save();
     ctx.strokeStyle = style.getPropertyValue(token).trim() || '#888';
     // Sized off the staff space the page reader measured, at the scale this
