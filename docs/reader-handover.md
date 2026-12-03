@@ -6812,3 +6812,42 @@ LIMITS. A stretch of 20 to 40 notes is hardly ever believed (right 20 notes: 36 
 route believes wrong ones of that length too (64 and 46 of 312). "Pitch right" in the bench counts the clef-only fallback
 name; strictly named pitches are 7% on design pages. 2.5 s for one take against a 3505-head suite, 0.2 to 0.9 s for a
 movement on an M5 Pro, on the main thread; not measured on a phone. Nothing in the app takes a press yet.
+
+### Wave 3 (track scan, builder 2): practice loops, takes in another key, why jumps lose points (pairing=path only)
+
+`node tools/scan-match-check.mjs --cond C --reads DIR --foreign DIR --out F` now also makes PRACTICE LOOPS (`loop`: a phrase
+of 8, 12 or 16 heard notes of the take played 3, 4 or 6 times; `wrong-loop`, `foreign-loop` the same of other music) and
+records the key test. The passes of a loop there are copies of the same heard notes, so repetition adds no new evidence.
+
+THREE CHANGES in `MATCH` (pairing=path only; the old route is untouched; e2e right-note on design is identical to the
+digit for both readers, so whole takes are placed exactly as before):
+- `back: 10` (+ log2 of `backWithin` 64 heads): when the take is JUDGED the path may step back a little, as a player going
+  back to the start of a phrase does. Not when it is placed (`backPlaced: false`): placing whole takes with it cut passes
+  into slivers of 2-5 heads where a figure comes round again (2220 raster hybrid 59.7 -> 50.7, 2222 no-jumps 83.2 -> 77.8).
+- `apart: true`: the shuffled rivals may not put two pieces one after the other where the take plays the same two one after
+  the other MORE THAN ONCE. Else a loop is its own rival (any two of its pieces were played in that order). A take that never
+  repeats itself is shuffled exactly as before.
+- `keyTest: true`: the take moved by any amount that is not whole octaves (the 4 moves up to 3 octaves that put the most of
+  its pitches on printed ones) is fitted to the page AS READ, one lane, no clef reading. If that fits better than the take
+  fits in any clef, the take is in another key. The old rivals (moves of 2, 3, 5) cannot see this: a fifth up is the page
+  in tenor clef, so with every semitone as a rival in all clefs right takes fall from 29 to 12 of 30 (right take +7 scores
+  859 bits against 1035 as played, 2217 vector). DEAD END: every semitone as an ordinary rival.
+
+DESIGN, accepted base -> after (5 page kinds; check runs in ~/data/sync-bench/wave3/scan/b2.*): right 29 -> 29 of 30,
+right stretches of 200/80/40/20 notes 50/23/8/1 -> 49/24/8/1 of 72; loops 0 -> 3 of 648; wrong pieces 0 -> 0 of 10490; transposed takes
+with the clef cut taken off 59 -> 2 of 384 (both +7, the clef-reading kind; the clef cut stays). Right music in blocks of
+16 out of order: 0 -> 4 of 120 (all 2221/16). Synthetic clean loops (reviewer's l3): 22 -> 91 of 120, 0 on another page.
+OPTION, not the default: `margin: 2.25, floor: 10` on top raises stretches to 51/30/14/6 and loops to 8 with no more wrong
+ones (the same 4 blocks of 16). Chosen on design (split by movements: 0 wrong on either half); held-out is used up, so it
+cannot be checked. The lead's choice.
+A take tuned a semitone off: refused before and after (0 of 60 reach the bits); nothing added or taken.
+Real-take loops stay refused: an 8-16-note phrase of these heard notes carries 6-12 bits, about what chance finds on a page.
+
+WHY JUMPS LOSE POINTS ON 2222 AND 2220 (hybrid right note, jumps on vs off): the passes are right (2222 vector: passes as
+events = the plan exactly) but (1) the first press goes to the FIRST time, and the first playing of 2222 is aligned worse
+than the second (heard marks right 59% / 72%; the first playing alone, without the rest, 61.6% / the second alone 70.9%:
+it is the playing, not the jump); with jumps off the one time per head is the second playing. (2) False short passes at
+the start of a take: 2222 raster [481-534] 48 heads at 0/48, 2220 photo [31-55] 0/20 (the opening placed on look-alike
+music, then a jump to where it belongs); a head in a false pass gets its first time there. Pressing the time of the longest
+pass a head is in: 2222 vector 73.4 -> 80.5, raster 67.2 -> 81.7, photo 63.8 -> 75.7, 2220 vector 59.2 -> 64.5, photo
+53.1 -> 60.7. Not done: it breaks "first press, first time". The lead's choice.
