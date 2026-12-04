@@ -220,6 +220,24 @@ const done = await page.evaluate(() => ({ state: document.querySelector('#click-
 check('the strip says what happened and offers Undo', done.state === 'done' && done.undo && /moved with it/.test(done.say ?? '') === (moved > 0), done.say);
 await shot(`3-corrected-${THEME}-${WIDE}`);
 
+// -- a press on another (heard) note leaves the answer and its Undo: only the QUESTION names a note (click-fix.js
+// closeQuestionOf; wave 3 codefix review: hiding on every press lost Undo on the next press)
+{
+  const heardIdx = ids.findIndex((id, i) => i < 10 && Number.isFinite(after.clicks[id]?.start) && !after.clicks[id]?.uncertain && !after.clicks[id]?.pinned);
+  const spot = heardIdx < 0 ? null : await page.evaluate(async (k) => {
+    const el = [...window.__view.map].find(([sid]) => sid === window.__ids[k])[1].gnote.getSVGGElement();
+    el.scrollIntoView({ block: 'center' });
+    await new Promise((r) => setTimeout(r, 250));
+    const b = el.getBoundingClientRect();
+    return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+  }, heardIdx);
+  if (spot) { await page.mouse.click(spot.x, spot.y); await settle(400); }
+  const kept = await page.evaluate(() => { const el = document.querySelector('#click-fix'); return el && !el.hidden ? { state: el.dataset.state, undo: !document.querySelector('.click-fix-undo')?.disabled } : null; });
+  check('a press on a heard note after a fix keeps the strip that says so, with Undo', heardIdx >= 0 && kept?.state === 'done' && kept.undo, `note ${heardIdx}: ${JSON.stringify(kept)}`);
+  await page.evaluate(() => document.querySelector('.click-fix-undo')?.scrollIntoView({ block: 'center' }));
+  await settle(200);
+}
+
 // -- undo
 await page.click('.click-fix-undo');
 await settle(500);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { NOT_FOUND, GUESS, createNoteKeys, createPressTurns, headLabel, nearestHead, oncePerHead, pillWords, pressReach, sayAt } from '../src/ui/note-press.js';
+import { NOT_FOUND, FIND_FAILED, NAME_GUESS, NAME_UNREAD, PLACE_GUESS, BOTH_GUESS, createNoteKeys, createPressTurns, headLabel, nearestHead, oncePerHead, pillWords, pressReach, sayAt } from '../src/ui/note-press.js';
 import { judgeNote } from '../src/analysis/note-verdict.js';
 
 const row = (n, gap) => Array.from({ length: n }, (_, at) => ({ at, x: 100 + at * gap, y: 50, timed: true }));
@@ -96,6 +96,19 @@ describe('on the page', () => {
     expect(pill.classList.gone).toBe(true);
   });
 
+  // wave 3 codefix review: on a phone page taller than the window three pills of 14 stood at -27 px, above the screen
+  it('a pill that stands clear of the music stays inside the part of the page on the screen', () => {
+    vi.stubGlobal('innerHeight', 844);
+    const host = fakeElement();
+    host.clientHeight = 1400;
+    host.getBoundingClientRect = () => ({ top: -500, bottom: 900, height: 1400, left: 0, right: 390, width: 390 });
+    // the pressed line at 530-560 of the page (30-60 on the screen); a head in the strip above it, the page clear higher up
+    const clear = { band: { top: 530, bottom: 560 }, obstacles: [{ left: 150, top: 500, right: 250, bottom: 515 }] };
+    const pill = sayAt(host, 'D2? · name a guess', 200, 545, { clear });
+    expect(Number.parseFloat(pill.style.top)).toBeGreaterThanOrEqual(500 + 2);
+    vi.unstubAllGlobals();
+  });
+
   it('walks the notes from one tab stop, and keeps its keys from the page turns', () => {
     const pressed = [];
     const keys = createNoteKeys({
@@ -144,16 +157,29 @@ describe('what a press says in its pill (ui-check: a page-wide pill at 390 px ov
   const sound = { midi: 64, start: 1, end: 1.05, cents: 3 };
   it('a grey note says it short, the reason in a word or two; the sentence stays in the title', () => {
     const nameGuess = judgeNote({ printed: null, press: { sound, sure: true } });
-    expect(pillWords(nameGuess)).toBe(GUESS);
-    expect(pillWords(judgeNote({ printed: 64, nameSure: false, press: { sound, sure: true } }))).toBe('E4? · not judged');
+    expect(pillWords(nameGuess)).toBe(`${NAME_UNREAD} · not judged`);
+    expect(pillWords(judgeNote({ printed: 64, nameSure: false, press: { sound, sure: true } }))).toBe(`E4? · ${NAME_GUESS}`);
     expect(pillWords(judgeNote({ printed: 64, press: { sound, sure: true } }))).toBe('E4 · not judged, too short');
-    expect(pillWords(judgeNote({ printed: 64, press: { sound, sure: false } }))).toBe(`E4 · ${GUESS}`);
+    expect(pillWords(judgeNote({ printed: 64, press: { sound, sure: false } }))).toBe(`E4 · ${PLACE_GUESS}`);
     for (const v of [nameGuess, judgeNote({ printed: 64, press: { sound, sure: true } })]) expect(pillWords(v).length).toBeLessThanOrEqual(28);
+  });
+  // wave 3 codefix review: every press on 2218 said the same 'guess · not judged', with no note name and not which was the guess
+  it('a scanned note whose name is a guess says the name it was read as, and which thing is the guess', () => {
+    const nameGuess = judgeNote({ printed: null, press: { sound, sure: true } });
+    expect(pillWords(nameGuess, { name: 'D2' })).toBe(`D2? · ${NAME_GUESS}`);
+    expect(pillWords(nameGuess, { name: 'D2', estimated: true })).toBe(`D2? · ${BOTH_GUESS}`);
+    const placeGuess = judgeNote({ printed: 64, press: { sound, sure: false } });
+    expect(pillWords(placeGuess, { name: 'E4', estimated: true })).toBe(`E4 · ${PLACE_GUESS}`);
+    expect(new Set([NAME_GUESS, PLACE_GUESS, BOTH_GUESS]).size).toBe(3);
+    // a head whose pitch the page did not give (2218: no key read) is not named off its clef: it says the name is unread
+    expect(pillWords(nameGuess)).toBe(`${NAME_UNREAD} · not judged`);
+    expect(pillWords(nameGuess, { estimated: true })).toBe(`${NAME_UNREAD} · ${PLACE_GUESS}`);
+    for (const w of [pillWords(nameGuess, { name: 'C#3', estimated: true }), FIND_FAILED]) expect(w.length).toBeLessThanOrEqual(28);
   });
   it('a guessed place that plays and has no verdict says so, it is not silent', () => {
     const none = judgeNote({ printed: null, press: null });
-    expect(pillWords(none, { estimated: true })).toBe(GUESS);
-    expect(pillWords(none, { name: 'D3', estimated: true })).toBe(`D3 · ${GUESS}`);
+    expect(pillWords(none, { estimated: true })).toBe(PLACE_GUESS);
+    expect(pillWords(none, { name: 'D3', estimated: true })).toBe(`D3 · ${PLACE_GUESS}`);
     expect(pillWords(none, { name: 'D3' })).toBe('D3');
     expect(pillWords(null)).toBe(null);
   });

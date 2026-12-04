@@ -168,3 +168,56 @@ describe('the pill slides along a short line rather than sit on a mark or the ti
     expect(hit).toBe(false);
   });
 });
+
+// wave 3 codefix review, real 2218 at 390 px: a line of music every ~41 px and rings in every gap, so no strip near the
+// pressed note was clear and every pill went to the one clear band, over the first line: 26-469 px from the note, off the
+// screen for presses lower down. The pill stays near the note it answers, covering as few notes as it can.
+describe('on a dense phone page the pill stays beside the pressed note', () => {
+  // 12 lines of music, 41 px apart, from y 60; the title clear above them at 10-40. Every line: heads across 20-370 every
+  // 14 px on its five lines, and every other one poking 14 px above or under the staff into the gaps.
+  const lines = Array.from({ length: 12 }, (_, k) => 60 + k * 41);
+  const obstacles = [{ left: 20, top: 10, right: 120, bottom: 24 }];
+  for (const [k, y0] of lines.entries()) {
+    for (let x = 20, i = 0; x < 370; x += 14, i++) {
+      const y = y0 + ((i * 7 + k) % 5) * 2.5 + (i % 2 ? (i % 4 === 1 ? -14 : 14) : 0);
+      obstacles.push({ left: x - 5, top: y - 4, right: x + 5, bottom: y + 4 });
+    }
+  }
+  const covered = (at, w, h) => obstacles.filter((o) => o.right > at.x - w / 2 && o.left < at.x + w / 2 && o.bottom > at.top && o.top < at.top + h).length;
+  it('for a press on every line, in the gap beside its line (not a line further), and on the host', () => {
+    const w = 130; const h = 28;
+    for (const y0 of lines) {
+      const band = { top: y0 - 18, bottom: y0 + 28 };
+      const at = pillPlace({ x: 200, w, h, band, obstacles, bottom: 560, lo: w / 2 + 4, hi: 390 - w / 2 - 4 });
+      const gap = at.top + h <= band.top ? band.top - (at.top + h) : at.top >= band.bottom ? at.top - band.bottom : 0;
+      expect(gap, `line at ${y0}: pill at ${at.top}`).toBeLessThanOrEqual(h / 2 + 6);
+      expect(at.top).toBeGreaterThanOrEqual(2);
+      // never on the pressed line itself (its notes, the pressed one among them), while a gap beside it is in reach
+      expect(at.top + h <= band.top || at.top >= band.bottom, `line at ${y0}: pill ${at.top}-${at.top + h} on the line ${band.top}-${band.bottom}`).toBe(true);
+      // covering a few heads in the gap beside its line is the price: no more than any place in that gap would (every 6 px
+      // across, 2 px down; the gap reaches half a pill past the plain place above or under the line)
+      let fewest = Infinity;
+      for (let x = w / 2 + 4; x <= 390 - w / 2 - 4; x += 6) {
+        for (let y = Math.max(2, band.top - 6 - h - h / 2); y <= Math.min(560 - h, band.bottom + 6 + h / 2); y += 2) if (y + h <= band.top || y >= band.bottom) fewest = Math.min(fewest, covered({ x, top: y }, w, h));
+      }
+      expect(covered(at, w, h), `line at ${y0}`).toBeLessThanOrEqual(fewest);
+    }
+  });
+  it('stays inside the rows given as seen (the window), not above them', () => {
+    const band = { top: lines[8] - 18, bottom: lines[8] + 28 };
+    const at = pillPlace({ x: 200, w: 130, h: 28, band, obstacles, top: lines[8] - 30, bottom: 560, lo: 69, hi: 321 });
+    expect(at.top).toBeGreaterThanOrEqual(lines[8] - 30);
+  });
+});
+
+describe('a press on another note and the fix strip (wave 3 codefix review: Undo went with any press)', () => {
+  it('takes back a question, leaves an answer and its Undo', async () => {
+    const { closeQuestionOf } = await import('../src/ui/click-fix.js');
+    const strip = (asking) => ({ asking, hidden: 0, hide() { this.hidden += 1; } });
+    const asking = strip(true); const done = strip(false);
+    closeQuestionOf(asking); closeQuestionOf(done); closeQuestionOf(null);
+    expect(asking.hidden).toBe(1);
+    expect(done.hidden).toBe(0);
+  });
+});
+

@@ -1258,14 +1258,15 @@ export async function showScanScore(container, {
       early = at;
       // the times failed last time: this press asks again
       if (failed) { failed = false; timed = findTimes(); }
-      sayAt(holders[index], FINDING, x, y);
+      sayAt(holders[index], FINDING, x, y, { clear: clearOf(at, box) });
       return false;
     }
     const click = clicks[at];
     // NO TIME IS NOT THE NEAREST TIME. Nothing is played and it says why.
-    if (!click) { sayAt(holders[index], NOT_FOUND, x, y); return false; }
+    // Every pill a press brings stands clear of the music, as the verdict's does (wave 3 codefix review: the failure's did not).
+    if (!click) { sayAt(holders[index], NOT_FOUND, x, y, { clear: clearOf(at, box) }); return false; }
     flash(at);
-    if (play(turns(at, click)) === false) { sayAt(holders[index], NO_RECORDING, x, y); return false; }
+    if (play(turns(at, click)) === false) { sayAt(holders[index], NO_RECORDING, x, y, { clear: clearOf(at, box) }); return false; }
     // What the press found, in words beside it: the printed name and, where it was judged, in tune / sharp / flat.
     const name = Number.isFinite(heads[at]?.midi) ? midiToName(heads[at].midi) : null;
     const said = pillWords(verdicts.get(at), { name, estimated: !!click.estimated });
@@ -1435,8 +1436,9 @@ export async function showScanScore(container, {
     failed = true;
     if (early !== null && play) {
       const index = heads[early].page ?? 0;
-      const { x, y } = spot(early, holders[index].getBoundingClientRect());
-      sayAt(holders[index], FIND_FAILED, x, y);
+      const box = holders[index].getBoundingClientRect();
+      const { x, y } = spot(early, box);
+      sayAt(holders[index], FIND_FAILED, x, y, { clear: clearOf(early, box) });
     }
     early = null;
   });

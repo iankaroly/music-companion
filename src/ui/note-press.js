@@ -56,6 +56,9 @@ export function nearestHead(points, x, y, reach) {
 // whole sentence ('note · not judged: the name on the page is a guess', ~330 px at 390, over up to 42 rings: wave 3 ui-check,
 // e2e-shipped/2218/vector-phone-review-played.png); the sentence stays in the ring's title and label. A press that plays a
 // GUESSED place and has nothing else to say used to say nothing; it says so.
+// It says WHICH thing is the guess: the printed name ('D3?', or 'name unread' where the page gave none) or the place in the
+// recording. A bare 'guess · not judged' on every press of a scanned page (wave 3 codefix review: 14/14 on 2218) said
+// neither. A head whose pitch was not read is not named here off the clef alone (CLAUDE.md rule 5: null is never defaulted).
 const SHORT_WHY = {
   'too short to read': 'too short',
   'another note sounded with it': 'two notes at once',
@@ -63,30 +66,37 @@ const SHORT_WHY = {
   'heard longer or shorter than written': 'length off',
   'low brass cannot be read to the cent': 'low brass',
 };
-export const GUESS = 'guess · not judged';
+export const NAME_GUESS = 'name a guess';
+export const PLACE_GUESS = 'place a guess';
+export const BOTH_GUESS = 'name, place guessed';
+export const NAME_UNREAD = 'name unread';
 /**
  * @param {object|null} verdict note-verdict.js judgeNote's answer (or null)
- * @param {{name?: string|null, estimated?: boolean}} [about] the printed name if known; the press's place is a guess
+ * @param {{name?: string|null, estimated?: boolean}} [about] the name the page was read as, if any; the press's place is a guess
  * @returns {string|null}
  */
 export function pillWords(verdict, { name = null, estimated = false } = {}) {
   if (verdict?.kind === 'grey') {
-    const printed = verdict.printed ?? null;
-    if (verdict.why === 'the name on the page is a guess') return printed ? `${printed}? · not judged` : GUESS;
-    if (verdict.why === 'its place in the recording is a guess') return `${printed ?? name ?? 'note'} · ${GUESS}`;
+    const called = verdict.printed ?? name ?? null;
+    if (verdict.why === 'the name on the page is a guess') {
+      if (!called) return `${NAME_UNREAD} · ${estimated ? PLACE_GUESS : 'not judged'}`;
+      return `${called}? · ${estimated ? BOTH_GUESS : NAME_GUESS}`;
+    }
+    if (verdict.why === 'its place in the recording is a guess') return `${called ?? 'note'} · ${PLACE_GUESS}`;
     const why = SHORT_WHY[verdict.why] ?? null;
-    return `${printed ?? name ?? 'note'} · not judged${why ? `, ${why}` : ''}`;
+    return `${called ?? 'note'} · not judged${why ? `, ${why}` : ''}`;
   }
   if (verdict && verdict.kind !== 'none') return sayVerdict(verdict);
-  if (estimated) return name ? `${name} · ${GUESS}` : GUESS;
+  if (estimated) return name ? `${name} · ${PLACE_GUESS}` : PLACE_GUESS;
   return name;
 }
 
 export const NOT_FOUND = 'Not found in this take';
 export const NO_RECORDING = 'No recording to play here';
 export const FINDING = 'Finding the notes…';
-// Working the times out failed (scan-times.js rejects): said plainly, and the next press asks again.
-export const FIND_FAILED = 'Could not find the notes · tap to try again';
+// Working the times out failed (scan-times.js rejects): said plainly, and the next press asks again. Short, as every pill
+// (the long sentence was 256 px at 390 over 11-28 rings: wave 3 codefix review).
+export const FIND_FAILED = 'Finding failed · tap again';
 
 /**
  * Where each press of a head goes: the first time it was played, then the next, and round again, as a press on notation
@@ -153,8 +163,19 @@ export function headLabel(head, click) {
  */
 export function pillSpot(args) { return pillFit(args).top; }
 
-function pillFit({ x, w, h, band, obstacles = [], top = 2, bottom = Infinity, gap = 6 }) {
-  const hits = (y) => obstacles.filter((o) => o.right > x - w / 2 && o.left < x + w / 2 && o.bottom > y && o.top < y + h);
+// NEAR THE NOTE, OR IT IS NOT AN ANSWER TO THE PRESS. `reach`: how far past the plain place above (or under) the line the
+// pill may be stepped. Unbounded, a dense phone page (2218 at 390: a line of music every ~41 px, rings in every gap) had no
+// clear strip anywhere but over the first line, so every pill went there: 26-469 px from the note pressed, and off the
+// screen for presses lower down (wave 3 codefix review). Half a pill: the gap beside the pressed line and no further (two
+// pill heights let it jump a line on that page and sit over the clef two lines down). Inside the reach and nowhere clear,
+// it covers the fewest notes: 0-3 rings on 2218 at 390, where the long pill of e6337c2 covered 16-42.
+function pillFit({ x, w, h, band, obstacles = [], top = 2, bottom = Infinity, gap = 6, reach = h / 2 }) {
+  const plainUp = band.top - gap - h;
+  const plainDown = band.bottom + gap;
+  const lo = Math.max(top, plainUp - reach);
+  const hi = Math.min(Number.isFinite(bottom) ? bottom - h : Infinity, plainDown + reach);
+  const near = obstacles.filter((o) => o.right > x - w / 2 && o.left < x + w / 2 && o.bottom > lo - h && o.top < hi + 2 * h);
+  const hits = (y) => near.filter((o) => o.bottom > y && o.top < y + h);
   const walk = (y, up) => {
     for (let k = 0; k < 40; k++) {
       const hit = hits(y);
@@ -163,42 +184,68 @@ function pillFit({ x, w, h, band, obstacles = [], top = 2, bottom = Infinity, ga
     }
     return y;
   };
-  const above = walk(band.top - gap - h, true);
-  const below = walk(band.bottom + gap, false);
-  const fits = (y) => y >= top && y + h <= bottom && !hits(y).length;
-  if (fits(above)) return { top: above, clean: true };
-  if (fits(below)) return { top: below, clean: true };
-  // Neither strip is free (a short host, marks hung in the strip above): any clear height inside the host, the nearest
-  // to the strip above. Across the staff's own lines is allowed; across a notehead, mark or title is not.
-  const lowest = Number.isFinite(bottom) ? bottom - h : band.bottom + 200;
-  let best = null;
-  for (let y = top; y <= lowest; y += 2) {
-    if (!hits(y).length && (best === null || Math.abs(y - above) < Math.abs(best - above))) best = y;
+  if (!(lo <= hi)) {
+    // no room inside the host at all: the plain place, inside it as far as it goes
+    const up = Math.max(top, plainUp);
+    return { top: up, clean: !hits(up).length, covers: hits(up).length };
   }
-  if (best !== null) return { top: best, clean: true };
-  // Nowhere clear: the plain place on whichever side has fewer notes under it, inside the host.
-  const up = Math.max(top, band.top - gap - h);
-  const down = Math.min(Number.isFinite(bottom) ? bottom - h : Infinity, band.bottom + gap);
-  return { top: hits(up).length <= hits(down).length ? up : down, clean: false };
+  const above = walk(plainUp, true);
+  const below = walk(plainDown, false);
+  const fits = (y) => y >= lo && y <= hi && !hits(y).length;
+  if (fits(above)) return { top: above, clean: true, covers: 0 };
+  if (fits(below)) return { top: below, clean: true, covers: 0 };
+  // Neither strip is free (a short host, marks hung in the strip above): any clear height inside the reach, the nearest
+  // to the strip above. Across the staff's own lines is allowed; across a notehead, mark or title is not.
+  // Off the line first, then across its lines.
+  const offLine = (y) => y + h <= band.top || y >= band.bottom;
+  let best = null;
+  for (let y = Math.ceil(lo); y <= hi; y += 2) {
+    if (hits(y).length) continue;
+    const better = best === null || (offLine(y) && !offLine(best))
+      || (offLine(y) === offLine(best) && Math.abs(y - plainUp) < Math.abs(best - plainUp));
+    if (better) best = y;
+  }
+  if (best !== null) return { top: best, clean: true, covers: 0 };
+  // Nowhere clear: the height inside the reach that covers the fewest notes, and NEVER on the pressed line while a height
+  // off it is in reach (a pill there covers the pressed note's neighbours or the note itself: 2218 at 390, #12, with a
+  // half-note penalty), the nearest to the strip above among equals.
+  let fewest = null;
+  for (let y = Math.ceil(lo); y <= hi; y += 2) {
+    const n = hits(y).length + (offLine(y) ? 0 : 1000);
+    if (fewest === null || n < fewest.n || (n === fewest.n && Math.abs(y - plainUp) < Math.abs(fewest.y - plainUp))) fewest = { y, n };
+  }
+  return { top: fewest.y, clean: false, covers: hits(fewest.y).length, cost: fewest.n };
 }
 
 /**
  * pillSpot, and where a line of music has no free strip above or below it (a short host: the title above, the page's
  * edge under, MEASURED at 1280 px where the pill sat on the next note's cross and the title) the pill slides along the
- * line until it is clear of every notehead, mark and title. Prefers the least slide. Returns { x, top }.
+ * line until it is clear of every notehead, mark and title. Prefers the least slide. Where no place inside the reach is
+ * clear at any slide, the place that covers the fewest notes, the least slide among equals. Returns { x, top }.
  *   lo, hi   the pill's centre may be anywhere in [lo, hi]
  */
 export function pillPlace({ x, lo = -Infinity, hi = Infinity, ...rest }) {
   const first = pillFit({ x, ...rest });
   if (first.clean) return { x, top: first.top };
+  let least = { x, top: first.top, cost: first.cost ?? first.covers ?? Infinity };
   for (let d = 6; d <= 600; d += 6) {
     for (const nx of [x - d, x + d]) {
       if (nx < lo || nx > hi) continue;
       const f = pillFit({ x: nx, ...rest });
       if (f.clean) return { x: nx, top: f.top };
+      const cost = f.cost ?? f.covers ?? Infinity;
+      if (cost < least.cost) least = { x: nx, top: f.top, cost };
     }
   }
-  return { x, top: first.top };
+  return { x: least.x, top: least.top };
+}
+
+// The rows of `host` (its own px) that are inside the window; the whole host where it cannot be told.
+function seenRows(host) {
+  const box = typeof host.getBoundingClientRect === 'function' ? host.getBoundingClientRect() : null;
+  const tall = typeof innerHeight === 'number' ? innerHeight : 0;
+  if (!box || !tall || !(box.height > 0) || box.bottom <= 0 || box.top >= tall) return { top: 2, bottom: Infinity };
+  return { top: Math.max(2, 2 - box.top), bottom: tall - box.top - 2 };
 }
 
 /**
@@ -219,9 +266,11 @@ export function sayAt(host, text, x, y, { width = host.clientWidth, clear = null
   const half = pill.offsetWidth / 2;
   let left = Math.round(Math.max(half + 4, Math.min(width - half - 4, x)));
   if (clear?.band) {
+    // and on the screen: a host taller than the window (a phone page) has rows above and under what is seen
+    const seen = seenRows(host);
     const at = pillPlace({
       x: left, w: pill.offsetWidth, h: pill.offsetHeight, band: clear.band, obstacles: clear.obstacles ?? [],
-      bottom: clear.bottom ?? (host.clientHeight || Infinity), lo: half + 4, hi: width - half - 4,
+      top: seen.top, bottom: Math.min(clear.bottom ?? (host.clientHeight || Infinity), seen.bottom), lo: half + 4, hi: width - half - 4,
     });
     left = Math.round(at.x);
     pill.style.left = `${left}px`;

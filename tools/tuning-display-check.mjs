@@ -530,7 +530,7 @@ async function pillSweepScan(width, height) {
   const { page } = await scan(width, height);
   const res = await page.evaluate(async () => {
     const rings = [...document.querySelectorAll('#score-stage .scan-note')];
-    const hits = []; let seen = 0;
+    const hits = []; let seen = 0; let far = 0; let off = 0;
     const boxesOf = (n) => {
       const r = n.getBoundingClientRect();
       const out = [{ l: r.left, t: r.top, r: r.right, b: r.bottom, what: n.className.split(' ')[0] + (n.dataset.ring ?? n.dataset.head ?? '') }];
@@ -545,7 +545,7 @@ async function pillSweepScan(width, height) {
       }
       return out;
     };
-    const all = [...document.querySelectorAll('#score-stage .scan-note, #score-stage .scan-quiet')].flatMap(boxesOf);
+    const everyRing = () => [...document.querySelectorAll('#score-stage .scan-note, #score-stage .scan-quiet')];
     for (const [k, ring] of rings.entries()) {
       const box = ring.getBoundingClientRect();
       const holder = ring.closest('.scan-page');
@@ -559,12 +559,30 @@ async function pillSweepScan(width, height) {
       const b = pill?.getBoundingClientRect();
       if (!b || !pill.textContent) continue;
       seen += 1;
+      // and beside the note it answers, on the screen (wave 3 codefix review: on a real phone page every pill went to the
+      // first line, 26-469 px from the note, 3 of 14 above the screen; 'covers no ring' did not see it)
+      // Measured against the page as it stands NOW (the boxes were taken once before the first press, and the page can
+      // move under a press: a stale box read as a ring under the pill, the flaky 64/65 of earlier runs).
+      const all = everyRing().flatMap(boxesOf);
+      const r2 = ring.getBoundingClientRect();
+      // As a share of the way to the next line of music (lines: the rings' rows, split where they are 2 rings apart): under
+      // a half, the pill is in the gap beside the pressed line and not past a line.
+      const mids = everyRing().map((n) => { const o = n.getBoundingClientRect(); return o.top + o.height / 2; }).sort((p, q) => p - q);
+      const lines = [];
+      for (const y of mids) { const last = lines.at(-1); if (last && y - last.at(-1) <= 2 * r2.height) last.push(y); else lines.push([y]); }
+      const mean = (l) => l.reduce((t, v) => t + v, 0) / l.length;
+      const here = r2.top + r2.height / 2;
+      const own = lines.find((l) => l[0] - 1 <= here && here <= l.at(-1) + 1);
+      const pitch = Math.min(...lines.filter((l) => l !== own).map((l) => Math.abs(mean(l) - mean(own ?? [here]))));
+      const gapPx = b.bottom <= r2.top ? r2.top - b.bottom : b.top >= r2.bottom ? b.top - r2.bottom : 0;
+      far = Math.max(far, Number.isFinite(pitch) ? gapPx / pitch : 0);
+      if (b.top < 0 || b.bottom > innerHeight) off += 1;
       for (const o of all) {
         if (o.l === o.r) continue;
         if (o.r > b.left + 0.5 && o.l < b.right - 0.5 && o.b > b.top + 0.5 && o.t < b.bottom - 0.5) hits.push(`${k}:${o.what}`);
       }
     }
-    return { pressed: rings.length, seen, hits: [...new Set(hits)] };
+    return { pressed: rings.length, seen, hits: [...new Set(hits)], far: Math.round(far * 100) / 100, off };
   });
   await page.screenshot({ path: `${OUT}/scan-pills-${width}.png` });
   await page.close();
@@ -575,6 +593,8 @@ for (const [w, h] of [[390, 844], [1280, 800]]) {
   check(`scan ${w}: pressing every ring, the pill covers no ring, not-played ring or mark`,
     r.pressed >= 20 && r.seen === r.pressed && r.hits.length === 0,
     `${r.seen}/${r.pressed} pills${r.hits.length ? `; over ${r.hits.slice(0, 8).join(' ')}` : ''}`);
+  check(`scan ${w}: every pill stands beside the ring pressed (under half the way to the next line) and on the screen`, r.seen === r.pressed && r.far < 0.5 && r.off === 0,
+    `farthest ${r.far} of the way to the next line, ${r.off} off the screen`);
 }
 {
   const { page } = await scan(1280, 900);

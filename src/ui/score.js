@@ -25,7 +25,7 @@ import { scanRhythm } from '../analysis/scan-rhythm.js';
 import { spread } from '../analysis/scan-timing.js';
 import { showScore, paint } from './score-view.js';
 import { Pins, outlineOf } from '../analysis/click-correction.js';
-import { createClickFix, formatClock } from './click-fix.js';
+import { closeQuestionOf, createClickFix, formatClock } from './click-fix.js';
 import { showScanScore } from './scan-view.js';
 import { playTakeFrom } from './report.js';
 import { openReader, standAside as readerStandAside, transpositionOf } from './reader.js';
@@ -1819,10 +1819,10 @@ async function renderScoreTabOnce() {
     // Just the one path. onPick is already selectPlayedNote, and calling it
     // twice ran the whole selection — teardown, zoom inset, playback, drones —
     // over the top of itself, which looks identical once it settles and is not.
-    // A press on another note closes the fix strip: it named the note it was opened on, and stayed open over the next
-    // presses saying so (wave 3 ui-check, notation-old-390-dark-press9.png). A note that wants the fix opens it again
-    // on itself straight after (score-view.js: the pick, then the fix).
-    onPickNote: (attempt, pick) => { fixer?.hide(); onPick?.(attempt.played, pick?.atTime ?? null, !!pick?.estimated); },
+    // A press on another note closes the fix strip's question (click-fix.js closeQuestionOf): it named the note it was
+    // opened on. A note that wants the fix opens it again on itself straight after (score-view.js: the pick, then the
+    // fix). The strip that says a fix was made stays, with its Undo.
+    onPickNote: (attempt, pick) => { closeQuestionOf(fixer); onPick?.(attempt.played, pick?.atTime ?? null, !!pick?.estimated); },
     // null unless the hybrid aligner is chosen (the `aligner` setting) and the take's audio can be read back
     clickOptions: clickOptionsFor(pending?.recording),
     pins,

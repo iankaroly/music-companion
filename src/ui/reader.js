@@ -7568,7 +7568,7 @@ function clicksSoonOf(state) {
     if (scanPair !== state) return;
     const head = Number.isInteger(state.wanted) ? state.heads[state.wanted] : null;
     const place = head ? pageToScreen(head.page, head.x, head.y) : null;
-    if (place) sayAt(root, FIND_FAILED, place.x, place.y);
+    if (place) sayAt(root, FIND_FAILED, place.x, place.y, { clear: paperClear(state, head, place) });
     state.wanted = null;
   });
 }
@@ -7616,13 +7616,13 @@ function pressHead(at) {
     warmAudio();
     state.wanted = at;
     clicksSoonOf(state);
-    sayAt(root, FINDING, place.x, place.y);
+    sayAt(root, FINDING, place.x, place.y, { clear: paperClear(state, head, place) });
     return;
   }
   const click = state.clicks[at];
-  if (!click) { sayAt(root, NOT_FOUND, place.x, place.y); return; }
+  if (!click) { sayAt(root, NOT_FOUND, place.x, place.y, { clear: paperClear(state, head, place) }); return; }
   ping(place, Math.max(8, head.space * place.unit * 1.3));
-  if (playTakeFrom(state.turns(at, click)) === false) { sayAt(root, NO_RECORDING, place.x, place.y); return; }
+  if (playTakeFrom(state.turns(at, click)) === false) { sayAt(root, NO_RECORDING, place.x, place.y, { clear: paperClear(state, head, place) }); return; }
   // What the press found, in the review's own short words (note-press.js pillWords), clear of the staff it stands on.
   const said = pillWords(state.verdicts?.get(at), { name: Number.isFinite(head.midi) ? midiToName(head.midi) : null, estimated: !!click.estimated });
   if (said) sayAt(root, said, place.x, place.y, { clear: paperClear(state, head, place) });

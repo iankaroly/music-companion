@@ -27,6 +27,13 @@ export function formatClock(t) {
   return `${m}:${s.toFixed(1).padStart(4, '0')}`;
 }
 
+// A PRESS ON ANOTHER NOTE takes back the QUESTION the strip asks (it names the note it was opened on, and stayed open over
+// the next presses saying so: wave 3 ui-check, notation-old-390-dark-press9.png), and leaves an ANSWER alone: the strip
+// that says a fix was made keeps Undo within reach (wave 3 codefix review: closing it too lost Undo on the next press).
+export function closeQuestionOf(fix) {
+  if (fix?.asking) fix.hide();
+}
+
 export function createClickFix(host) {
   const root = document.createElement('div');
   root.id = 'click-fix';

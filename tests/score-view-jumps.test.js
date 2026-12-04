@@ -138,7 +138,7 @@ describe('score view, aligner jumps', () => {
     const missed = { score: { midi: 64 }, verdict: 'missed', played: null };
     const none = { kind: 'none', printed: 'E4' };
     expect(pressWords(none, missed)).toBe('E4 · not played');                       // the default route: unchanged
-    expect(pressWords(none, missed, { heard: true })).toBe('E4 · guess · not judged');
+    expect(pressWords(none, missed, { heard: true })).toBe('E4 · place a guess');
     expect(pressWords(none, { ...missed, verdict: 'good' })).toBe('E4');
     // and paint hands it over only where the path gave the note a press
     paint(view, { aligned, clickOptions, onPickNote: () => {}, onFixNote: () => {} });
