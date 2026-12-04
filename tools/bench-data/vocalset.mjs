@@ -36,7 +36,7 @@ function readAnn(path) {
   const lines = readFileSync(path, 'utf8').split(/\r?\n/); const at = lines.findIndex((l) => l.startsWith('Sequence'));
   const head = lines.slice(0, at).map((l) => l.trim()).filter(Boolean);
   const rows = lines.slice(at + 1).filter((l) => /^\d/.test(l)).map((l) => l.split(',').map((x) => x.trim()));
-  return { head, rows: rows.map((r) => ({ type: r[4], start: Number(r[1]), end: Number(r[2]), gtMidi: r[14] === '' ? null : Number(r[14]), value: r[16], lyric: r[15] })) };
+  return { head, rows: rows.map((r) => ({ type: r[4], start: Number(r[1]), end: Number(r[2]), gtMidi: r[14] === '' ? null : Number(r[14]), est: r[11] === '' ? null : Number(r[11]), value: r[16], lyric: r[15] })) };
 }
 let wavIndex = null;
 function wavFor(name) { wavIndex ??= new Map(walk(AUDIO).filter((p) => p.endsWith('.wav') && !p.includes('__MACOSX')).map((p) => [p.split('/').pop().replace(/\.wav$/, '').toLowerCase(), p])); return wavIndex.get(name.toLowerCase()) ?? null; }
@@ -44,13 +44,19 @@ function wavFor(name) { wavIndex ??= new Map(walk(AUDIO).filter((p) => p.endsWit
 export function build(rel, v, { write = true } = {}) {
   const path = join(ANN(v), rel); const name = rel.split('/').pop().replace(/\.csv$/, ''); const { rows } = readAnn(path);
   const sounds = rows.filter((r) => r.type === 'Sound');
+  // A singer may take a song or an exercise in another key or octave than written (the annotation's own measured pitch,
+  // 'Estimated MIDI code', is a whole number of semitones off the written note through a whole file). As urmp.mjs does for a
+  // transposed part, that constant is put on the SCORE so scoreNotes are sounding pitches, and said in scoreNote; a single note
+  // still off after it is a `mispitch` row (sung, or tracked, at another pitch than written).
+  const dev = sounds.filter((s) => Number.isFinite(s.gtMidi) && Number.isFinite(s.est)).map((s) => s.est - s.gtMidi);
+  const shift = dev.length ? Math.round(median(dev)) : 0;
   const scoreNotes = []; const truth = []; const extras = []; let beat = 0, noValue = 0;
   for (const s of sounds) {
     if (s.gtMidi === null || !Number.isFinite(s.gtMidi)) { extras.push({ start: r3(s.start), end: r3(s.end) }); continue; }
     const id = `s${scoreNotes.length}`;
-    if (s.value === 'Grace_note') scoreNotes.push({ id, midi: s.gtMidi, onsetBeats: Math.round((beat - 0.04) * 10000) / 10000, durBeats: 0.03 });
-    else { const d = VALUE[s.value] ?? (noValue++, 1); scoreNotes.push({ id, midi: s.gtMidi, onsetBeats: Math.round(beat * 10000) / 10000, durBeats: Math.round(d * 10000) / 10000 }); beat += d; }
-    truth.push({ scoreId: id, start: r3(s.start), end: r3(Math.max(s.end, s.start + 0.001)), occurrence: 1 });
+    if (s.value === 'Grace_note') scoreNotes.push({ id, midi: s.gtMidi + shift, onsetBeats: Math.round((beat - 0.04) * 10000) / 10000, durBeats: 0.03 });
+    else { const d = VALUE[s.value] ?? (noValue++, 1); scoreNotes.push({ id, midi: s.gtMidi + shift, onsetBeats: Math.round(beat * 10000) / 10000, durBeats: Math.round(d * 10000) / 10000 }); beat += d; }
+    truth.push({ scoreId: id, start: r3(s.start), end: r3(Math.max(s.end, s.start + 0.001)), occurrence: 1, mispitch: (Number.isFinite(s.est) && Math.abs(s.est - s.gtMidi - shift) > 0.5) || undefined });
   }
   const wav = wavFor(name); if (!wav) return { name, missing: 'no wav' };
   const audit = auditLabels(wav, truth.map((t, k) => ({ midi: scoreNotes[k].midi, start: t.start, end: t.end })));
@@ -63,11 +69,14 @@ export function build(rel, v, { write = true } = {}) {
     scoreNotes: order.map((x) => x.n), truth: order.map((x) => x.t), labelQuality: 'auto',
     labelNote: `Annotated-VocalSet onset/offset version ${v} (transition ${{ 1: 'its own span: onset after the glide', 2: 'joined to the next note: onset at the start of the glide', 3: 'joined to the previous note', 4: 'split in the middle' }[v]}); F0-contour tool, hand correction not confirmed; timing audited against the audio here`,
     license: 'CC-BY-4.0', licenseUse: 'ok', attribution: ATTRIBUTION, piece: name.replace(/^[mf]\d+_/, ''), performer: `vocalset-${singer}`, work: `vocalset-${fast ? name.replace(/^[mf]\d+_/, '') : name.split('_')[1]}`,
-    scoreNote: 'SCORE = the annotation\'s ground-truth note names and written values (the melody as written); no rests', extras, unlabelled: [],
+    // MEASURED by the audit before any aligner (--compare, version 2): the songs' onsets are within 50 ms of the audible onset for only
+    // 58% of rows (p90 170 ms), the fast exercises' for 86% (p90 75 ms). So the songs report nothing tighter than 100 ms, as bach-violin.
+    ...(fast ? {} : { labelFloorMs: 100 }),
+    scoreNote: `SCORE = the annotation's ground-truth note names and written values (the melody as written); no rests${shift ? `; shifted ${shift} semitones to the key/octave sung` : ''}`, extras, unlabelled: [],
   };
   attachAudit(item, item.truth, audit);
   const bucket = write ? writeItem(item, why) : null;
-  return { name, id: item.id, set: item.set, singer, bucket, notes: truth.length, seconds: audit.seconds, summary: audit.summary, why, offs, suspect: item.truth.filter((t) => t.suspect).length };
+  return { name, id: item.id, set: item.set, singer, shift, mispitch: item.truth.filter((t) => t.mispitch).length, bucket, notes: truth.length, seconds: audit.seconds, summary: audit.summary, why, offs, suspect: item.truth.filter((t) => t.suspect).length };
 }
 
 const argv = process.argv.slice(2);

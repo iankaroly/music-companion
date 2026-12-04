@@ -10,7 +10,7 @@ import { BENCH, DATA, r3 } from './common.mjs';
 const sha = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
 const FRESH = join(BENCH, 'fresh');
 const walk = (d, out = []) => { for (const f of readdirSync(d)) { const p = join(d, f); if (statSync(p).isDirectory()) walk(p, out); else out.push(p); } return out; };
-const sets = readdirSync(FRESH).filter((s) => statSync(join(FRESH, s)).isDirectory() && s !== 'results').sort();
+const sets = readdirSync(FRESH).filter((s) => statSync(join(FRESH, s)).isDirectory() && !['results', 'pages'].includes(s)).sort();
 const rows = [], manifests = [], wavs = new Set();
 for (const set of sets) {
   const files = readdirSync(join(FRESH, set)).filter((f) => f.endsWith('.json')).sort();
@@ -31,6 +31,7 @@ if (existsSync(vs)) {
   const used = new Set(); for (const m of manifests) { const it = JSON.parse(readFileSync(m.slice(66), 'utf8')); if (it.set?.startsWith('vocalset')) used.add(`${it.id.replace(/^vs-/, '').replace(/-/g, '_')}.csv|${it.labelNote.match(/version (\d)/)?.[1]}`); }
   for (const p of walk(vs)) { const v = p.match(/extended (\d)\/with file header\//)?.[1]; if (v && used.has(`${p.split('/').pop()}|${v}`)) sources.push(p); }
 }
+if (existsSync(join(FRESH, 'pages'))) sources.push(...walk(join(FRESH, 'pages')).filter((p) => /\.(pdf|json)$/.test(p))); // the printed parts are sealed too
 const srcLines = [...manifests, ...[...wavs].sort().map((p) => `${sha(p)}  ${p}`), ...sources.sort().map((p) => `${sha(p)}  ${p}`)];
 writeFileSync(join(FRESH, 'SEAL-sources.sha256'), `${srcLines.join('\n')}\n`);
 const md = `# SEAL of the fresh split (~/data/sync-bench/fresh/)
@@ -57,7 +58,9 @@ Score sources: choralebricks = the printed chorale part (MusicXML-derived csv); 
 Details, licences and label-check numbers: ~/data/sync-bench/wave4/data/REPORT.md.
 
 ## Hashes
-SEAL-sources.sha256 lists sha256 of every manifest (the labels the bench scores against), every wav and every source label file.
+SEAL-sources.sha256 lists sha256 of every manifest (the labels the bench scores against), every wav, every source label file and
+every printed page (fresh/pages/choralebricks: 40 parts x vector + raster PDF, engraved from the dataset's MusicXML; sealed like the rest:
+no tap, aligner or e2e run on them).
 sha256 of SEAL-sources.sha256 itself: ${createHash('sha256').update(`${srcLines.join('\n')}\n`).digest('hex')}
 
 Manifests (label files read by the bench):

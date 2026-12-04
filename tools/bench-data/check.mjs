@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { BENCH, median } from './common.mjs';
-const SETS = ['expressive-violin', 'expressive-violin-written', 'bach-violin', 'kraisler', 'kraisler-mix', 'urmp', 'choralebricks', 'fresh-voice', 'fresh-voice-norhythm', 'vocalset', 'vocalset-norhythm']; let bad = 0;
+const SETS = ['expressive-violin', 'expressive-violin-written', 'bach-violin', 'kraisler', 'kraisler-mix', 'urmp', 'choralebricks', 'fresh-voice', 'fresh-voice-norhythm', 'vocalset', 'vocalset-fast']; let bad = 0;
 const pct = (a, b) => `${((100 * a) / Math.max(1, b)).toFixed(1)}%`;
 console.log('bucket/set'.padEnd(40), 'items  notes  suspect pitchBad onsetBad nullPitch |  <60  60-100 100-150 150-300  >300 ms | off local tempo >10% >25% >50% | twice  unlabelled');
 for (const bucket of ['design', 'exam', 'fresh', 'cross', 'held-licence', 'quarantine']) for (const set of SETS) {
