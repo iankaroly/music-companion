@@ -95,4 +95,24 @@ describe('score view, aligner jumps', () => {
     expect(picks).toHaveLength(0);
     expect(el(5).getAttribute('data-refused')).toBe('true');
   });
+
+  it('under the default aligner too, three paintings and one tap answer once (code review 1: listeners stacked on repaint)', async () => {
+    const { paint } = await import('../src/ui/score-view.js');
+    const { aligned, view, el } = take();
+    const picks = []; const fixes = [];
+    const args = { aligned, onPickNote: (a, how) => picks.push([a, how]), onFixNote: (f) => fixes.push(f) };
+    paint(view, args);
+    paint(view, args);
+    paint(view, args);
+    el(5).click();
+    expect(picks).toHaveLength(1);
+    // a pin moves note 5: the tap after the repaint plays the pinned time only, never the painting before's estimate first
+    const at = aligned.latest.get('n5').played.start + 0.3;
+    paint(view, { ...args, pins: new Map([['n5', at]]) });
+    picks.length = 0; fixes.length = 0;
+    el(5).click();
+    expect(picks).toHaveLength(1);
+    expect(fixes).toHaveLength(1);
+    expect(fixes[0].start).toBeCloseTo(at, 3);
+  });
 });

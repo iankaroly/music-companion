@@ -423,9 +423,11 @@ export function paint(view, {
   // verdict, so they need the press's answer. Without clickOptions that is the old estimate, cheap and pure.
   const clicks = clicksFromAlignment(aligned?.attempts, pins?.size ? { ...(clickOptions ?? {}), ...jumpsHeard, pins: pins.map ?? pins } : (clickOptions ? { ...clickOptions, ...jumpsHeard } : undefined));
   view.clicks = onPickNote ? clicks : new Map();
+  // Every painting's listeners go with the next painting, under every aligner: a pin or an undo paints again (score.js), and a
+  // listener left behind would answer a tap a second time with the old painting's estimate (wave 3 code review 1).
   view.presses?.abort();
-  view.presses = jumps ? new AbortController() : null;
-  const listening = view.presses ? { signal: view.presses.signal } : undefined;
+  view.presses = new AbortController();
+  const listening = { signal: view.presses.signal };
   // a note it found nobody played is played from nowhere, and the player can still say where it is
   const lookAt = jumps && onFixNote ? lookFor([...map.keys()], view.clicks, (id) => aligned?.latest?.get(id)?.played?.start) : null;
   // Every sound of the take, the pairing's leftovers too: the click route may put a press on one of them.
@@ -514,10 +516,10 @@ export function paint(view, {
       scoreNoteId, start, pinned, played: nearestPlayed(start),
       label: `${attempt?.score?.measure != null ? `Bar ${attempt.score.measure}, ` : ''}${attempt?.score?.midi != null ? midiToName(attempt.score.midi) : 'this note'}`,
     });
-    if (presses) { // painted again: what the painting before said about this note may no longer be so
-      element.removeAttribute('data-refused'); element.removeAttribute('data-estimated');
-      element.style.opacity = ''; element.style.cursor = '';
-    }
+    // painted again: what the painting before said about this note may no longer be so
+    element.removeAttribute('data-refused'); element.removeAttribute('data-estimated');
+    element.style.opacity = ''; element.style.cursor = '';
+    if (!label) element.removeAttribute('aria-label');
     if (onPickNote && (presses ? presses.length : moment || attempt?.played)) {
       element.style.cursor = 'pointer';
       if (estimated) {
