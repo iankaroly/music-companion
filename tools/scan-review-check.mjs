@@ -603,7 +603,11 @@ check('…and a note 60 cents sharp of the page is a semitone question, not "40 
 check('…and says which A it was judged against',
   coloured.every((r) => /A4 = 440 Hz/.test(r.title)), coloured[0]?.title ?? 'none coloured');
 
-const spread = await page.evaluate(async ({ scoreId }) => {
+// The part played two and a half times over, asked of both pairings. The note aligner ('old', a stored choice) refuses
+// it: 200 notes over 80 noteheads. The path ('path', the default since wave 3 codefix, aligner-option.js DEFAULT_PAIRING)
+// follows a part played again from the top, so it places the take and rings each notehead once, played more than once.
+const spreadUnder = (pairing) => page.evaluate(async ({ scoreId, pairing }) => {
+  if (pairing) localStorage.setItem('pairing', pairing); else localStorage.removeItem('pairing');
   const { annotateTake, renderScoreTab, clearSheet } = await import('/src/ui/score.js');
   clearSheet();
   // The part read from the top and then kept going: 80 noteheads exist and 200
@@ -642,10 +646,19 @@ const spread = await page.evaluate(async ({ scoreId }) => {
     // …and the bars are still there to press, which is the half of the review
     // that does not go through a single notehead.
     bars: document.querySelectorAll('#score-stage .scan-bar').length,
+    plays: [...document.querySelectorAll('#score-stage .scan-note')].map((n) => Number(n.dataset.plays ?? 1)),
+    pairing: (await import('/src/analysis/aligner-option.js')).loadPairing(),
   };
-}, built);
+}, { ...built, pairing });
+const spread = await spreadUnder('old');
+const again = await spreadUnder(null);
+await page.evaluate(() => localStorage.removeItem('pairing'));
+const twice = again.plays.filter((n) => n >= 2).length;
+check('by default (the path) the part played again from the top is placed: every ring once, most played twice or more',
+  again.pairing === 'path' && again.rings > 0 && again.rings <= again.heads && twice >= again.rings * 0.8,
+  `pairing ${again.pairing}: ${again.rings} rings over ${again.heads} noteheads, ${twice} played twice or more`);
 
-check('a take far longer than the part is refused, not half-marked',
+check('a take far longer than the part is refused, not half-marked (a stored pairing \'old\')',
   spread.rings === 0, `${spread.rings} rings for 200 notes over ${spread.heads} noteheads`);
 // THE REFUSAL IS SHOWN AND NOT SAID, which is the other way round from how this
 // read before. A paragraph used to be laid over the music — "what was played
