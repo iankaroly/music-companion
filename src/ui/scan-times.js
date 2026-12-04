@@ -9,7 +9,11 @@ import { clicksOfPack, packClicks } from '../analysis/scan-clicks.js';
 
 let last = { key: null, answer: null };
 
-const here = (pack) => new Promise((resolve) => { setTimeout(() => resolve(clicksOfPack(pack)), 60); });
+// A throw inside the timer has nowhere to go but the promise: without the catch it never settles, stays cached in `last`, and
+// the page says 'Finding the notes…' for ever (wave 3 code review 2).
+const here = (pack) => new Promise((resolve, reject) => {
+  setTimeout(() => { try { resolve(clicksOfPack(pack)); } catch (err) { reject(err); } }, 60);
+});
 
 function inWorker(pack) {
   return new Promise((resolve, reject) => {
@@ -43,10 +47,12 @@ export function clicksSoon({ heads, bridge, pairing, options = null }) {
   if (!pack.spans.length && !asks) return Promise.resolve(pack.heads.map(() => null));
   const key = keyOf(pack);
   if (last.key !== key) {
-    last = {
-      key,
-      answer: typeof Worker === 'function' ? inWorker(pack).catch(() => here(pack)) : here(pack),
-    };
+    // the worker failing falls back to here; here failing rejects, and a rejected answer is not kept: the next ask works it
+    // out again (a retry), it is not handed the same failure
+    const answer = typeof Worker === 'function' ? inWorker(pack).catch(() => here(pack)) : here(pack);
+    const asked = { key, answer };
+    answer.catch(() => { if (last === asked) last = { key: null, answer: null }; });
+    last = asked;
   }
   return last.answer;
 }

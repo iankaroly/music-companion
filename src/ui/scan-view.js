@@ -39,7 +39,7 @@ import { midiToName } from '../analysis/note-utils.js';
 import { stopWrittenPitch } from '../audio/written-pitch.js';
 import { warmAudio } from '../audio/context.js';
 import {
-  FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, createPressTurns, headLabel, nearestHead, oncePerHead, pressReach, sayAt,
+  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, createPressTurns, headLabel, nearestHead, oncePerHead, pressReach, sayAt,
 } from './note-press.js';
 
 // Every notehead the page reader found, in reading order, carrying the page it
@@ -1256,6 +1256,8 @@ export async function showScanScore(container, {
       // The sound has to be unlocked by the finger, and the finger is here now.
       warmAudio();
       early = at;
+      // the times failed last time: this press asks again
+      if (failed) { failed = false; timed = findTimes(); }
       sayAt(holders[index], FINDING, x, y);
       return false;
     }
@@ -1418,8 +1420,9 @@ export async function showScanScore(container, {
   }
 
   let gone = false;
+  let failed = false;
   // Asked for even with nothing to play: the colours need the press times as much as a press does.
-  const timed = clicksSoon({ heads, bridge, pairing, options: clickOptions && { ...clickOptions, heard: played } }).then((found) => {
+  const findTimes = () => clicksSoon({ heads, bridge, pairing, options: clickOptions && { ...clickOptions, heard: played } }).then((found) => {
     if (gone) return;
     judgeRings(found);
     if (!play) return;
@@ -1427,7 +1430,18 @@ export async function showScanScore(container, {
     markGuesses([...nodes, ...quietNodes]);
     if (early !== null) pressHead(early);
     early = null;
-  }).catch(() => { /* a page with grey rings on it */ });
+  }).catch(() => {
+    // a page with grey rings on it, and a press that was waiting is told so, not left on 'Finding the notes…'
+    if (gone) return;
+    failed = true;
+    if (early !== null && play) {
+      const index = heads[early].page ?? 0;
+      const { x, y } = spot(early, holders[index].getBoundingClientRect());
+      sayAt(holders[index], FIND_FAILED, x, y);
+    }
+    early = null;
+  });
+  let timed = findTimes();
 
   return {
     pages: nodes,
@@ -1439,7 +1453,7 @@ export async function showScanScore(container, {
     get clicks() { return clicks; },
     // headIndex -> what each ring says (note-verdict.js), once the press times are in; `timed` settles then.
     get verdicts() { return verdicts; },
-    timed,
+    get timed() { return timed; },
     press: pressHead,
     // The part, page by page. `showPage` is how a check turns one and how
     // anything else ever will; `page` is the one being looked at.

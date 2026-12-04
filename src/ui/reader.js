@@ -39,7 +39,7 @@ import { syncTake } from '../analysis/scan-sync.js';
 import { clicksSoon } from './scan-times.js';
 import { warmAudio } from '../audio/context.js';
 import {
-  FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, createPressTurns, headLabel, oncePerHead, sayAt,
+  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, createPressTurns, headLabel, oncePerHead, sayAt,
 } from './note-press.js';
 import {
   headPressed, ringStamp, saysSo, sliceShowing, takesTheTap, turnFor,
@@ -7570,7 +7570,15 @@ function clicksSoonOf(state) {
     // The press that came in while the times were still being found.
     if (Number.isInteger(state.wanted) && notesPressable()) pressHead(state.wanted);
     state.wanted = null;
-  }).catch(() => { state.clicksAsked = false; });
+  }).catch(() => {
+    // the next press asks again (scan-times.js keeps no failed answer); the press that was waiting is told so
+    state.clicksAsked = false;
+    if (scanPair !== state) return;
+    const head = Number.isInteger(state.wanted) ? state.heads[state.wanted] : null;
+    const place = head ? pageToScreen(head.page, head.x, head.y) : null;
+    if (place) sayAt(root, FIND_FAILED, place.x, place.y);
+    state.wanted = null;
+  });
 }
 
 // --- pressing a note on a scanned page -----------------------------------------

@@ -54,6 +54,8 @@ export function nearestHead(points, x, y, reach) {
 export const NOT_FOUND = 'Not found in this take';
 export const NO_RECORDING = 'No recording to play here';
 export const FINDING = 'Finding the notes…';
+// Working the times out failed (scan-times.js rejects): said plainly, and the next press asks again.
+export const FIND_FAILED = 'Could not find the notes · tap to try again';
 
 /**
  * Where each press of a head goes: the first time it was played, then the next, and round again, as a press on notation

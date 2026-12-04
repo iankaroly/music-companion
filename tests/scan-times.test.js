@@ -47,4 +47,31 @@ describe('the times of a page, off the main thread', () => {
     expect(await clicksSoon(ask({ heads, played }))).toEqual(heads.map(() => null));
     expect(Never).not.toHaveBeenCalled();
   });
+
+  it('a throw while working it out rejects, and the next ask works it out again (code review 2: it stayed FINDING for ever)', async () => {
+    vi.resetModules();
+    let fail = true;
+    vi.doMock('../src/analysis/scan-clicks.js', async (orig) => {
+      const real = await orig();
+      return { ...real, clicksOfPack: (pack) => { if (fail) throw new Error('boom'); return real.clicksOfPack(pack); } };
+    });
+    try {
+      ({ clicksSoon } = await import('../src/ui/scan-times.js'));
+      vi.stubGlobal('Worker', undefined);
+      const review = ask(bachTake());
+      const settled = await Promise.race([clicksSoon(review).then(() => 'resolved', () => 'rejected'), new Promise((r) => setTimeout(() => r('stuck'), 1500))]);
+      expect(settled).toBe('rejected');
+      fail = false;
+      expect(await clicksSoon(review)).toEqual(scanClicks(review));
+      // the worker failing and the fallback failing too: rejected, not stuck
+      vi.resetModules();
+      ({ clicksSoon } = await import('../src/ui/scan-times.js'));
+      fail = true;
+      vi.stubGlobal('Worker', class { postMessage() { setTimeout(() => this.onerror({ message: 'no' })); } terminate() {} });
+      const after = await Promise.race([clicksSoon(review).then(() => 'resolved', () => 'rejected'), new Promise((r) => setTimeout(() => r('stuck'), 1500))]);
+      expect(after).toBe('rejected');
+    } finally {
+      vi.doUnmock('../src/analysis/scan-clicks.js');
+    }
+  });
 });
