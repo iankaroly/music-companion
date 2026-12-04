@@ -115,4 +115,55 @@ describe('score view, aligner jumps', () => {
     expect(fixes).toHaveLength(1);
     expect(fixes[0].start).toBeCloseTo(at, 3);
   });
+
+  it("the reader paints a take with the review's hand fixes: a pinned note wears the review's colour (code review 3)", async () => {
+    const { paint, paintTake } = await import('../src/ui/score-view.js');
+    const { Pins } = await import('../src/analysis/click-correction.js');
+    const { played, aligned, view } = take();
+    const reader = take().view;
+    const pins = new Pins();
+    pins.set('n5', played[9].start + 0.01);   // set by hand on another note's sound
+    paint(view, { aligned, pins, onPickNote: () => {}, onFixNote: () => {} });
+    paintTake(reader, { aligned, pins });
+    expect(reader.verdicts.get('n5')).toEqual(view.verdicts.get('n5'));
+    // and the pin is what made it so: without it the reader would judge the note at the app's own place
+    const plain = take().view;
+    paintTake(plain, { aligned });
+    expect(plain.verdicts.get('n5')).not.toEqual(view.verdicts.get('n5'));
+  });
+
+  it("a note the pairing missed and the path with jumps found is not said 'not played' when its press plays it (ui-check #16)", async () => {
+    const { paint, pressWords } = await import('../src/ui/score-view.js');
+    const { aligned, view, clickOptions } = take();
+    const missed = { score: { midi: 64 }, verdict: 'missed', played: null };
+    const none = { kind: 'none', printed: 'E4' };
+    expect(pressWords(none, missed)).toBe('E4 · not played');                       // the default route: unchanged
+    expect(pressWords(none, missed, { heard: true })).toBe('E4 · guess · not judged');
+    expect(pressWords(none, { ...missed, verdict: 'good' })).toBe('E4');
+    // and paint hands it over only where the path gave the note a press
+    paint(view, { aligned, clickOptions, onPickNote: () => {}, onFixNote: () => {} });
+    expect(view.clicks.has('n30')).toBe(false);
+  });
+
+  it('a painting again with the same take, options and pins does not run the click route again; a new pin does (code review 3)', async () => {
+    const { paint } = await import('../src/ui/score-view.js');
+    const { Pins } = await import('../src/analysis/click-correction.js');
+    const { played, aligned, view, clickOptions } = take();
+    const pins = new Pins();
+    const args = { aligned, clickOptions, pins, onPickNote: () => {}, onFixNote: () => {} };
+    paint(view, args);
+    const first = view.clicks;
+    paint(view, { ...args, clickOptions: { ...clickOptions } });   // a resize: the same options, a new object
+    expect(view.clicks).toBe(first);
+    pins.set('n5', played[5].start + 0.2);
+    paint(view, args);
+    expect(view.clicks).not.toBe(first);
+    expect(view.clicks.get('n5').start).toBeCloseTo(played[5].start + 0.2, 3);
+    pins.undo();
+    paint(view, args);
+    expect(view.clicks.get('n5').pinned).toBeFalsy();
+    paint(view, { ...args, clickOptions: { ...clickOptions, jumps: { minRun: 4 } } });
+    expect(view.clicks).not.toBe(first);
+  });
 });
+

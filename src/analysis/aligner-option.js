@@ -37,12 +37,24 @@ export function saveAligner(id, storage = globalThis.localStorage) {
 
 // The options `clicksFromAlignment` takes for a take's recording, or null where the old aligner is chosen or
 // the recording cannot be read back. `recording` is an audio/recording.js Recorder.
+// The recording is read back once per take (and length: a take still growing is read again), as the scan route below:
+// every paint (a pin, an undo, a resize) asked for a fresh copy of the whole take (wave 3 code review 3).
+const copies = new WeakMap();
+function samplesOf(recording) {
+  const kept = copies.get(recording);
+  if (kept && kept.duration === recording.duration) return kept.samples;
+  const samples = recording.extract(0, recording.duration);
+  copies.set(recording, { duration: recording.duration, samples });
+  return samples;
+}
+
 export function clickOptionsFor(recording, aligner = loadAligner()) {
   const chosen = ALIGNERS[known(aligner)];
   if (!chosen || typeof recording?.extract !== 'function') return null;
-  const samples = recording.extract(0, recording.duration);
+  const samples = samplesOf(recording);
   if (!samples?.length) return null;
-  // a copy each time: the route may add to its options (heard, pins), and the table above stays as it is
+  // a new options object each time (the samples shared): the route may add to its options (heard, pins), and the table
+  // above stays as it is
   return { ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps } } : {}), audio: { samples, sampleRate: recording.sampleRate } };
 }
 

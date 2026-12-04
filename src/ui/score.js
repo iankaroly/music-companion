@@ -1984,6 +1984,8 @@ export async function readCurrentScore() {
         nearMiss: current.readFromPages === true,
         // the review's own click route, so the reader judges each note on the sound the review's press plays
         clickOptions: clickOptionsFor(pending?.recording),
+        // …and the notes the player set by hand on the review, so both screens colour a fixed note alike
+        pins: pins.size ? pins : null,
       } : null,
       setlist: programme,
       onSetlistMove: playFromSetlist,

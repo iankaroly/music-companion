@@ -26,7 +26,7 @@
 // chrome. Pinching, panning and rubber-banding a page of music while trying to
 // read it is the failure mode this whole screen exists to avoid.
 
-import { showScore, indexNoteheads, paint } from './score-view.js';
+import { showScore, indexNoteheads, paintTake } from './score-view.js';
 import { saying } from './why.js';
 import { followPlayback, playTakeFrom, takeIsPlaying, toggleTakePlayback } from './report.js';
 import { openPaper, keepSpare, dropSpares } from './paper.js';
@@ -5054,12 +5054,9 @@ async function togglePainted() {
   if (!take?.aligned || !view) return;
   painted = !painted;
   if (painted) {
-    paint(view, {
-      aligned: take.aligned, timing: take.timing, landings: take.landings, readings: take.readings, a4: take.a4, nearMiss: take.nearMiss,
-      // THE SAME CLICK ROUTE AS THE REVIEW (score.js clickOptionsFor): the colours are the press's verdict, and without
-      // this the reader judged every note on the 'old' route while the review beside it used the hybrid's.
-      clickOptions: take.clickOptions ?? null,
-    });
+    // THE SAME CLICK ROUTE AS THE REVIEW (score.js clickOptionsFor) AND ITS HAND FIXES (pins): the colours are the press's
+    // verdict, and without them the reader judged every note on the 'old' route, and a fixed note at the app's guess.
+    paintTake(view, take);
   } else {
     await engrave();     // the only way back to un-coloured noteheads
     showPage(pageIndex);
@@ -7244,12 +7241,7 @@ async function engrave() {
     // asked for, they are asked for again. Rotating the iPad is not a request
     // to stop showing what you played.
     if (painted) {
-      paint(view, {
-      aligned: take.aligned, timing: take.timing, landings: take.landings, readings: take.readings, a4: take.a4, nearMiss: take.nearMiss,
-      // THE SAME CLICK ROUTE AS THE REVIEW (score.js clickOptionsFor): the colours are the press's verdict, and without
-      // this the reader judged every note on the 'old' route while the review beside it used the hybrid's.
-      clickOptions: take.clickOptions ?? null,
-    });
+      paintTake(view, take);   // as togglePainted: the review's click route and its hand fixes
     }
   }
   // The notes can be tapped again: the old noteheads went with the old pages.

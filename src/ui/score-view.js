@@ -345,11 +345,20 @@ export function indexNoteheads(view, aligned) {
 
 // WHAT A PRESS SAYS, beside the note, for a moment (note-press.js sayAt): the printed name and, where it was
 // judged, in tune / sharp / flat with the cents. One line, gone by itself, so a phone page carries no labels at rest.
-function tell(element, verdict, attempt) {
+// `heard` (the path with jumps only): the press has a time from the path, which gives none to a note nobody played, so the
+// pairing's 'missed' is not said over a note the press then plays (wave 3 ui-check: #16, played at -6c after two skipped
+// notes, said 'not played' and played its sound); its place is a guess and the pill says that instead.
+export function pressWords(verdict, attempt, { heard = false } = {}) {
+  const name = attempt?.score?.midi != null ? midiToName(attempt.score.midi) : null;
+  return verdict && verdict.kind !== 'none' ? pillWords(verdict)
+    : heard ? pillWords(verdict, { name, estimated: true })
+      : name ? `${name}${attempt.verdict === 'missed' ? ' · not played' : ''}` : null;
+}
+
+function tell(element, verdict, attempt, how) {
   const host = element.closest('.osmd-page');
   if (!host) return;
-  const text = verdict && verdict.kind !== 'none' ? pillWords(verdict)
-    : attempt?.score?.midi != null ? `${midiToName(attempt.score.midi)}${attempt.verdict === 'missed' ? ' · not played' : ''}` : null;
+  const text = pressWords(verdict, attempt, how);
   if (!text) return;
   const hostBox = host.getBoundingClientRect();
   const box = element.getBoundingClientRect();
@@ -379,6 +388,34 @@ function clearOf(host, element) {
     }
   }
   return { band, obstacles };
+}
+
+// THE PRESS TIMES OF A PAINTING, kept per take: a pin, an undo, a resize or an engraving paints again, and the click route
+// ran again each time on the main thread. MEASURED (wave 3 codefix, longest design pieces, Mac under load from other jobs):
+// bv-minji-kim bwv1003/2 (2366 notes, 467 s) old 2.4 s, jumps 14.1 s, jumps+attack 14.3 s, hybrid 8.9-12.4 s a paint;
+// mn-plain-2244 (1623 notes, 214 s) old 1.9 s, jumps 7.6 s. The answer is a pure function of the take's pairing, the
+// options (the aligner, its settings, the recording) and the pins, so it is asked again only when one of them changes.
+const clickCache = new WeakMap();
+function clicksOf(aligned, clickOptions, pins, work) {
+  if (!aligned || typeof aligned !== 'object') return work();
+  const { audio, ...rest } = clickOptions ?? {};
+  const key = JSON.stringify([rest, pins?.size ? [...(pins.map ?? pins)] : null]);
+  const kept = clickCache.get(aligned);
+  if (kept && kept.key === key && kept.samples === audio?.samples && kept.rate === audio?.sampleRate) return kept.clicks;
+  const clicks = work();
+  clickCache.set(aligned, { key, samples: audio?.samples, rate: audio?.sampleRate, clicks });
+  return clicks;
+}
+
+// THE READER'S PAINTING OF A TAKE (reader.js, on an engraved score): the review's click route AND the review's hand fixes
+// (`pins`, score.js), so a note the player set by hand wears the same colour on both screens. Without the pins the reader
+// judged a fixed note at the place the app had guessed (wave 3 code review 3). No picker: the reader's taps are its own.
+export function paintTake(view, take) {
+  return paint(view, {
+    aligned: take.aligned, timing: take.timing, landings: take.landings, readings: take.readings, a4: take.a4, nearMiss: take.nearMiss,
+    clickOptions: take.clickOptions ?? null,
+    pins: take.pins ?? null,
+  });
 }
 
 // Colour every notehead by what happened on it, and hang the marks that OSMD
@@ -421,7 +458,7 @@ export function paint(view, {
   const jumpsHeard = jumps ? { heard: [...(aligned?.attempts ?? []).map((a) => a?.played), ...(aligned?.extras ?? [])].filter(Boolean).sort((a, b) => a.start - b.start) } : null;
   // Asked for even where nothing can be pressed (the reader paints without a picker): the colours are the press's
   // verdict, so they need the press's answer. Without clickOptions that is the old estimate, cheap and pure.
-  const clicks = clicksFromAlignment(aligned?.attempts, pins?.size ? { ...(clickOptions ?? {}), ...jumpsHeard, pins: pins.map ?? pins } : (clickOptions ? { ...clickOptions, ...jumpsHeard } : undefined));
+  const clicks = clicksOf(aligned, clickOptions, pins, () => clicksFromAlignment(aligned?.attempts, pins?.size ? { ...(clickOptions ?? {}), ...jumpsHeard, pins: pins.map ?? pins } : (clickOptions ? { ...clickOptions, ...jumpsHeard } : undefined)));
   view.clicks = onPickNote ? clicks : new Map();
   // Every painting's listeners go with the next painting, under every aligner: a pin or an undo paints again (score.js), and a
   // listener left behind would answer a tap a second time with the old painting's estimate (wave 3 code review 1).
@@ -539,7 +576,7 @@ export function paint(view, {
       // reader (score-tab.js), and picking a note is not asking for that.
       element.addEventListener('click', (e) => {
         e.stopPropagation();
-        tell(element, verdicts.get(scoreNoteId), attempt);
+        tell(element, verdicts.get(scoreNoteId), attempt, { heard: !!presses?.length && attempt?.verdict === 'missed' });
         if (presses) {
           const { at, sound } = presses[press++ % presses.length];
           if (sound) onPickNote({ ...(attempt ?? {}), played: sound });

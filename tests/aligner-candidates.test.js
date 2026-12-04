@@ -158,3 +158,24 @@ describe("under 'jumps', a guess just before the sound the pairing gave its note
     expect(clicks.get('m0').toward).toBeUndefined();
   });
 });
+
+describe('the recording is read back once per take (code review 3: a copy on every paint)', () => {
+  it('two paints of one take read it once; each gets its own options; a take that grew is read again', () => {
+    let reads = 0;
+    const rec = { ...RECORDING, extract: (a, b) => { reads += 1; return RECORDING.extract(a, b); } };
+    const a = clickOptionsFor(rec, 'jumps+attack');
+    const b = clickOptionsFor(rec, 'jumps+attack');
+    expect(reads).toBe(1);
+    expect(a).not.toBe(b);
+    expect(a.jumps).not.toBe(b.jumps);
+    expect(a.audio.samples).toBe(b.audio.samples);
+    a.heard = [1]; expect(b.heard).toBeUndefined();
+    expect(clickOptionsFor(rec, 'hybrid').audio.samples).toBe(a.audio.samples);
+    expect(reads).toBe(1);
+    rec.duration += 0.5;
+    clickOptionsFor(rec, 'jumps');
+    expect(reads).toBe(2);
+    expect(clickOptionsFor(rec, 'old')).toBe(null);
+  });
+});
+
