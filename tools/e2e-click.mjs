@@ -11,7 +11,7 @@
 //   npm run sync:e2e -- --reread / --rehear    throw away the cached page readings / heard notes
 //   npm run sync:e2e -- --reader strips     pages read with the strip reader on (docs/strip-reader.md); --reads <dir> keeps its readings apart
 //   npm run sync:e2e -- --no-worth             skip the repairs, which are most of the running time
-//   npm run sync:e2e -- --pairing path          the pairing of src/analysis/scan-match.js (default old); --no-repeats: the same without
+//   npm run sync:e2e -- --pairing path|old      the pairing (default: the app's, aligner-option.js DEFAULT_PAIRING, 'path'); --no-repeats: the same without
 //                                              its jumps. Routes *-off are the old pairing with its refusals removed.
 //   npm run sync:e2e -- --json <file>          every number as JSON; --from a.json,b.json prints the tables from saved runs
 //   npm run sync:e2e -- --press p-hybrid,p-jumps   more press routes: scan-clicks.js with the scan aligner option (PRESS below):
@@ -68,6 +68,7 @@ import { scanClicks } from '../src/analysis/scan-clicks.js';
 import { frameEvidence as evidenceOfPitches } from '../src/analysis/gap-path.js';
 import { pressCheck } from './e2e-press.mjs';
 import { pressSound } from '../src/analysis/note-verdict.js';
+import { DEFAULT_PAIRING } from '../src/analysis/aligner-option.js';
 
 const argv = process.argv.slice(2);
 const has = (n) => argv.includes(`--${n}`);
@@ -81,7 +82,7 @@ const READS = flag('reads', CACHE); // page readings; the heard notes stay in CA
 if (READER !== 'shapes' && READS === CACHE) throw new Error('--reader needs --reads <dir>: its readings must not land in the shared cache');
 const SHELL = process.env.CHROME_SHELL
   ?? `${homedir()}/.cache/puppeteer/chrome-headless-shell/mac_arm-150.0.7871.115/chrome-headless-shell-mac-arm64/chrome-headless-shell`;
-const PAIRING = { match: flag('pairing', 'old'), ...(has('no-repeats') ? { repeats: false } : {}) };
+const PAIRING = { match: flag('pairing', DEFAULT_PAIRING), ...(has('no-repeats') ? { repeats: false } : {}) };
 const CONDS = flag('cond', 'vector,raster,photo-soft,photo,suite').split(',');
 // THE SCAN ALIGNER (scan-clicks.js options, aligner-option.js `scan-aligner`): press routes that hear the audio
 const PRESS = {
@@ -558,7 +559,8 @@ else { log(`hearing the takes (${recs.length})…`); await hearAll(recs); }
 const app = has('from') ? { close: async () => {} } : await openApp();
 try {
   if (has('shipped')) {
-    await app.page.evaluate((p) => { localStorage.setItem('pairing', p); }, PAIRING.match);
+    // --pairing given: that pairing; not given: nothing stored, the app's own default (aligner-option.js DEFAULT_PAIRING)
+    await app.page.evaluate((p) => { if (p) localStorage.setItem('pairing', p); else localStorage.removeItem('pairing'); }, has('pairing') ? PAIRING.match : null);
     const bad = [];
     for (const rec of recs) {
     const R = truth.recs[rec]; const S = truth.suites[R.suite];

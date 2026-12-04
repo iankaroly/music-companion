@@ -199,9 +199,14 @@ describe('the choice', () => {
     const heads = page(PIECE); const played = play(PIECE.slice(0, 50).map((s) => sound(s)));
     expect(pairNotes(heads, played, { match: 'old' })).toEqual(pairNotes(heads, played));
     expect(pairNotes(heads, played).passes).toBeUndefined();
-    expect(loadPairing({ getItem: () => null })).toBe('old');
-    expect(loadPairing({ getItem: () => { throw new Error('no'); } })).toBe('old');
+    // a scanned page that never chose is paired by the path (the lead's call, wave 3 codefix); a stored 'old' stays 'old'
+    expect(loadPairing({ getItem: () => null })).toBe('path');
+    expect(loadPairing({ getItem: () => 'nonsense' })).toBe('path');
+    expect(loadPairing({ getItem: () => { throw new Error('no'); } })).toBe('path');
+    expect(loadPairing({ getItem: () => 'old' })).toBe('old');
     const kept = {}; const store = { getItem: (k) => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; } };
+    expect(savePairing('old', store)).toBe('old');
+    expect(loadPairing(store)).toBe('old');
     expect(savePairing('path', store)).toBe('path');
     expect(loadPairing(store)).toBe('path');
   });

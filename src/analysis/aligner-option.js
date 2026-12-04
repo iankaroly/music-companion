@@ -46,21 +46,26 @@ export function clickOptionsFor(recording, aligner = loadAligner()) {
   return { ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps } } : {}), audio: { samples, sampleRate: recording.sampleRate } };
 }
 
-// How a take is found on a scanned page: the note aligner with its agreement floor ('old', the default, unchanged), or
-// one path through the page judged against takes that are not this music ('path', src/analysis/scan-match.js).
-// The same kind of choice as the one above, kept under its own key.
+// How a take is found on a scanned page: the note aligner with its agreement floor ('old'), or one path through the page
+// judged against takes that are not this music ('path', src/analysis/scan-match.js). The same kind of choice as the one
+// above, kept under its own key; a stored 'old' stays 'old'.
 const PAIRING = 'pairing';
+// THE SCANNED-PAGE PAIRING DEFAULT (lead's call, wave 3 codefix): 'path'. 'old' refused every whole real take on the design
+// pages (e2e 2217-2222: right note 0 on every page kind) and accepted 40 of 234 wrong loops; 'path' accepts the whole takes
+// and refuses every wrong and foreign take, and costs practice loops and takes under ~80 notes (scan-times-check).
+export const DEFAULT_PAIRING = 'path';
+const pairingKnown = (id) => (id === 'path' || id === 'old' ? id : DEFAULT_PAIRING);
 
 export function loadPairing(storage = globalThis.localStorage) {
   try {
-    return storage?.getItem(PAIRING) === 'path' ? 'path' : 'old';
+    return pairingKnown(storage?.getItem(PAIRING));
   } catch {
-    return 'old';
+    return DEFAULT_PAIRING;
   }
 }
 
 export function savePairing(id, storage = globalThis.localStorage) {
-  const value = id === 'path' ? 'path' : 'old';
+  const value = pairingKnown(id);
   try {
     storage?.setItem(PAIRING, value);
   } catch { /* survivable */ }
