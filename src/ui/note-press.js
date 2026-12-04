@@ -11,6 +11,7 @@
 // finger's reach; a head with no time says so and plays nothing.
 
 import { midiToName } from '../analysis/note-utils.js';
+import { sayVerdict } from '../analysis/note-verdict.js';
 
 const FINGER = 22;   // half of the 44 px target; a notehead on a phone is two millimetres across
 const MOUSE = 12;    // a pointer is exact, and the space between two notes should not be a third one
@@ -49,6 +50,36 @@ export function nearestHead(points, x, y, reach) {
     }
   }
   return best;
+}
+
+// WHAT A PRESS SAYS IN ITS PILL, short enough to stay clear of the music at 390 px. The pill used to carry the grey verdict's
+// whole sentence ('note · not judged: the name on the page is a guess', ~330 px at 390, over up to 42 rings: wave 3 ui-check,
+// e2e-shipped/2218/vector-phone-review-played.png); the sentence stays in the ring's title and label. A press that plays a
+// GUESSED place and has nothing else to say used to say nothing; it says so.
+const SHORT_WHY = {
+  'too short to read': 'too short',
+  'another note sounded with it': 'two notes at once',
+  'its pitch was not steady enough to read': 'not steady',
+  'heard longer or shorter than written': 'length off',
+  'low brass cannot be read to the cent': 'low brass',
+};
+export const GUESS = 'guess · not judged';
+/**
+ * @param {object|null} verdict note-verdict.js judgeNote's answer (or null)
+ * @param {{name?: string|null, estimated?: boolean}} [about] the printed name if known; the press's place is a guess
+ * @returns {string|null}
+ */
+export function pillWords(verdict, { name = null, estimated = false } = {}) {
+  if (verdict?.kind === 'grey') {
+    const printed = verdict.printed ?? null;
+    if (verdict.why === 'the name on the page is a guess') return printed ? `${printed}? · not judged` : GUESS;
+    if (verdict.why === 'its place in the recording is a guess') return `${printed ?? name ?? 'note'} · ${GUESS}`;
+    const why = SHORT_WHY[verdict.why] ?? null;
+    return `${printed ?? name ?? 'note'} · not judged${why ? `, ${why}` : ''}`;
+  }
+  if (verdict && verdict.kind !== 'none') return sayVerdict(verdict);
+  if (estimated) return name ? `${name} · ${GUESS}` : GUESS;
+  return name;
 }
 
 export const NOT_FOUND = 'Not found in this take';

@@ -39,7 +39,7 @@ import { syncTake } from '../analysis/scan-sync.js';
 import { clicksSoon } from './scan-times.js';
 import { warmAudio } from '../audio/context.js';
 import {
-  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, createPressTurns, headLabel, oncePerHead, sayAt,
+  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, oncePerHead, sayAt,
 } from './note-press.js';
 import {
   headPressed, ringStamp, saysSo, sliceShowing, takesTheTap, turnFor,
@@ -48,7 +48,7 @@ import { shapeFrom } from '../analysis/shape-snap.js';
 import { pageTurn } from './pedal.js';
 import { intonationBounds } from './chart-utils.js';
 import { instrument } from '../analysis/instruments.js';
-import { scanVerdicts, sayVerdict } from '../analysis/note-verdict.js';
+import { scanVerdicts } from '../analysis/note-verdict.js';
 import { MARK } from './page-verdicts.js';
 import { actionMenu, closeAnyPop } from './controls.js';
 import { aidsElement, showAids, hideAids, aidsShowing, stopAids } from './score-aids.js';
@@ -7631,10 +7631,8 @@ function pressHead(at) {
   if (!click) { sayAt(root, NOT_FOUND, place.x, place.y); return; }
   ping(place, Math.max(8, head.space * place.unit * 1.3));
   if (playTakeFrom(state.turns(at, click)) === false) { sayAt(root, NO_RECORDING, place.x, place.y); return; }
-  // What the press found, in the review's own words (note-verdict.js sayVerdict), clear of the staff it stands on.
-  const verdict = state.verdicts?.get(at);
-  const said = verdict && verdict.kind !== 'none' ? sayVerdict(verdict)
-    : Number.isFinite(head.midi) ? midiToName(head.midi) : null;
+  // What the press found, in the review's own short words (note-press.js pillWords), clear of the staff it stands on.
+  const said = pillWords(state.verdicts?.get(at), { name: Number.isFinite(head.midi) ? midiToName(head.midi) : null, estimated: !!click.estimated });
   if (said) sayAt(root, said, place.x, place.y, { clear: paperClear(state, head, place) });
 }
 

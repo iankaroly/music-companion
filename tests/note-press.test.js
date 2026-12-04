@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { NOT_FOUND, createNoteKeys, createPressTurns, headLabel, nearestHead, oncePerHead, pressReach, sayAt } from '../src/ui/note-press.js';
+import { NOT_FOUND, GUESS, createNoteKeys, createPressTurns, headLabel, nearestHead, oncePerHead, pillWords, pressReach, sayAt } from '../src/ui/note-press.js';
+import { judgeNote } from '../src/analysis/note-verdict.js';
 
 const row = (n, gap) => Array.from({ length: n }, (_, at) => ({ at, x: 100 + at * gap, y: 50, timed: true }));
 
@@ -136,5 +137,27 @@ describe('a note played more than once', () => {
     expect(rings).toHaveLength(2);
     expect(rings[0]).toEqual({ first: marks[0], last: marks[2], all: [marks[0], marks[2]] });
     expect(oncePerHead([{ note: 1 }, { note: 2 }])).toHaveLength(2);   // marks that name no head are not one head
+  });
+});
+
+describe('what a press says in its pill (ui-check: a page-wide pill at 390 px over 42 rings)', () => {
+  const sound = { midi: 64, start: 1, end: 1.05, cents: 3 };
+  it('a grey note says it short, the reason in a word or two; the sentence stays in the title', () => {
+    const nameGuess = judgeNote({ printed: null, press: { sound, sure: true } });
+    expect(pillWords(nameGuess)).toBe(GUESS);
+    expect(pillWords(judgeNote({ printed: 64, nameSure: false, press: { sound, sure: true } }))).toBe('E4? · not judged');
+    expect(pillWords(judgeNote({ printed: 64, press: { sound, sure: true } }))).toBe('E4 · not judged, too short');
+    expect(pillWords(judgeNote({ printed: 64, press: { sound, sure: false } }))).toBe(`E4 · ${GUESS}`);
+    for (const v of [nameGuess, judgeNote({ printed: 64, press: { sound, sure: true } })]) expect(pillWords(v).length).toBeLessThanOrEqual(28);
+  });
+  it('a guessed place that plays and has no verdict says so, it is not silent', () => {
+    const none = judgeNote({ printed: null, press: null });
+    expect(pillWords(none, { estimated: true })).toBe(GUESS);
+    expect(pillWords(none, { name: 'D3', estimated: true })).toBe(`D3 · ${GUESS}`);
+    expect(pillWords(none, { name: 'D3' })).toBe('D3');
+    expect(pillWords(null)).toBe(null);
+  });
+  it('a judged note says what sayVerdict says', () => {
+    expect(pillWords({ kind: 'wrong', printed: 'E4', played: 'F4' })).toBe('E4 · played F4');
   });
 });

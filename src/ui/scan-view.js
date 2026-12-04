@@ -39,7 +39,7 @@ import { midiToName } from '../analysis/note-utils.js';
 import { stopWrittenPitch } from '../audio/written-pitch.js';
 import { warmAudio } from '../audio/context.js';
 import {
-  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, createPressTurns, headLabel, nearestHead, oncePerHead, pressReach, sayAt,
+  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, nearestHead, oncePerHead, pressReach, sayAt,
 } from './note-press.js';
 
 // Every notehead the page reader found, in reading order, carrying the page it
@@ -1267,9 +1267,8 @@ export async function showScanScore(container, {
     flash(at);
     if (play(turns(at, click)) === false) { sayAt(holders[index], NO_RECORDING, x, y); return false; }
     // What the press found, in words beside it: the printed name and, where it was judged, in tune / sharp / flat.
-    const verdict = verdicts.get(at);
     const name = Number.isFinite(heads[at]?.midi) ? midiToName(heads[at].midi) : null;
-    const said = verdict && verdict.kind !== 'none' ? sayVerdict(verdict) : name;
+    const said = pillWords(verdicts.get(at), { name, estimated: !!click.estimated });
     if (said) sayAt(holders[index], said, x, y, { clear: clearOf(at, box) });
     return true;
   }

@@ -17,9 +17,9 @@ import { intonationBounds } from './chart-utils.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { reconcile } from '../analysis/score-map.js';
 import { clicksFromAlignment, lookFor, pressesOf } from '../analysis/scan-sync.js';
-import { notationVerdicts, sayVerdict } from '../analysis/note-verdict.js';
+import { notationVerdicts } from '../analysis/note-verdict.js';
 import { instrument } from '../analysis/instruments.js';
-import { sayAt } from './note-press.js';
+import { pillWords, sayAt } from './note-press.js';
 import { MARK, publishPageVerdicts } from './page-verdicts.js';
 import { repairForEngraving } from '../analysis/musicxml-repair.js';
 
@@ -348,7 +348,7 @@ export function indexNoteheads(view, aligned) {
 function tell(element, verdict, attempt) {
   const host = element.closest('.osmd-page');
   if (!host) return;
-  const text = verdict && verdict.kind !== 'none' ? sayVerdict(verdict)
+  const text = verdict && verdict.kind !== 'none' ? pillWords(verdict)
     : attempt?.score?.midi != null ? `${midiToName(attempt.score.midi)}${attempt.verdict === 'missed' ? ' · not played' : ''}` : null;
   if (!text) return;
   const hostBox = host.getBoundingClientRect();
