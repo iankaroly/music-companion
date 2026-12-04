@@ -290,10 +290,10 @@ export function verdict(summary) {
 export function writeItem(item, why = []) {
   const bucket = why.length ? 'quarantine' : item.licenseUse !== 'ok' ? 'held-licence' : item.split; const dir = join(BENCH, bucket, item.set); mkdirSync(dir, { recursive: true });
   if (why.length) item.quarantine = why;
-  for (const b of ['design', 'exam', 'cross', 'quarantine', 'held-licence']) if (b !== bucket) rmSync(join(BENCH, b, item.set, `${item.id}.json`), { force: true });
+  for (const b of ['design', 'exam', 'fresh', 'cross', 'quarantine', 'held-licence']) if (b !== bucket) rmSync(join(BENCH, b, item.set, `${item.id}.json`), { force: true });
   writeFileSync(join(dir, `${item.id}.json`), JSON.stringify(item)); return bucket;
 }
-export function dropItem(set, id) { for (const b of ['design', 'exam', 'cross', 'quarantine', 'held-licence']) rmSync(join(BENCH, b, set, `${id}.json`), { force: true }); }
+export function dropItem(set, id) { for (const b of ['design', 'exam', 'fresh', 'cross', 'quarantine', 'held-licence']) rmSync(join(BENCH, b, set, `${id}.json`), { force: true }); }
 export function attachAudit(item, truthRows, audit) {
   truthRows.forEach((t, i) => { const o = audit.rows[i]; t.audit = { pitch: o.pitch, onset: o.onset, offMs: o.off === null ? null : Math.round(o.off * 1000) }; if (o.suspect) t.suspect = true; });
   item.audit = audit.summary; return item;

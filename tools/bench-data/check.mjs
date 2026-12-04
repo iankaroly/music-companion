@@ -3,10 +3,10 @@
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { BENCH, median } from './common.mjs';
-const SETS = ['expressive-violin', 'expressive-violin-written', 'bach-violin', 'kraisler', 'kraisler-mix', 'urmp']; let bad = 0;
+const SETS = ['expressive-violin', 'expressive-violin-written', 'bach-violin', 'kraisler', 'kraisler-mix', 'urmp', 'choralebricks', 'fresh-voice', 'fresh-voice-norhythm', 'vocalset', 'vocalset-norhythm']; let bad = 0;
 const pct = (a, b) => `${((100 * a) / Math.max(1, b)).toFixed(1)}%`;
 console.log('bucket/set'.padEnd(40), 'items  notes  suspect pitchBad onsetBad nullPitch |  <60  60-100 100-150 150-300  >300 ms | off local tempo >10% >25% >50% | twice  unlabelled');
-for (const bucket of ['design', 'exam', 'cross', 'held-licence', 'quarantine']) for (const set of SETS) {
+for (const bucket of ['design', 'exam', 'fresh', 'cross', 'held-licence', 'quarantine']) for (const set of SETS) {
   const dir = join(BENCH, bucket, set); if (!existsSync(dir)) continue; const files = readdirSync(dir).filter((f) => f.endsWith('.json')); if (!files.length) continue;
   let notes = 0, sus = 0, pb = 0, ob = 0, np = 0, un = 0, tw = 0; const len = [0, 0, 0, 0, 0], off = [0, 0, 0]; let offN = 0;
   for (const f of files) {

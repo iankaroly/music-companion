@@ -107,7 +107,8 @@ const GROUP_ORDER = ['cello_design', 'violin_design', 'cello_heldout', 'violin_h
 export function profileFor(instrumentName) {
   const forced = flag('profile', 'auto');
   if (forced !== 'auto') return instrumentById(forced).id;
-  const fam = INSTRUMENTS.find((f) => f.examples.split(/[,\s]+/).includes(instrumentName));
+  // A manifest may name the family itself ('voice', 'winds'): no example word says 'voice', and a singer must get the voice profile.
+  const fam = INSTRUMENTS.find((f) => f.id === instrumentName || f.examples.split(/[,\s]+/).includes(instrumentName));
   return (fam ?? instrumentById(undefined)).id;
 }
 const QUICK = has('quick');

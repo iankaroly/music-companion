@@ -52,7 +52,7 @@ export function strayBin(x) {
 export function problemsOf(item, seconds) {
   const out = [];
   for (const k of ['id', 'set', 'split', 'instrument', 'wav', 'labelQuality', 'license', 'licenseUse']) if (!item?.[k]) out.push(`no ${k}`);
-  if (!['design', 'exam'].includes(item?.split)) out.push(`split is ${item?.split}`);
+  if (!['design', 'exam', 'fresh'].includes(item?.split)) out.push(`split is ${item?.split}`);
   if (!Number.isFinite(item?.a4)) out.push('a4 is not a number');
   if (!item?.scoreNotes?.length || !item?.truth?.length) return [...out, 'no scoreNotes or no truth'];
   const ids = new Set();

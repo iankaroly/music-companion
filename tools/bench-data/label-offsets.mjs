@@ -1,12 +1,12 @@
 // HOW FAR THE LABELS LIE FROM THE SOUND, per (split, set): the median of (audible onset - label) over every truth row, from the
 // label audit in common.mjs. No aligner is run, so a change to the aligner cannot move it.
-//   node tools/bench-data/label-offsets.mjs [--workers 12]     writes ~/data/sync-bench/label-offsets.json, totals only
+//   node tools/bench-data/label-offsets.mjs [--workers 12] [--fresh-only]     writes ~/data/sync-bench/label-offsets.json, totals only
 // free-bench adds it to every label for RIGHTc and @50c. One number per set, never per recording: a label convention, not a fit.
 // The adapter sets (urmp, bach-violin, expressive-violin*) carry the audit in their rows; suspect rows are left out. The mn-*
 // sets do not, so it is run here on the audio each set really plays (x1.5, x2, rubato, accel have their own sound); sets whose
 // audio is the recording itself or spliced from it take mn-plain's number. (Seen, cause not established: the
 // MusicNet wavs of the Colbentson and Garner takes run 25 ms behind the Bach Violin Dataset's decode of the same files.)
-import { readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, existsSync, statSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +27,11 @@ const one = (path) => new Promise((res, rej) => {
   p.stdout.on('data', (d) => { out += d; }); p.on('exit', (c) => (c ? rej(new Error(`${path} failed`)) : res(JSON.parse(out))));
 });
 const result = {}; const jobs = [];
-for (const split of ['design', 'exam']) for (const set of readdirSync(join(BENCH, split)).sort()) {
+// --fresh-only: the sealed fresh sets alone (their audit is in the manifests, so nothing is heard again), merged into the file
+// as it stands; every other key is left exactly as it was. The full run includes fresh too.
+const freshOnly = argv.includes('--fresh-only');
+for (const split of freshOnly ? ['fresh'] : ['design', 'exam', 'fresh']) for (const set of existsSync(join(BENCH, split)) ? readdirSync(join(BENCH, split)).sort() : []) {
+  if (!statSync(join(BENCH, split, set)).isDirectory()) continue;
   const dir = join(BENCH, split, set); const files = readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => join(dir, f));
   if (set.startsWith('mn-')) { if (OWN.includes(set)) for (const f of files) jobs.push({ key: `${split}/${set}`, f }); continue; }
   const all = files.flatMap((f) => JSON.parse(readFileSync(f, 'utf8')).truth.filter((t) => !t.suspect && Number.isFinite(t.audit?.offMs)).map((t) => t.audit.offMs));
@@ -42,6 +46,8 @@ for (const split of ['design', 'exam']) for (const set of readdirSync(join(BENCH
   const like = set.startsWith('mn-x2') ? 'mn-x2' : 'mn-plain'; const src = result[`${split}/${like}`];
   if (src) result[`${split}/${set}`] = { ms: src.ms, from: `${split}/${like}` };
 }
-const sorted = Object.fromEntries(Object.entries(result).sort(([a], [b]) => (a < b ? -1 : 1)));
-writeFileSync(join(BENCH, 'label-offsets.json'), JSON.stringify(sorted, null, 1));
+const file = join(BENCH, 'label-offsets.json');
+const merged = freshOnly ? { ...Object.fromEntries(Object.entries(existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}).filter(([k]) => !k.startsWith('fresh/'))), ...result } : result;
+const sorted = Object.fromEntries(Object.entries(merged).sort(([a], [b]) => (a < b ? -1 : 1)));
+writeFileSync(`${file}.${process.pid}.part`, JSON.stringify(sorted, null, 1)); renameSync(`${file}.${process.pid}.part`, file);
 for (const [k, r] of Object.entries(sorted)) console.log(k.padEnd(36), String(r.ms).padStart(5), 'ms', r.rows ? `(${r.rows} rows, ${r.items} items)` : `= ${r.from}`);
