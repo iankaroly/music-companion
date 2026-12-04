@@ -1819,7 +1819,10 @@ async function renderScoreTabOnce() {
     // Just the one path. onPick is already selectPlayedNote, and calling it
     // twice ran the whole selection — teardown, zoom inset, playback, drones —
     // over the top of itself, which looks identical once it settles and is not.
-    onPickNote: (attempt, pick) => onPick?.(attempt.played, pick?.atTime ?? null, !!pick?.estimated),
+    // A press on another note closes the fix strip: it named the note it was opened on, and stayed open over the next
+    // presses saying so (wave 3 ui-check, notation-old-390-dark-press9.png). A note that wants the fix opens it again
+    // on itself straight after (score-view.js: the pick, then the fix).
+    onPickNote: (attempt, pick) => { fixer?.hide(); onPick?.(attempt.played, pick?.atTime ?? null, !!pick?.estimated); },
     // null unless the hybrid aligner is chosen (the `aligner` setting) and the take's audio can be read back
     clickOptions: clickOptionsFor(pending?.recording),
     pins,

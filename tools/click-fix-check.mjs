@@ -15,9 +15,14 @@
 //   node tools/click-fix-check.mjs
 
 import puppeteer from 'puppeteer-core';
+import { mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const APP = process.env.APP ?? 'http://localhost:5199';
-const OUT = process.env.OUT ?? '/private/tmp/claude-501/-Users-iankaroly/6df87f90-86f8-4137-b734-6cc199584bbf/scratchpad/swarm3/click-fix-ui';
+// the shots go to $OUT, or a folder of the system's own temp (the old built-in folder was one session's scratchpad, gone)
+const OUT = process.env.OUT ?? join(tmpdir(), 'click-fix-check');
+mkdirSync(OUT, { recursive: true });
 const SHELL = process.env.CHROME_SHELL
   ?? `${process.env.HOME}/.cache/puppeteer/chrome-headless-shell/`
     + 'mac_arm-150.0.7871.115/chrome-headless-shell-mac-arm64/chrome-headless-shell';
@@ -223,6 +228,32 @@ const same = ids.every((id) => sameStart(startOf(undone, id), startOf(before, id
 const worst = Math.max(...ids.map((id) => (sameStart(startOf(undone, id), startOf(before, id)) ? 0 : Math.abs((startOf(undone, id) ?? Infinity) - (startOf(before, id) ?? -Infinity)))));
 check('Undo puts every note back exactly where the app had it', same && undone.set === 0 && undone.unsure === before.unsure && undone.refused.join() === before.refused.join(),
   `worst difference ${worst}, set rings ${undone.set}, unsure ${undone.unsure} vs ${before.unsure}, no time ${undone.refused.length} vs ${before.refused.length}`);
+
+// -- the strip names the note it was opened on: a press on another note closes it, a press on another marked note retargets it
+const tapNote = async (i) => {
+  const at = await page.evaluate(async (k) => {
+    const el = [...window.__view.map].find(([sid]) => sid === window.__ids[k])[1].gnote.getSVGGElement();
+    el.scrollIntoView({ block: 'center' });
+    await new Promise((r) => setTimeout(r, 250));
+    const b = el.getBoundingClientRect();
+    return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+  }, i);
+  await page.mouse.click(at.x, at.y);
+  await settle(400);
+  return page.evaluate(() => { const el = document.querySelector('#click-fix'); return el && !el.hidden ? { state: el.dataset.state, say: el.querySelector('.click-fix-say').textContent } : null; });
+};
+const heardFar = ids.findIndex((id, i) => i < 10 && Number.isFinite(undone.clicks[id]?.start) && !undone.clicks[id]?.uncertain && !undone.clicks[id]?.pinned);
+const unsureNow = ids.map((id, i) => (undone.clicks[id]?.uncertain ? i : -1)).filter((i) => i >= 0);
+const opened = await tapNote(pick);
+const other = unsureNow.find((i) => i !== pick);
+const retarget = other === undefined ? null : await tapNote(other);
+const labelOf = (i) => page.evaluate((k) => [...window.__view.map].find(([sid]) => sid === window.__ids[k])[1].gnote.getSVGGElement().getAttribute('aria-label') ?? '', i);
+const otherBar = other === undefined ? null : (await labelOf(other)).match(/bar \d+/i)?.[0] ?? null;
+check('a press on another marked note retargets the strip to that note', opened?.state === 'asking' && (other === undefined || (retarget?.state === 'asking' && retarget.say !== opened.say)),
+  `${opened?.say?.slice(0, 40)} -> ${retarget?.say?.slice(0, 40)}${otherBar ? ` (${otherBar})` : ''}`);
+const closed = heardFar >= 0 ? await tapNote(heardFar) : 'no heard note';
+await shot(`4-pressed-other-${THEME}-${WIDE}`);
+check('a press on a heard note closes the strip that named another note', heardFar >= 0 && closed === null, `note ${heardFar}: ${JSON.stringify(closed)}`);
 
 check('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 await browser.close();
