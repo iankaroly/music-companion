@@ -23,9 +23,11 @@ const SILENT_MS = 120000;
 const RETRY_MS = 5 * 60 * 1000;
 const LOW_MEMORY_GB = 2; // navigator.deviceMemory (Chrome and Android only; iOS Safari does not say, and is not guessed)
 
-// Two workers, because the memory of each is given back when it is terminated and not before: the staff FINDER is put
-// down as soon as a page's staves are found (about 0.35 GB), the line READER when the import is done (releaseStrips,
-// called by paper.js readPages) or, failing that, IDLE_MS after the last page. docs/strip-reader.md.
+// Two workers, because the memory of each is given back when it is terminated and not before (an ORT worker holds
+// about 0.3 GB while it lives, measured in footprint). Only one lives at a time: the staff FINDER is put down as soon as
+// a page's staves are found, the line READER when the page is read; a page costs two model loads for it (about 1 s on a
+// laptop) and the peak over the app's own reader stays at one worker, not two. releaseStrips() (paper.js readPages, at
+// the end of the import) and IDLE_MS are the backstops. docs/strip-reader.md.
 const workers = { find: null, read: null };
 let idle = null;
 let silence = null;
@@ -159,6 +161,7 @@ export async function nameStrips(page, sheet, wanted) {
   } finally {
     clearTimeout(idle);
     stopWorker('find'); // also when the finder failed or the page was skipped
+    stopWorker('read');
     idle = setTimeout(() => {
       if (waiting.size) return;
       stopWorker('read');

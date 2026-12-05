@@ -280,6 +280,31 @@ export function finderPicture(photo) {
   return { input, scale };
 }
 
+// THE FINDER IN BANDS (memory). The staff finder is fully convolutional, and its activations at the whole 1024 x 768 picture
+// are about 0.5 GB of WASM heap. Run in bands of FINDER_BAND rows with FINDER_MARGIN rows of context on both sides (320
+// rows at once instead of 1024) its marks come out bit for bit the same: checked in onnxruntime on a vector page and a soft
+// photograph at 128/96 (identical), and NOT identical at margins of 64 (receptive field), so the margin stays at 96.
+// Needs the finder with a free height (tools/strip-reader-models.py); the static one fails on a band and runs whole.
+export const FINDER_BAND = 128;
+export const FINDER_MARGIN = 96;
+
+/**
+ * `run(rows, from, to)` gets the picture's rows from..to (rows x SIDE floats, row-major) and answers a 3 x (to - from) x SIDE
+ * array (planes of the marks). Returns the 3 x LONG x SIDE marks of the whole picture, `traceStaves`' input.
+ */
+export async function inBands(input, run, rowsAll = LONG, width = SIDE, band = FINDER_BAND, margin = FINDER_MARGIN) {
+  const out = new Float32Array(3 * rowsAll * width);
+  for (let y = 0; y < rowsAll; y += band) {
+    const y1 = Math.min(rowsAll, y + band);
+    const from = Math.max(0, y - margin);
+    const to = Math.min(rowsAll, y1 + margin);
+    const got = await run(input.subarray(from * width, to * width), from, to);
+    const h = to - from;
+    for (let c = 0; c < 3; c++) out.set(got.subarray((c * h + (y - from)) * width, (c * h + (y1 - from)) * width), (c * rowsAll + y) * width);
+  }
+  return out;
+}
+
 /** Each staff the finder's marks show, as five lines of points in the page's own pixels, top to bottom. `out` = 3 x LONG x SIDE. */
 export function traceStaves(out, scale, step = TRACE_STEP) {
   const size = LONG * SIDE;

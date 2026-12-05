@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { decode, lengthOf, notesOf, carryLines, repaired, placeSteps, accidentalsFit } from '../src/analysis/strip-tokens.js';
-import { straighten, refine, traceStaves, resize, placeOf, staffPath, openingStroke, HEIGHT, WIDTH, PX, LONG, SIDE, MARGIN } from '../src/analysis/strip-image.js';
+import { inBands, FINDER_BAND, FINDER_MARGIN, straighten, refine, traceStaves, resize, placeOf, staffPath, openingStroke, HEIGHT, WIDTH, PX, LONG, SIDE, MARGIN } from '../src/analysis/strip-image.js';
 import { pairAlong, mergeStrips, isMusic, openingsHold } from '../src/analysis/strip-merge.js';
 import { loadReader, saveReader } from '../src/analysis/reader-option.js';
 import { notesInOrder } from '../src/analysis/scan-read.js';
@@ -505,7 +505,7 @@ describe('the default reader and its fallback', () => {
     });
     return made;
   };
-  it('puts the staff finder down as soon as a page\'s staves are found, and keeps the line reader for the next page', async () => {
+  it('puts the staff finder down as soon as a page\'s staves are found, and the line reader when the page is read', async () => {
     const sr = await fresh();
     const made = trace();
     const wanted = sr.stripsWanted();
@@ -515,12 +515,12 @@ describe('the default reader and its fallback', () => {
     expect(finder).not.toBe(reader);
     expect(finder.terminate).toHaveBeenCalled();
     expect(reader.finderDownByNow).toBe(true);
-    expect(reader.terminate).not.toHaveBeenCalled();
+    expect(reader.terminate).toHaveBeenCalled(); // never two workers alive at once
     await sr.nameStrips(page, sheet, wanted);
-    expect(made.filter((w) => w.seen.includes('read'))).toHaveLength(1); // one reader for the whole import
-    expect(made.filter((w) => w.seen.includes('find'))).toHaveLength(2); // a fresh finder for each page
+    expect(made.filter((w) => w.seen.includes('read'))).toHaveLength(2); // a fresh one for each page
+    expect(made.filter((w) => w.seen.includes('find'))).toHaveLength(2);
+    expect(made.every((w) => w.terminate.mock.calls.length > 0)).toBe(true);
     sr.releaseStrips();
-    expect(reader.terminate).toHaveBeenCalled();
     sr.releaseStrips(); // harmless twice
   });
 
@@ -552,5 +552,28 @@ describe('when a page is written down while the pass reads', () => {
     expect(saved(2)).toEqual([1]);
     expect(saved(1)).toEqual([]);
     expect(saved(3)).toEqual([1]);
+  });
+});
+
+describe('the finder in bands', () => {
+  // a stand-in with a receptive field of 40 rows (less than FINDER_MARGIN), three planes, edge rows clamped as padding does
+  const rows = 256; const width = 8;
+  const input = Float32Array.from({ length: rows * width }, (_, i) => Math.sin(i * 0.37) + ((i / width) | 0) * 0.01);
+  const field = (src, h, y, x) => { let m = 0; for (let k = -20; k <= 20; k++) m += src[Math.min(h - 1, Math.max(0, y + k)) * width + x]; return m; };
+  const marks = (src, h) => { const o = new Float32Array(3 * h * width); for (let c = 0; c < 3; c++) for (let y = 0; y < h; y++) for (let x = 0; x < width; x++) o[(c * h + y) * width + x] = field(src, h, y, x) * (c + 1); return o; };
+  it('gives the marks of the whole picture, from rows with context, and never hands over more than a band and its margins', async () => {
+    const seen = [];
+    const out = await inBands(input, async (part, from, to) => { seen.push(to - from); return marks(part, to - from); }, rows, width, 64, 32);
+    const whole = marks(input, rows);
+    expect(out.length).toBe(whole.length);
+    // interior rows are the whole picture's marks exactly (a band's own edge is clamped where the picture's is not only
+    // beyond the margin, which is why the margin must exceed the receptive field)
+    let worst = 0; for (let i = 0; i < whole.length; i++) worst = Math.max(worst, Math.abs(out[i] - whole[i]));
+    expect(worst).toBeLessThan(1e-4);
+    expect(Math.max(...seen)).toBeLessThanOrEqual(64 + 2 * 32);
+    expect(seen.length).toBe(4);
+  });
+  it('keeps the band and the margin the finder was checked at', () => {
+    expect([FINDER_BAND, FINDER_MARGIN]).toEqual([128, 96]);
   });
 });
