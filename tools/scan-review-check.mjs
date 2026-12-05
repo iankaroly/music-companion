@@ -648,14 +648,17 @@ const spreadUnder = (pairing) => page.evaluate(async ({ scoreId, pairing }) => {
     bars: document.querySelectorAll('#score-stage .scan-bar').length,
     plays: [...document.querySelectorAll('#score-stage .scan-note')].map((n) => Number(n.dataset.plays ?? 1)),
     pairing: (await import('/src/analysis/aligner-option.js')).loadPairing(),
+    defaultPairing: (await import('/src/analysis/aligner-option.js')).DEFAULT_PAIRING,
   };
 }, { ...built, pairing });
 const spread = await spreadUnder('old');
 const again = await spreadUnder(null);
 await page.evaluate(() => localStorage.removeItem('pairing'));
 const twice = again.plays.filter((n) => n >= 2).length;
+// The default is a path pairing, whichever one aligner-option.js names (DEFAULT_PAIRING: 'path', then 'path+scraps' from
+// wave 4's tempo track, 9d73afe); this asked for the literal 'path' and failed on the flip with the same 80 rings.
 check('by default (the path) the part played again from the top is placed: every ring once, most played twice or more',
-  again.pairing === 'path' && again.rings > 0 && again.rings <= again.heads && twice >= again.rings * 0.8,
+  again.pairing === again.defaultPairing && /^path/.test(again.pairing) && again.rings > 0 && again.rings <= again.heads && twice >= again.rings * 0.8,
   `pairing ${again.pairing}: ${again.rings} rings over ${again.heads} noteheads, ${twice} played twice or more`);
 
 check('a take far longer than the part is refused, not half-marked (a stored pairing \'old\')',

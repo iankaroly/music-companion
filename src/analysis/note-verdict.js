@@ -65,8 +65,8 @@ const remeasured = new WeakMap();   // samples (or the recording) -> Map of read
 const MARGIN = 0.1;                 // seconds of audio read either side of the span a note is measured on
 // The audio a reading is taken from. `audio.samples` (a bench: the whole take, absolute times) or `audio.recording` (the app:
 // an audio/recording.js Recorder, read back ONLY for the window of the note, never the whole take: ~115 MB for 600 s at 48 kHz).
-function readNote(audio, sound, midi, nextStart, a4) {
-  const base = { midi, a4, engineCents: centsFrom(sound, midi) };
+function readNote(audio, sound, midi, nextStart, a4, whole = true) {
+  const base = { midi, a4, engineCents: centsFrom(sound, midi), whole };
   if (audio.samples?.length) return noteCents(audio.samples, audio.sampleRate, { start: sound.start, end: sound.end, nextStart, ...base }) ?? null;
   const span = Number.isFinite(nextStart) && nextStart > sound.start + 0.02 ? Math.min(nextStart, sound.start + 4) : sound.end;
   const from = Math.max(0, sound.start - MARGIN);
@@ -77,25 +77,41 @@ function readNote(audio, sound, midi, nextStart, a4) {
 // `tuning.lazy` (the app's first paint): a note not measured yet is NOT measured now. It is handed to `tuning.queue` and stays grey
 // as today; analysis/tuning-refine.js measures the queue in small slices and paints again (5.1 ms a note, measured: a long take with
 // many refused notes froze the first paint for seconds).
-function centsMeasure(tuning, { sound, midi, nextStart, a4 }) {
+function centsMeasure(tuning, { sound, midi, nextStart, a4, whole = true }) {
   const audio = tuning?.audio;
   const source = audio?.samples?.length ? audio.samples : typeof audio?.recording?.extract === 'function' ? audio.recording : null;
   if (!tuning?.cents || !source || !Number.isFinite(midi)) return null;
   return (route) => {
     let memo = remeasured.get(source);
     if (!memo) { memo = new Map(); remeasured.set(source, memo); }
-    const key = `${sound.start}|${sound.end}|${nextStart}|${midi}|${a4}`;
+    const key = `${sound.start}|${sound.end}|${nextStart}|${midi}|${a4}|${whole}`;
     let r = memo.get(key);
     if (r === undefined) {
-      const run = () => { if (!memo.has(key)) memo.set(key, readNote(audio, sound, midi, nextStart, a4)); };
+      const run = () => { if (!memo.has(key)) memo.set(key, readNote(audio, sound, midi, nextStart, a4, whole)); };
       if (tuning.lazy && Array.isArray(tuning.queue)) { tuning.queue.push({ key, run }); return null; }
       run();
       r = memo.get(key);
     }
     if (!r || !Number.isFinite(r.cents)) return null;
     const plusMinus = r.plusMinus * (route === 'rhythm' ? CENTS.rhythmWiden : 1);
-    return plusMinus <= CENTS.limit ? { cents: r.cents, plusMinus } : null;
+    const witnesses = [r.wholeCents, r.partialsCents].filter(Number.isFinite);
+    return plusMinus <= CENTS.limit ? { cents: r.cents, plusMinus, ...(witnesses.length ? { witnesses } : {}) } : null;
   };
+}
+
+// THE SECOND OPINION OUTVOTED (wave 4 scanfix). noteCents also reads the note's whole span at once, by its period
+// (`wholeCents`, per:whole) and by its partials (`partialsCents`, harm:whole). A note-cents colour is not shown where BOTH
+// whole-span readings agree with each other (within CENTS.limit), are more than CENTS.limit from the frames' reading, and give
+// the note another colour. The case: design 2221 (cello), a strip-read D4 at 103.91 s, frames -5.5 c flat (+-3.0), whole +4.9,
+// partials +6.1, SwiftF0 +6.4: the one wrong-way colour on the design scans. MEASURED, narrower than the alternatives (urmp
+// notation, all pieces, route old, note-cents colours 1417): per:whole alone, any colour change -> 28 refused, 25 of them the
+// right colour (unseen coloured 55.4 -> 55.1); its +- widened to the split -> 128 refused (55.4 -> 54.4); both witnesses ->
+// 5 refused (unseen 55.4, unchanged); this rule -> see the scanfix REPORT. A test: tests/note-cents-whole.test.js.
+export function outvoted(m, zone) {
+  const w = m?.witnesses;
+  if (!Array.isArray(w) || w.length < 2 || !Number.isFinite(m.cents)) return false;
+  if (Math.max(...w) - Math.min(...w) > CENTS.limit) return false;
+  return w.every((c) => Math.abs(c - m.cents) > CENTS.limit && zone(c) !== zone(m.cents));
 }
 
 // The heard start of the next printed onset's sound (any sound, as the bench's ioi span): where this note's own sound ends.
@@ -271,8 +287,11 @@ export function judgeNote({
     return { kind, tone: kind, cents: c, printed: printedName, played, why: null, sound, ...extra };
   };
   // the second opinion (CENTS above): only where nothing but the length (or a note heard shorter than written) refuses it
+  // …and not where the same span read whole says otherwise (outvoted, above)
+  const zone = (c) => (Math.abs(c) < goodWithin ? 'good' : c > 0 ? 'sharp' : 'flat');
   const again = (route) => {
     const m = route && measure ? measure(route) : null;
+    if (m && outvoted(m, zone)) return null;
     return m ? colour(m.cents, { source: 'note-cents', plusMinus: m.plusMinus }) : null;
   };
   const heardShort = Number.isFinite(stretch) && stretch < GATE.fits[0];
@@ -329,7 +348,8 @@ export function notationVerdicts({
     out.set(a.scoreNoteId, judgeNote({
       printed: a.score.midi, press, feature: press ? features.get(press.sound) : null, stretch: stretch[k],
       a4, family, lowPart, nearMiss, goodWithin,
-      measure: press?.sound ? centsMeasure(tuning, { sound: press.sound, midi: a.score.midi, nextStart: nextStartOf(k, beats, presses), a4 }) : null,
+      // whole: false on notation: the outvote rule (outvoted) is scan-only; on urmp notation it removed 5 colours, all right
+      measure: press?.sound ? centsMeasure(tuning, { sound: press.sound, midi: a.score.midi, nextStart: nextStartOf(k, beats, presses), a4, whole: false }) : null,
     }));
   });
   return out;

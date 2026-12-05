@@ -118,6 +118,51 @@ describe('noteCents (the call for the display)', () => {
   });
 });
 
+describe('noteCents: the same span read whole (`whole`, wave 4 scanfix)', () => {
+  // design 2221 (cello), a printed D4 on a strip-read scan: the median of the two-period frames read -5.5 c (+-3.0) where
+  // SwiftF0 and the partials say +6..+9; one period estimate over the span read +4.8. The case built here: a D4 played 6 c
+  // sharp while another string (G3) rings on under it. The short frames are pulled flat, the whole span is not.
+  const ringing = () => {
+    const sr = 44100; const x = new Float32Array(Math.round(0.65 * sr));
+    const f = hzOf(62) * 2 ** (6 / 1200); const g = hzOf(55) * 2 ** (-5 / 1200);
+    const a = Math.round(0.1 * sr); const b = a + Math.round(0.25 * sr);
+    for (let i = 0; i < x.length; i++) {
+      const t = i / sr; let v = 0.7 * Math.sin(2 * Math.PI * g * t + 1);
+      if (i >= a && i < b) { const e = Math.min(1, (i - a) / (0.01 * sr)); for (let h = 1; h <= 6; h++) v += (e * Math.sin(2 * Math.PI * f * h * t)) / h; }
+      x[i] = 0.2 * v;
+    }
+    return { x, sr, start: 0.1, end: 0.35 };
+  };
+  it('a note whose short frames are pulled off by a ringing string: the frames read flat, the whole span sharp, as played', () => {
+    const { x, sr, start, end } = ringing();
+    const frames = measureNoteCents(x, sr, { start, end, midi: 62, method: 'per:heard' });
+    const r = noteCents(x, sr, { start, end, midi: 62, engineCents: frames.cents });
+    // the frames' reading is a confident flat one on a note played sharp (the wrong-way colour the verdict refuses)
+    expect(r.cents).toBeLessThan(-5);
+    expect(r.judgeable).toBe(true);
+    // the whole span is on the sharp side, where the note was played
+    expect(r.wholeCents).toBeGreaterThan(3);
+    expect(r.partialsCents).toBeGreaterThan(3);
+    expect(r.split).toBeGreaterThan(5);
+    // 'pm' (measured, not the default): the +- widened to the split, not judgeable at all
+    expect(noteCents(x, sr, { start, end, midi: 62, engineCents: frames.cents, whole: 'pm' }).judgeable).toBe(false);
+    const none = noteCents(x, sr, { start, end, midi: 62, engineCents: frames.cents, whole: false });
+    expect([none.wholeCents, none.partialsCents]).toEqual([null, null]);
+  });
+  it('a clean note keeps its reading and its +- (the two readings agree)', () => {
+    const { x, spans } = play([{ midi: 55, cents: -8, ms: 260 }, { midi: 57, cents: 3, ms: 200 }]);
+    const s = spans[0];
+    const on = noteCents(x, SR, { start: s.start, end: s.start + 0.2, nextStart: spans[1].start, midi: 55, engineCents: -9 });
+    const off = noteCents(x, SR, { start: s.start, end: s.start + 0.2, nextStart: spans[1].start, midi: 55, engineCents: -9, whole: false });
+    expect(on.split).toBeLessThan(1);
+    expect(Math.abs(on.wholeCents + 8)).toBeLessThan(1);
+    expect(Math.abs(on.partialsCents + 8)).toBeLessThan(1);
+    expect(on.cents).toBe(off.cents);
+    expect(on.plusMinus).toBe(off.plusMinus);
+    expect(on.judgeable).toBe(true);
+  });
+});
+
 describe('unionCents (today where today judges, the new reading only where today says too short)', () => {
   const good = { cents: -7, plusMinus: 3 };
   it("keeps today's verdict wherever today's gate judges, and never measures again there", () => {
