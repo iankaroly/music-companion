@@ -251,9 +251,10 @@ describe('a scanned page with the hybrid (scan aligner option)', () => {
     const unjudged = (clicks, take) => take.filter((n, i) => !pressSound(clicks[i], take, { paired: n })).length;
     // NONE IS LEFT. At 0.1 s the first note was placed 93 ms late (the first frame's centre: the audio cannot say earlier), in
     // the silence after its own 90 ms sound, and a press there played the next note; scan-clicks.js beforeFirstFrame gives it
-    // its sound's start (wave 4; the hybrid's route only: the path with jumps, not a default, keeps its one ring at 0.1 s).
+    // its sound's start (wave 4). The path with jumps kept that one ring at 0.1 s until it became the default on pages the
+    // strip reader read (16a9194: scan-review-check's fast take, ring 0, no tone); it takes the same rule now (scanfix).
     // 'late' did it too, but cost real takes.
-    const allowed = { hybrid: {}, jumps: { 0.1: 1 } };
+    const allowed = { hybrid: {}, jumps: {} };
     for (const [step, dur] of [[0.1, 0.09], [0.125, 0.11], [0.15, 0.14], [0.2, 0.18], [0.2, 0.2], [0.4, 0.38]]) {
       const take = tune.map((midi, i) => ({ midi, start: step * i, end: step * i + dur, cents: 0 }));
       const samples = new Float32Array(Math.ceil(SR * (step * tune.length + 1)));
@@ -280,7 +281,7 @@ describe('a scanned page with the hybrid (scan aligner option)', () => {
         expect(now.map((c) => c?.start)).toEqual(was.map((c) => c?.start));
       }
       // without 'reach' (the previous default, keep 'repeat') more rings of each tempo had no verdict
-      expect(before, `keep 'repeat' at ${step} s`).toBeGreaterThan(2 * (allowed.jumps[step] ?? 0));
+      expect(before, `keep 'repeat' at ${step} s`).toBeGreaterThan(step === 0.1 ? 2 : 0); // as before the jumps allowance went
     }
   });
 

@@ -423,7 +423,12 @@ function repeatsKept(spans, rows, sounds, guess, back) {
     const [a, b] = [sounds[j], sounds[i]];
     if (a.midi !== b.midi || a.end - a.start < MIN_SOUND || b.end - b.start < MIN_SOUND || a.end > b.start + SAME_SOUND) continue;
     if (!(rows[k - 1].start >= a.start - NEAR && rows[k - 1].start < a.end && rows[k - 1].start <= rows[k].start)) continue;
-    if (rows[k].start >= a.start - SAME_SOUND && rows[k].start < b.start) rows[k] = back(k);
+    // …or a little INTO its own sound: the repeats option (gap-path.js `repeats`, on in every scan route since wave 4) puts a
+    // repeated note on its re-attack, a few ms after the segmenter's start of the same sound (the trace's window is two
+    // periods long: 8 ms on the browser check's B3s). Two readings of one re-attack that agree are not a guess; before this
+    // the rule missed them, so a repeat the segmenter heard as its own sound was pressed as a guess and its ring said
+    // 'place a guess' instead of judging the note (scan-review-check: 'not judged, and why', ring 11, after 6649944).
+    if (rows[k].start >= a.start - SAME_SOUND && rows[k].start < b.start + NEAR) rows[k] = back(k);
   }
 }
 
@@ -491,6 +496,9 @@ const nextToBegin = (sounds, t, start) => sounds?.length > 0
 // the hybrid; the clean-tone unit test's one allowed ring). A guess at or before the first frame's centre whose paired
 // sound began earlier is that sound: its start, still a guess. Nowhere else does a time move. Real design takes start
 // later than this (0 heads changed, design e2e).
+// THE PATH WITH JUMPS TOO (jumpsOfPack, wave 4 scanfix): it became the default on pages the strip reader read (16a9194),
+// its frames are the gap path's, and the browser check's fast take lost ring 0 the same way (0.093 s, after its 0.09 s
+// sound). Heads with one time only; a head played more than once keeps its times.
 function beforeFirstFrame(heard, rows) {
   for (const [k, row] of rows.entries()) {
     const span = heard[k];
@@ -678,6 +686,13 @@ function jumpsOfPack(pack) {
       const span = firstSpan(i);
       return { start: span.start, estimated: !(old?.[i] && !old[i].estimated && Math.abs(old[i].start - span.start) < SAME_SOUND) };
     });
+    one.forEach((c, i) => { if (c) out[i] = c; });
+  }
+  // the first half frame of the take, as under the hybrid (beforeFirstFrame): the path's frames are the same 186 ms
+  if (placed) {
+    const firstSpan = (i) => pack.spans.find((sp) => sp.headIndex === i) ?? null;
+    const one = out.map((c) => (c && !c.times ? c : null));
+    beforeFirstFrame(one.map((c, i) => (c ? firstSpan(i) : null)), one);
     one.forEach((c, i) => { if (c) out[i] = c; });
   }
   if (options.order !== false) guessesInOrder(out, heads);

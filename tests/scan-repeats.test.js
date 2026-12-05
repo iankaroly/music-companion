@@ -100,3 +100,38 @@ describe('repeats are on in the scan routes (SCAN_REPEATS), off in the notation 
     }
   });
 });
+
+// A REPEAT THE SEGMENTER HEARD AS ITS OWN SOUND IS NOT A GUESS (wave 4 scanfix). With repeats on, the gap path puts each
+// repeat on its re-attack, a few ms INTO the sound the segmenter heard begin there (the trace window is two periods long);
+// scan-clicks.js 'repeat' gave a repeat its own sound only from inside the sound BEFORE, so these presses stayed guesses
+// and the ring said 'its place in the recording is a guess' instead of judging the note (tools/scan-review-check.mjs, the
+// review's 0.2 s take: ring 11, a B3 after a B3, under the strip pages' default 'jumps' after 6649944).
+describe('a repeat heard as its own sound, on the scan routes with repeats on', () => {
+  it('is pressed at its own sound\'s start, as a sure press, under every scan choice', async () => {
+    const { pressSound } = await import('../src/analysis/note-verdict.js');
+    const tune = [57, 59, 59, 59, 59, 59, 57, 54, 55, 57, 59, 60, 62, 59, 59, 59, 59, 57, 55, 54, 52, 55, 57, 59];
+    const played = tune.map((midi, i) => ({ midi, start: 0.3 + 0.2 * i, end: 0.3 + 0.2 * i + 0.18, cents: 0 }));
+    const samples = new Float32Array(RATE * 6);
+    for (const n of played) {
+      const a = Math.floor(n.start * RATE); const b = Math.floor(n.end * RATE);
+      for (let i = a; i < b; i++) {
+        const t = (i - a) / RATE; let v = 0;
+        for (let h = 1; h <= 4; h++) v += Math.sin(2 * Math.PI * hz(n.midi) * h * i / RATE) / h;
+        samples[i] += 0.2 * Math.min(1, t / 0.01) * Math.exp(-t * 2) * v;
+      }
+    }
+    const heads = tune.map((midi, i) => ({ page: 0, staff: Math.floor(i / 12), x: 0.05 + (i % 12) * 0.07, y: 0.2, space: 0.01, aspect: 1, midi, matchMidi: midi }));
+    const pairing = pairNotes(heads, played, { match: 'path' });
+    const bridge = syncTake({ heads, played, pairing });
+    const repeated = [2, 3, 4, 5, 14, 15, 16];
+    for (const id of Object.keys(SCAN_ALIGNERS)) {
+      expect(SCAN_ALIGNERS[id][SCAN_ALIGNERS[id].aligner]?.repeats, id).toBe(SCAN_REPEATS);
+      const clicks = scanClicks({ heads, bridge, pairing, options: { ...SCAN_ALIGNERS[id], audio: { samples, sampleRate: RATE }, heard: played } });
+      const guessed = repeated.filter((i) => {
+        const press = pressSound(clicks[i], played, { paired: played[i] });
+        return !(press?.sure && press.sound === played[i]);
+      });
+      expect(guessed, `${id}: repeats pressed as guesses`).toEqual([]);
+    }
+  });
+});
