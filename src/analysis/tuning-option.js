@@ -6,7 +6,6 @@
 //             own audio (note-pitch.js noteCents) and coloured when that reading's own +- is small (note-verdict.js CENTS)
 //   cents+a2  both
 // The default is flipped only on the unseen half of the design data (~/data/sync-bench/wave4/tunewire/REPORT.md).
-import { samplesOf } from './aligner-option.js';
 
 const KEY = 'tuning';
 export const TUNINGS = Object.freeze({
@@ -40,15 +39,13 @@ export function saveTuning(id, storage = globalThis.localStorage) {
   return value;
 }
 
-// What the verdicts take as `tuning`: { a2, cents, audio }, or null where the choice is 'today'. The take's audio is read back
-// (once per take, aligner-option.js samplesOf) only where the choice measures notes again.
+// What the verdicts take as `tuning`: { a2, cents, audio, lazy, queue }, or null where the choice is 'today'. Where notes are
+// measured again, `audio` holds the RECORDING, not a copy of it: each note reads only its own window (note-verdict.js readNote),
+// and `lazy` + `queue` leave the first paint on today's verdicts while ui/tuning-refine.js measures the rest.
 export function tuningFor(recording, id = loadTuning()) {
   const t = TUNINGS[known(id)];
   if (!t.a2 && !t.cents) return null;
-  let audio = null;
-  if (t.cents && typeof recording?.extract === 'function') {
-    const samples = samplesOf(recording);
-    if (samples?.length) audio = { samples, sampleRate: recording.sampleRate };
-  }
-  return { a2: t.a2, cents: t.cents && !!audio, audio };
+  const readable = t.cents && typeof recording?.extract === 'function' && recording.duration > 0;
+  if (!t.cents) return { a2: t.a2, cents: false, audio: null };
+  return { a2: t.a2, cents: !!readable, audio: readable ? { recording, sampleRate: recording.sampleRate } : null, lazy: true, queue: [] };
 }

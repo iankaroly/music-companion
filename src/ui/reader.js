@@ -26,6 +26,7 @@
 // chrome. Pinching, panning and rubber-banding a page of music while trying to
 // read it is the failure mode this whole screen exists to avoid.
 
+import { refineTuning } from '../analysis/tuning-refine.js';
 import { showScore, indexNoteheads, paintTake } from './score-view.js';
 import { saying } from './why.js';
 import { followPlayback, playTakeFrom, takeIsPlaying, toggleTakePlayback } from './report.js';
@@ -7551,11 +7552,16 @@ function clicksSoonOf(state) {
     if (scanPair !== state) return;
     state.clicks = clicks;
     // the rings' verdicts, from the same press times (note-verdict.js): one source of truth per note, as the review
-    state.verdicts = scanVerdicts({
+    const judge = () => scanVerdicts({
       heads: state.heads, marks: state.pairing?.marks ?? [], clicks, played: state.played, readings: take?.readings ?? null,
       a4: take?.a4 ?? 440, family: instrument()?.id ?? null, octaveShift: state.pairing?.octaveShift ?? 0,
       goodWithin: intonationBounds().good, tuning: take?.tuning ?? null,
     });
+    state.verdicts = judge();
+    // the second opinion on the notes the gate refused comes after this paint, in slices (analysis/tuning-refine.js)
+    if (take?.tuning?.lazy) {
+      refineTuning(take.tuning, () => { state.verdicts = judge(); redraw(); }, { alive: () => scanPair === state });
+    }
     state.turns = createPressTurns();
     dropDryInk();
     redraw();

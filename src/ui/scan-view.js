@@ -21,6 +21,7 @@
 // without knowing which kind of score they are looking at, and none of it had
 // to be written twice.
 
+import { refineTuning } from '../analysis/tuning-refine.js';
 import { openPaper } from './paper.js';
 import { notesInOrder } from '../analysis/scan-read.js';
 import { pitchOf } from '../analysis/scan-notes.js';
@@ -1399,6 +1400,8 @@ export async function showScanScore(container, {
       dot.setAttribute('aria-label', `note ${dot.dataset.ring}, ${said.replace(' · ', ', ')}${plays > 1 ? `, played ${plays} times` : ''}`);
     }
     fillMarksLine();
+    // the second opinion on the notes the gate refused comes after this paint, in slices (analysis/tuning-refine.js)
+    if (tuning?.lazy) refineTuning(tuning, () => judgeRings(found), { alive: () => !gone });
     // …and the same verdicts to the review beside the page (report.js, pitch-chart.js), so its graph and close-up
     // colour each sound as the rings do. Only the review's page publishes: it is the one with a take to play.
     if (play && verdicts.size) publishPageVerdicts(verdicts);

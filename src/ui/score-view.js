@@ -12,6 +12,7 @@
 // taken; the tuner, the metronome and the offline shell must not pay for a
 // feature they don't open.
 
+import { refineTuning } from '../analysis/tuning-refine.js';
 import { palette } from './theme.js';
 import { intonationBounds } from './chart-utils.js';
 import { midiToName } from '../analysis/note-utils.js';
@@ -476,6 +477,11 @@ export function paint(view, {
     family: family ?? instrument()?.id ?? null, goodWithin: intonationBounds().good, tuning,
   });
   view.verdicts = verdicts;
+  // the second opinion on the notes the gate refused is measured after this paint, in slices, and the page is painted again
+  if (tuning?.lazy) {
+    const mine = view.last;
+    refineTuning(tuning, () => paint(view, mine), { alive: () => view.last === mine && page.isConnected });
+  }
   // …and handed to the review beside the page (report.js, pitch-chart.js), so the graph and the close-up colour each
   // sound as the page does. Only the review's own page publishes (it is the one with a picker); the reader paints the
   // same take without one.

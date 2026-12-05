@@ -161,3 +161,18 @@ describe('the stored choice', () => {
     expect(tuningFor({ duration: 1 }, 'cents').cents).toBe(false);
   });
 });
+
+describe('a note read from its own window of the recording', () => {
+  it('gives the verdicts of the whole-take read (real audio)', () => {
+    const t = trill(0.1, 0.09);
+    const rec = { duration: 0.3 + 10 * 0.1 + 0.3, sampleRate: RATE, extract: (a, b) => t.audio.samples.slice(Math.max(0, Math.floor(a * RATE)), Math.ceil(b * RATE)) };
+    const whole = notationVerdicts({ attempts: t.attempts, clicks: t.clicks, heard: t.take, readings: t.readings, tuning: { cents: true, audio: t.audio } });
+    const window = notationVerdicts({ attempts: t.attempts, clicks: t.clicks, heard: t.take, readings: t.readings, tuning: { cents: true, audio: { recording: rec, sampleRate: RATE } } });
+    let compared = 0;
+    for (const [id, w] of whole) {
+      expect(window.get(id).kind).toBe(w.kind);
+      if (Number.isFinite(w.cents)) { expect(Math.abs(window.get(id).cents - w.cents)).toBeLessThan(0.5); compared += 1; }
+    }
+    expect(compared).toBeGreaterThanOrEqual(5);
+  });
+});

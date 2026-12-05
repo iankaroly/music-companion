@@ -119,6 +119,8 @@ async function notation(width, height, aligner) {
     onScoreTabShown();
     const view = await score.renderScoreTab();
     window.__view = view;
+    // the second opinion is measured after the first paint, in slices (analysis/tuning-refine.js): wait for its repaint
+    for (let i = 0; i < 500 && view.last?.tuning?.cancel; i++) await new Promise((r) => setTimeout(r, 20));
     window.__playedNotes = played; window.__readings = readings;
     window.__played = [...played].sort((x, y) => x.start - y.start).map((n) => n.start);
     const byId = new Map(parsed.map((n) => [n.id ?? n.scoreNoteId, n]));

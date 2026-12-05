@@ -61,18 +61,36 @@ export const GATE = Object.freeze({
 //             92.1 % (odd pieces, unseen).
 export const CENTS = Object.freeze({ limit: 5, rhythmWiden: 1.25 });
 
-const remeasured = new WeakMap();   // samples -> Map of readings, so a repaint (a pin, an undo) does not measure a note again
+const remeasured = new WeakMap();   // samples (or the recording) -> Map of readings, so a repaint (a pin, an undo) does not measure a note again
+const MARGIN = 0.1;                 // seconds of audio read either side of the span a note is measured on
+// The audio a reading is taken from. `audio.samples` (a bench: the whole take, absolute times) or `audio.recording` (the app:
+// an audio/recording.js Recorder, read back ONLY for the window of the note, never the whole take: ~115 MB for 600 s at 48 kHz).
+function readNote(audio, sound, midi, nextStart, a4) {
+  const base = { midi, a4, engineCents: centsFrom(sound, midi) };
+  if (audio.samples?.length) return noteCents(audio.samples, audio.sampleRate, { start: sound.start, end: sound.end, nextStart, ...base }) ?? null;
+  const span = Number.isFinite(nextStart) && nextStart > sound.start + 0.02 ? Math.min(nextStart, sound.start + 4) : sound.end;
+  const from = Math.max(0, sound.start - MARGIN);
+  const window = audio.recording.extract(from, Math.max(sound.end, span) + MARGIN);
+  if (!window?.length) return null;
+  return noteCents(window, audio.sampleRate, { start: sound.start - from, end: sound.end - from, nextStart: Number.isFinite(nextStart) ? nextStart - from : null, ...base }) ?? null;
+}
+// `tuning.lazy` (the app's first paint): a note not measured yet is NOT measured now. It is handed to `tuning.queue` and stays grey
+// as today; analysis/tuning-refine.js measures the queue in small slices and paints again (5.1 ms a note, measured: a long take with
+// many refused notes froze the first paint for seconds).
 function centsMeasure(tuning, { sound, midi, nextStart, a4 }) {
   const audio = tuning?.audio;
-  if (!tuning?.cents || !audio?.samples?.length || !Number.isFinite(midi)) return null;
+  const source = audio?.samples?.length ? audio.samples : typeof audio?.recording?.extract === 'function' ? audio.recording : null;
+  if (!tuning?.cents || !source || !Number.isFinite(midi)) return null;
   return (route) => {
-    let memo = remeasured.get(audio.samples);
-    if (!memo) { memo = new Map(); remeasured.set(audio.samples, memo); }
+    let memo = remeasured.get(source);
+    if (!memo) { memo = new Map(); remeasured.set(source, memo); }
     const key = `${sound.start}|${sound.end}|${nextStart}|${midi}|${a4}`;
     let r = memo.get(key);
     if (r === undefined) {
-      r = noteCents(audio.samples, audio.sampleRate, { start: sound.start, end: sound.end, nextStart, midi, a4, engineCents: centsFrom(sound, midi) }) ?? null;
-      memo.set(key, r);
+      const run = () => { if (!memo.has(key)) memo.set(key, readNote(audio, sound, midi, nextStart, a4)); };
+      if (tuning.lazy && Array.isArray(tuning.queue)) { tuning.queue.push({ key, run }); return null; }
+      run();
+      r = memo.get(key);
     }
     if (!r || !Number.isFinite(r.cents)) return null;
     const plusMinus = r.plusMinus * (route === 'rhythm' ? CENTS.rhythmWiden : 1);
