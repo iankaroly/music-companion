@@ -894,7 +894,16 @@ export function clicksFromAlignment(attempts, options) {
     // vouches for nothing it estimated; the hybrid vouches (`sure`) for a gap note whose pitch's evidence rose at
     // the solved start. A heard, unpinned note is trusted as before.
     const uncertain = estimated && refined[k].sure !== true;
-    out.set(a.scoreNoteId, { start: refined[k].start, estimated, uncertain, pinned: pinned.has(k) });
+    const click = { start: refined[k].start, estimated, uncertain, pinned: pinned.has(k) };
+    // THE SOUND A GUESS PLAYS INTO, under 'hybrid' as under 'jumps' above (and scan-clicks.js 'reach' on a scanned page): the gap
+    // path places a note on 186 ms frames, and a note entering from silence (whose anchor its confirm refused) comes out up to
+    // half a frame BEFORE the sound the pairing gave it. Without `toward` that press had no verdict at all: the octave of the
+    // browser check (tuning-display-check.mjs, TUNING=cents ALIGNERS=hybrid) sat 78 ms before its G5, so no '8ve' on the page
+    // and its tile spoke cents. The time does not move.
+    const paired = a.played;
+    if (options?.aligner === 'hybrid' && estimated && Number.isFinite(paired?.start) && click.start < paired.start - SAME_START
+      && paired.start - click.start <= REACH) click.toward = paired.start;
+    out.set(a.scoreNoteId, click);
   });
   return out;
 }

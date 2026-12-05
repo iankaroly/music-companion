@@ -43,7 +43,7 @@ export function saveAligner(id, storage = globalThis.localStorage) {
 // The recording is read back once per take (and length: a take still growing is read again), as the scan route below:
 // every paint (a pin, an undo, a resize) asked for a fresh copy of the whole take (wave 3 code review 3).
 const copies = new WeakMap();
-function samplesOf(recording) {
+export function samplesOf(recording) {
   const kept = copies.get(recording);
   if (kept && kept.duration === recording.duration) return kept.samples;
   const samples = recording.extract(0, recording.duration);

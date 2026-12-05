@@ -21,6 +21,7 @@
 // without knowing which kind of score they are looking at, and none of it had
 // to be written twice.
 
+import { refineTuning } from '../analysis/tuning-refine.js';
 import { openPaper } from './paper.js';
 import { notesInOrder } from '../analysis/scan-read.js';
 import { pitchOf } from '../analysis/scan-notes.js';
@@ -931,7 +932,7 @@ function silentMarkers(layer, heads, indices) {
 // this file is read by node and that one is wound round the page. Without it
 // the page is a picture with rings on it, as it was.
 export async function showScanScore(container, {
-  payload, layout, notes, play = null, readings = null, a4 = 440, family = null, clickOptions = null,
+  payload, layout, notes, play = null, readings = null, a4 = 440, family = null, clickOptions = null, tuning = null,
 } = {}) {
   const played = notes ?? [];
   const heads = headsOf(layout);
@@ -1387,7 +1388,7 @@ export async function showScanScore(container, {
   function judgeRings(found) {
     verdicts = scanVerdicts({
       heads, marks: pairing.marks, clicks: found, played, readings, a4: reference,
-      family: family ?? instrument()?.id ?? null, octaveShift: pairing.octaveShift ?? 0, goodWithin: intonationBounds().good,
+      family: family ?? instrument()?.id ?? null, octaveShift: pairing.octaveShift ?? 0, goodWithin: intonationBounds().good, tuning,
     });
     for (const dot of nodes) {
       const v = verdicts.get(Number(dot.dataset.at));
@@ -1399,6 +1400,8 @@ export async function showScanScore(container, {
       dot.setAttribute('aria-label', `note ${dot.dataset.ring}, ${said.replace(' · ', ', ')}${plays > 1 ? `, played ${plays} times` : ''}`);
     }
     fillMarksLine();
+    // the second opinion on the notes the gate refused comes after this paint, in slices (analysis/tuning-refine.js)
+    if (tuning?.lazy) refineTuning(tuning, () => judgeRings(found), { alive: () => !gone });
     // …and the same verdicts to the review beside the page (report.js, pitch-chart.js), so its graph and close-up
     // colour each sound as the rings do. Only the review's page publishes: it is the one with a take to play.
     if (play && verdicts.size) publishPageVerdicts(verdicts);

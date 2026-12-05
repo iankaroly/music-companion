@@ -12,6 +12,7 @@
 // taken; the tuner, the metronome and the offline shell must not pay for a
 // feature they don't open.
 
+import { refineTuning } from '../analysis/tuning-refine.js';
 import { palette } from './theme.js';
 import { intonationBounds } from './chart-utils.js';
 import { midiToName } from '../analysis/note-utils.js';
@@ -414,6 +415,7 @@ export function paintTake(view, take) {
   return paint(view, {
     aligned: take.aligned, timing: take.timing, landings: take.landings, readings: take.readings, a4: take.a4, nearMiss: take.nearMiss,
     clickOptions: take.clickOptions ?? null,
+    tuning: take.tuning ?? null,
     pins: take.pins ?? null,
   });
 }
@@ -422,11 +424,11 @@ export function paintTake(view, take) {
 // has no concept of over the top.
 export function paint(view, {
   aligned, timing = null, landings = null, onPickNote = null, comparison = null, clickOptions = null,
-  pins = null, onFixNote = null, readings = null, a4 = 440, nearMiss = false, family = null,
+  pins = null, onFixNote = null, readings = null, a4 = 440, nearMiss = false, family = null, tuning = null,
 } = {}) {
   const colours = palette();
   const { map, page } = view;
-  view.last = { aligned, timing, landings, onPickNote, comparison, clickOptions, pins, onFixNote, readings, a4, nearMiss, family };
+  view.last = { aligned, timing, landings, onPickNote, comparison, clickOptions, pins, onFixNote, readings, a4, nearMiss, family, tuning };
   // One overlay per engraved page, so a mark lands on the page its notehead is
   // drawn on. With the music running on endlessly there is exactly one.
   for (const layer of page.querySelectorAll('.score-overlay')) layer.replaceChildren();
@@ -472,9 +474,14 @@ export function paint(view, {
     .filter((n) => Number.isFinite(n?.start)).sort((a, b) => a.start - b.start);
   const verdicts = notationVerdicts({
     attempts: aligned?.attempts, clicks, heard, readings, a4, nearMiss,
-    family: family ?? instrument()?.id ?? null, goodWithin: intonationBounds().good,
+    family: family ?? instrument()?.id ?? null, goodWithin: intonationBounds().good, tuning,
   });
   view.verdicts = verdicts;
+  // the second opinion on the notes the gate refused is measured after this paint, in slices, and the page is painted again
+  if (tuning?.lazy) {
+    const mine = view.last;
+    refineTuning(tuning, () => paint(view, mine), { alive: () => view.last === mine && page.isConnected });
+  }
   // …and handed to the review beside the page (report.js, pitch-chart.js), so the graph and the close-up colour each
   // sound as the page does. Only the review's own page publishes (it is the one with a picker); the reader paints the
   // same take without one.
