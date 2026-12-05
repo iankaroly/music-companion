@@ -361,6 +361,23 @@ export function columnsOf(heads) {
   return at;
 }
 
+// WHOSE NAME A SCANNED NOTE CARRIES, AND WHETHER IT IS SURE ENOUGH TO JUDGE THE NOTE BY (scan-read.js notesInOrder `nameFrom`).
+// Measured on the design pages 2217-2222 (wave 4 gaps, ~/data/sync-bench/wave4/scan-cents/REPORT.md), name right / names given,
+// sure heads: the strip reader 99.8-99.9 % on vector, raster, photo-soft, photo and the suite; the app's own reading of
+// clef, key and step 57-74 %, and 50-75 % of the 'wrong note' marks it gave were on a note it had misnamed. So:
+//   'strips'  the strip reader named it: sure, unless the reader itself was unsure of that note (`nameConfidence`, the
+//             probability of its token) below NAMES.stripsSure;
+//   'shapes'  the app's own reading (a page the strip reader did not read: a stored 'shapes' choice, its fallback offline or
+//             on a small phone, a layout stored before it): a guess, grey 'name a guess', never coloured nor called wrong;
+//   none      a head handed in by hand (a bench, a test): its name as given.
+export const NAMES = Object.freeze({ stripsSure: 0.9, shapes: false });
+export function trustedName(head) {
+  if (!Number.isFinite(head?.midi)) return false;
+  if (head.nameFrom === 'shapes') return NAMES.shapes;
+  if (head.nameFrom === 'strips' && Number.isFinite(head.nameConfidence)) return head.nameConfidence >= NAMES.stripsSure;
+  return true;
+}
+
 /**
  * Every ringed head of a scanned page (ui/scan-view.js). `marks` = the pairing's marks ({ headIndex, note, estimated }),
  * `clicks` = one entry per head from the click route (clickTimesOfPasses: { start, estimated, times }) or null,
@@ -379,7 +396,7 @@ export function scanVerdicts({
   }
   const features = soundFeatures(played, readings, a4);
   const shift = Number.isFinite(octaveShift) ? octaveShift : 0;
-  const sureName = (i) => Number.isFinite(heads[i]?.midi) && !(byHead.get(i) ?? []).some((m) => m.estimated);
+  const sureName = (i) => trustedName(heads[i]) && !(byHead.get(i) ?? []).some((m) => m.estimated);
   const lowPart = isLowPart(heads.filter((h, i) => sureName(i)).map((h) => h.midi), family);
   const presses = heads.map((h, i) => {
     const all = byHead.get(i);
