@@ -32,7 +32,7 @@ import { followPlayback, playTakeFrom, takeIsPlaying, toggleTakePlayback } from 
 import { openPaper, keepSpare, dropSpares } from './paper.js';
 import { bandsOfPage } from './bands.js';
 import { headsOf, pairNotes } from './scan-view.js';
-import { loadPairing } from '../analysis/aligner-option.js';
+import { pairingOptions } from '../analysis/aligner-option.js';
 import { parseScore } from '../analysis/musicxml.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { syncTake } from '../analysis/scan-sync.js';
@@ -7349,7 +7349,7 @@ function buildScanPairing(raw) {
     return noPairing('Nothing in that take could be given a pitch, so there is nothing'
       + ' to mark onto the page.', heads, played);
   }
-  const pairing = pairNotes(heads, played, { match: loadPairing() });
+  const pairing = pairNotes(heads, played, pairingOptions());
   const bridge = syncTake({ heads, played, pairing });
   // RULE 3. pairNotes refuses when findStart cannot say where the take begins,
   // and the refusal is CARRIED rather than repaired: falling back to counting

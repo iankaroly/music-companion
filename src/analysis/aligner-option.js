@@ -69,7 +69,18 @@ const PAIRING = 'pairing';
 // pages (e2e 2217-2222: right note 0 on every page kind) and accepted 40 of 234 wrong loops; 'path' accepts the whole takes
 // and refuses every wrong and foreign take, and costs practice loops and takes under ~80 notes (scan-times-check).
 export const DEFAULT_PAIRING = 'path';
-const pairingKnown = (id) => (id === 'path' || id === 'path+loops' || id === 'old' ? id : DEFAULT_PAIRING);
+// What each choice hands pairNotes (scan-view.js). 'path+scraps' (tempo track, not the default): the path, and a second path
+// where a sound much shorter than the take's own notes costs that much less to leave out (scan-match.js `fragment`), taken
+// only where the first refused the take or was judged with a smaller margin (`fragmentPick: 'margin'`): a slow take hears more scraps.
+// 'path+loops' (loops track, not the default): the path, and where it refuses, one pass judged as a practice loop or short take
+// (scan-match.js judgeOnePass; pairNotes reads the match id).
+export const PAIRINGS = Object.freeze({
+  old: Object.freeze({ match: 'old' }),
+  path: Object.freeze({ match: 'path' }),
+  'path+loops': Object.freeze({ match: 'path+loops' }),
+  'path+scraps': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin' }),
+});
+const pairingKnown = (id) => (Object.hasOwn(PAIRINGS, id) ? id : DEFAULT_PAIRING);
 
 export function loadPairing(storage = globalThis.localStorage) {
   try {
@@ -77,6 +88,11 @@ export function loadPairing(storage = globalThis.localStorage) {
   } catch {
     return DEFAULT_PAIRING;
   }
+}
+
+// The options pairNotes takes for the stored choice (a fresh object each time).
+export function pairingOptions(id = loadPairing()) {
+  return { ...PAIRINGS[pairingKnown(id)] };
 }
 
 export function savePairing(id, storage = globalThis.localStorage) {
@@ -166,19 +182,31 @@ export function saveScanAligner(id, storage = globalThis.localStorage) {
 // the recording cannot be read back. The caller adds `heard` (the take's notes: the path with jumps listens with them).
 // One read of the recording per take and choice, so the review and the reader ask the one question (ui/scan-times.js
 // knows a take by its samples).
+// THE SLOW-TAKE CHOICE ALSO GIVES THE AUDIO PATH ITS ROOM (tempo track): with the pairing 'path+scraps' the gaps between
+// a take's sure notes may move as far as `bandBeats` of the take's own beats, not only a flat 3 s (gap-path.js), in the
+// hybrid and in the path with jumps alike. Any other pairing: the options exactly as before.
+export const SCAN_GAP_BY_PAIRING = Object.freeze({ 'path+scraps': Object.freeze({ bandBeats: 8 }) }); // 8 over 4: x0.5 photo hybrid 69.8 vs 68.4, plain within 0.3
+function withGap(chosen, gap) {
+  if (!gap) return { ...chosen };
+  return chosen.aligner === 'jumps'
+    ? { ...chosen, jumps: { ...(chosen.jumps ?? {}), gap: { ...(chosen.jumps?.gap ?? {}), ...gap } } }
+    : { ...chosen, hybrid: { ...(chosen.hybrid ?? {}), ...gap } };
+}
+
 const extracted = new WeakMap();
-export function scanClickOptionsFor(recording, choice = loadScanAligner()) {
+export function scanClickOptionsFor(recording, choice = loadScanAligner(), pairing = loadPairing()) {
   const id = scanKnown(choice);
   if (id === 'old' || typeof recording?.extract !== 'function') return null;
+  const gap = SCAN_GAP_BY_PAIRING[pairingKnown(pairing)] ?? null;
   const kept = extracted.get(recording);
-  if (kept?.id === id) return kept.options;
+  if (kept?.id === id && kept.gap === gap) return kept.options;
   const samples = recording.extract(0, recording.duration);
   if (!samples?.length) return null;
-  const options = { ...SCAN_ALIGNERS[id], audio: { samples, sampleRate: recording.sampleRate } };
-  extracted.set(recording, { id, options });
+  const options = { ...withGap(SCAN_ALIGNERS[id], gap), audio: { samples, sampleRate: recording.sampleRate } };
+  extracted.set(recording, { id, gap, options });
   return options;
 }
 
 /** scanClickOptionsFor with the choice for these pages: the stored one, else the default of the reader that read them. */
 export const scanClickOptionsForPages = (recording, layout, storage = globalThis.localStorage) =>
-  scanClickOptionsFor(recording, loadScanAligner(storage, layout));
+  scanClickOptionsFor(recording, loadScanAligner(storage, layout), loadPairing(storage));

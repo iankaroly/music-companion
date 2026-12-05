@@ -33,7 +33,7 @@ import { findStart } from '../analysis/scan-align.js';
 import { alignScore } from '../analysis/align-score.js';
 import { syncTake } from '../analysis/scan-sync.js';
 import { matchTake } from '../analysis/scan-match.js';
-import { loadPairing } from '../analysis/aligner-option.js';
+import { pairingOptions } from '../analysis/aligner-option.js';
 import { clicksSoon } from './scan-times.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { stopWrittenPitch } from '../audio/written-pitch.js';
@@ -935,7 +935,7 @@ export async function showScanScore(container, {
 } = {}) {
   const played = notes ?? [];
   const heads = headsOf(layout);
-  const pairing = pairNotes(heads, played, { match: loadPairing() });
+  const pairing = pairNotes(heads, played, pairingOptions());
   // Which notehead sounded when, in recording seconds — see scan-sync.js. It
   // does not align anything: it joins the pairing that has just been made to
   // the seconds the segmenter measured, and it answers null wherever there is
