@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { NOT_FOUND, FIND_FAILED, NAME_GUESS, NAME_UNREAD, PLACE_GUESS, BOTH_GUESS, createNoteKeys, createPressTurns, headLabel, nearestHead, oncePerHead, pillWords, pressReach, sayAt } from '../src/ui/note-press.js';
+import { readFileSync } from 'node:fs';
+import { NOT_FOUND, NO_RECORDING, FINDING, FIND_FAILED, NAME_GUESS, NAME_UNREAD, PLACE_GUESS, BOTH_GUESS, createNoteKeys, createPressTurns, headLabel, nearestHead, oncePerHead, pillWords, pressReach, sayAt } from '../src/ui/note-press.js';
 import { judgeNote } from '../src/analysis/note-verdict.js';
 
 const row = (n, gap) => Array.from({ length: n }, (_, at) => ({ at, x: 100 + at * gap, y: 50, timed: true }));
@@ -109,6 +110,60 @@ describe('on the page', () => {
     vi.unstubAllGlobals();
   });
 
+  // wave 3 codefix review 2: only seenRows keeps this pill on the screen (the reach alone would put it at 479, 21 px above)
+  it('seenRows alone: a pill whose plain place is above the screen goes under the line instead', () => {
+    vi.stubGlobal('innerHeight', 844);
+    const host = fakeElement();
+    host.clientHeight = 1400;
+    host.getBoundingClientRect = () => ({ top: -500, bottom: 900, height: 1400, left: 0, right: 390, width: 390 });
+    const clear = { band: { top: 505, bottom: 535 }, obstacles: [] };   // on the screen at 5-35: no room above it
+    const pill = sayAt(host, 'D2? · name a guess', 200, 520, { clear });
+    expect(Number.parseFloat(pill.style.top)).toBeGreaterThanOrEqual(502);
+    expect(Number.parseFloat(pill.style.top)).toBeGreaterThanOrEqual(535);   // and so under the line, not on it
+    vi.unstubAllGlobals();
+  });
+
+  // wave 3 codefix review 2: at 390 the floating tab bar covers the bottom of the screen
+  it('does not stand under the floating tab bar for a note near the bottom of the screen', () => {
+    vi.stubGlobal('innerHeight', 844);
+    vi.stubGlobal('document', { createElement: fakeElement, activeElement: null, querySelector: (q) => (q === 'nav[role="tablist"]' ? { getBoundingClientRect: () => ({ top: 704, height: 140 }) } : null) });
+    const host = fakeElement();
+    host.clientHeight = 1400;
+    host.getBoundingClientRect = () => ({ top: 0, bottom: 1400, height: 1400, left: 0, right: 390, width: 390 });
+    // the line at 660-690, heads filling the strip above it: the plain place under it (696-716) would cross the dock's top at 704
+    const clear = { band: { top: 660, bottom: 690 }, obstacles: [{ left: 0, top: 628, right: 390, bottom: 654 }] };
+    const pill = sayAt(host, 'E4 · place a guess', 200, 675, { clear });
+    expect(Number.parseFloat(pill.style.top) + 20).toBeLessThanOrEqual(704);
+    vi.unstubAllGlobals();
+  });
+
+  // wave 3 codefix review 2: the short status pills go through the same placement (a failure pill was 256 px at 390 over 11-28 rings)
+  it('the status pills are placed clear of the music, short and beside the line', () => {
+    vi.stubGlobal('innerHeight', 844);
+    const clear = { band: { top: 300, bottom: 330 }, obstacles: [{ left: 20, top: 300, right: 370, bottom: 330 }, { left: 150, top: 262, right: 250, bottom: 296 }, { left: 120, top: 334, right: 280, bottom: 354 }] };
+    for (const text of [FINDING, NOT_FOUND, NO_RECORDING, FIND_FAILED]) {
+      expect(text.length).toBeLessThanOrEqual(28);
+      const host = fakeElement();
+      host.clientHeight = 800;
+      const pill = sayAt(host, text, 200, 315, { clear });
+      const top = Number.parseFloat(pill.style.top);
+      const left = Number.parseFloat(pill.style.left);
+      const hit = clear.obstacles.some((o) => o.right > left - 40 && o.left < left + 40 && o.bottom > top && o.top < top + 20);
+      expect(hit, `${text} at ${left},${top}`).toBe(false);
+      expect(top + 20 <= 300 || top >= 330, `${text} on the pressed line at ${left},${top}`).toBe(true);
+    }
+    vi.unstubAllGlobals();
+  });
+
+  it('every pill of the scan page and the reader is asked for with the clear placement', () => {
+    for (const file of ['../src/ui/scan-view.js', '../src/ui/reader.js']) {
+      const src = readFileSync(new URL(file, import.meta.url), 'utf8');
+      const calls = [...src.matchAll(/\bsayAt\((?:holders\[index\]|root), (FINDING|NOT_FOUND|NO_RECORDING|FIND_FAILED|said)\b[^\n]*/g)];
+      expect(calls.length, file).toBeGreaterThanOrEqual(4);
+      for (const c of calls) expect(c[0], `${file}: ${c[0]}`).toMatch(/clear: /);
+    }
+  });
+
   it('walks the notes from one tab stop, and keeps its keys from the page turns', () => {
     const pressed = [];
     const keys = createNoteKeys({
@@ -176,9 +231,25 @@ describe('what a press says in its pill (ui-check: a page-wide pill at 390 px ov
     expect(pillWords(nameGuess, { estimated: true })).toBe(`${NAME_UNREAD} · ${PLACE_GUESS}`);
     for (const w of [pillWords(nameGuess, { name: 'C#3', estimated: true }), FIND_FAILED]) expect(w.length).toBeLessThanOrEqual(28);
   });
+  it('neighbouring notes whose name is unread all lead with "name unread" (one rule, whatever the verdict)', () => {
+    const sound = { midi: 64, cents: 0, ms: 600 };
+    const grey = (printed, why) => ({ kind: 'grey', printed, why });
+    const unread = [
+      pillWords(null, { estimated: true }),
+      pillWords(judgeNote({ printed: null, press: null }), { estimated: true }),
+      pillWords(grey(null, 'its place in the recording is a guess'), { estimated: true }),
+      pillWords(grey(null, 'the name on the page is a guess'), { estimated: true }),
+      pillWords(grey(null, 'the name on the page is a guess')),
+      pillWords(grey(null, 'too short to read')),
+    ];
+    for (const w of unread) { expect(w).toMatch(new RegExp(`^${NAME_UNREAD} · `)); expect(w.length).toBeLessThanOrEqual(28); }
+    // and a note with a name never says it
+    for (const w of [pillWords(null, { name: 'E4', estimated: true }), pillWords(grey('E4', 'its place in the recording is a guess'))]) expect(w).toBe(`E4 · ${PLACE_GUESS}`);
+    expect(sound.midi).toBe(64);
+  });
   it('a guessed place that plays and has no verdict says so, it is not silent', () => {
     const none = judgeNote({ printed: null, press: null });
-    expect(pillWords(none, { estimated: true })).toBe(PLACE_GUESS);
+    expect(pillWords(none, { estimated: true })).toBe(`${NAME_UNREAD} · ${PLACE_GUESS}`);
     expect(pillWords(none, { name: 'D3', estimated: true })).toBe(`D3 · ${PLACE_GUESS}`);
     expect(pillWords(none, { name: 'D3' })).toBe('D3');
     expect(pillWords(null)).toBe(null);
