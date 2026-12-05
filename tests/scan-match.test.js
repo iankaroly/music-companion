@@ -194,6 +194,45 @@ describe('a phrase practised over and over (scan-match)', () => {
   });
 });
 
+describe('a practice loop, or a short take: one pass is judged (scan-match onePass)', () => {
+  const heads = page(PIECE);
+  // twelve notes four times through, three notes in ten heard as something else, a different three each time
+  const noisy = (page_, from, len, times, seed = 11) => {
+    const r = rng(seed); const phrase = PIECE.slice(from, from + len).map((s) => sound(s));
+    return play(Array.from({ length: times }, () => phrase.map((m) => (r() < 0.3 ? m + (r() < 0.5 ? 3 : -2) : m))).flat());
+  };
+
+  it('finds a loop the whole-take refusal turns away, only when asked, and places it on the heads of its phrase', () => {
+    const played = noisy(heads, 30, 12, 4);
+    expect(matchTake(heads, played).accepted).toBe(false);
+    const found = matchTake(heads, played, { loops: true });
+    expect(found.accepted).toBe(true);
+    expect(found.bits - found.own).toBeGreaterThanOrEqual(8);
+    expect(found.bits - found.elsewhere).toBeGreaterThanOrEqual(6);
+    const pairing = pairNotes(heads, played, { match: 'path+loops' });
+    expect(pairing.placed).toBe(true);
+    expect(pairing.marks.every((m) => m.headIndex >= 28 && m.headIndex <= 48)).toBe(true);
+    expect(pairNotes(heads, played, { match: 'path' }).placed).toBe(false);
+  });
+
+  it('still refuses the same loop on a page of other music, and a loop moved by a semitone', () => {
+    const played = noisy(heads, 30, 12, 4);
+    expect(matchTake(page(OTHER), played, { loops: true }).accepted).toBe(false);
+    expect(matchTake(heads, played.map((n) => ({ ...n, midi: n.midi + 1 })), { loops: true }).accepted).toBe(false);
+  });
+
+  it('changes nothing for a take the whole-take refusal already accepts', () => {
+    const played = play(PIECE.map((s) => sound(s)));
+    expect(matchTake(heads, played, { loops: true })).toEqual(matchTake(heads, played));
+  });
+
+  it('is a choice the stored value can hold, and the default pairing is still known', () => {
+    const kept = {}; const storage = { getItem: (k) => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; } };
+    expect(savePairing('path+loops', storage)).toBe('path+loops');
+    expect(loadPairing(storage)).toBe('path+loops');
+  });
+});
+
 describe('the choice', () => {
   it('is off by default, and off means the old route exactly', () => {
     const heads = page(PIECE); const played = play(PIECE.slice(0, 50).map((s) => sound(s)));
