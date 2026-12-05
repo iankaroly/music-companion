@@ -65,8 +65,8 @@ const remeasured = new WeakMap();   // samples (or the recording) -> Map of read
 const MARGIN = 0.1;                 // seconds of audio read either side of the span a note is measured on
 // The audio a reading is taken from. `audio.samples` (a bench: the whole take, absolute times) or `audio.recording` (the app:
 // an audio/recording.js Recorder, read back ONLY for the window of the note, never the whole take: ~115 MB for 600 s at 48 kHz).
-function readNote(audio, sound, midi, nextStart, a4) {
-  const base = { midi, a4, engineCents: centsFrom(sound, midi) };
+function readNote(audio, sound, midi, nextStart, a4, whole = true) {
+  const base = { midi, a4, engineCents: centsFrom(sound, midi), whole };
   if (audio.samples?.length) return noteCents(audio.samples, audio.sampleRate, { start: sound.start, end: sound.end, nextStart, ...base }) ?? null;
   const span = Number.isFinite(nextStart) && nextStart > sound.start + 0.02 ? Math.min(nextStart, sound.start + 4) : sound.end;
   const from = Math.max(0, sound.start - MARGIN);
@@ -77,17 +77,17 @@ function readNote(audio, sound, midi, nextStart, a4) {
 // `tuning.lazy` (the app's first paint): a note not measured yet is NOT measured now. It is handed to `tuning.queue` and stays grey
 // as today; analysis/tuning-refine.js measures the queue in small slices and paints again (5.1 ms a note, measured: a long take with
 // many refused notes froze the first paint for seconds).
-function centsMeasure(tuning, { sound, midi, nextStart, a4 }) {
+function centsMeasure(tuning, { sound, midi, nextStart, a4, whole = true }) {
   const audio = tuning?.audio;
   const source = audio?.samples?.length ? audio.samples : typeof audio?.recording?.extract === 'function' ? audio.recording : null;
   if (!tuning?.cents || !source || !Number.isFinite(midi)) return null;
   return (route) => {
     let memo = remeasured.get(source);
     if (!memo) { memo = new Map(); remeasured.set(source, memo); }
-    const key = `${sound.start}|${sound.end}|${nextStart}|${midi}|${a4}`;
+    const key = `${sound.start}|${sound.end}|${nextStart}|${midi}|${a4}|${whole}`;
     let r = memo.get(key);
     if (r === undefined) {
-      const run = () => { if (!memo.has(key)) memo.set(key, readNote(audio, sound, midi, nextStart, a4)); };
+      const run = () => { if (!memo.has(key)) memo.set(key, readNote(audio, sound, midi, nextStart, a4, whole)); };
       if (tuning.lazy && Array.isArray(tuning.queue)) { tuning.queue.push({ key, run }); return null; }
       run();
       r = memo.get(key);
@@ -348,7 +348,8 @@ export function notationVerdicts({
     out.set(a.scoreNoteId, judgeNote({
       printed: a.score.midi, press, feature: press ? features.get(press.sound) : null, stretch: stretch[k],
       a4, family, lowPart, nearMiss, goodWithin,
-      measure: press?.sound ? centsMeasure(tuning, { sound: press.sound, midi: a.score.midi, nextStart: nextStartOf(k, beats, presses), a4 }) : null,
+      // whole: false on notation: the outvote rule (outvoted) is scan-only; on urmp notation it removed 5 colours, all right
+      measure: press?.sound ? centsMeasure(tuning, { sound: press.sound, midi: a.score.midi, nextStart: nextStartOf(k, beats, presses), a4, whole: false }) : null,
     }));
   });
   return out;

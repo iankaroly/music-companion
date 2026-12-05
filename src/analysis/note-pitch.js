@@ -367,7 +367,9 @@ export function noteCents(samples, sr, { start, end, nextStart = null, midi, a4 
   let plusMinus = uncertainty.cal * sigma;
   let wholeCents = null;
   let partialsCents = null;
-  if (whole) {
+  // the whole-span readings only where they can matter: a +- already over the limit is refused anyway (the 'rhythm' widening
+  // only raises it), and they cost 5-13x the frames' reading (code review: 1.5 s note 6 -> 77 ms on the laptop)
+  if (whole && (whole === 'pm' || plusMinus <= limit)) {
     const w = measureNoteCents(samples, sr, { start, end: ioiEnd, midi, a4, guessCents: main.cents, method: 'per:whole', uncertainty, reach });
     if (w && Number.isFinite(w.cents)) {
       wholeCents = w.cents;
