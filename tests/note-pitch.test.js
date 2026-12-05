@@ -1,7 +1,7 @@
 // src/analysis/note-pitch.js: the cents of one short note read again on its own audio. Each case is one the pitch engine's
 // 93 ms frames cannot do: few periods, neighbours inside the span, a note that fades, a note whose pitch moves.
 import { describe, it, expect } from 'vitest';
-import { measureNoteCents, noteCents, periodPitch, harmonicPitch, fft, hzOf, judgeable, sigmaOf, UNCERTAINTY } from '../src/analysis/note-pitch.js';
+import { measureNoteCents, noteCents, unionCents, periodPitch, harmonicPitch, fft, hzOf, judgeable, sigmaOf, UNCERTAINTY } from '../src/analysis/note-pitch.js';
 
 const SR = 48000;
 // notes = [{ midi, cents, ms, gain?, fade? (dB over the note), scoop? (cents at the start, gone after 40 ms) }], back to back
@@ -93,13 +93,20 @@ describe('note-pitch', () => {
 });
 
 describe('noteCents (the call for the display)', () => {
-  it('reads to the next onset when the segmenter ended the note early, and is judgeable', () => {
+  it('reads to the next onset when the segmenter ended the note early; judgeable only when the HEARD note had ~33+ periods', () => {
     const { x, spans } = play([{ midi: 55, cents: -8, ms: 260 }, { midi: 57, cents: 3, ms: 200 }]);
     const s = spans[0];
-    const r = noteCents(x, SR, { start: s.start, end: s.start + 0.06, nextStart: spans[1].start, midi: 55, engineCents: -9 });
+    // heard 200 ms of G3 = 39 periods: read to the next onset, judged
+    const r = noteCents(x, SR, { start: s.start, end: s.start + 0.2, nextStart: spans[1].start, midi: 55, engineCents: -9 });
     expect(Math.abs(r.cents + 8)).toBeLessThan(0.5);
     expect(r.judgeable).toBe(true);
-    expect(r.periods).toBeGreaterThan(20);
+    expect(r.periods).toBeGreaterThan(45);
+    // heard 60 ms (12 periods): the same good reading, but on the design data such notes were inside their +- only 64-83%
+    // of the time, so the +- counts the heard periods and refuses it
+    const short = noteCents(x, SR, { start: s.start, end: s.start + 0.06, nextStart: spans[1].start, midi: 55, engineCents: -9 });
+    expect(Math.abs(short.cents + 8)).toBeLessThan(0.5);
+    expect(short.heardPeriods).toBeLessThan(13);
+    expect(short.judgeable).toBe(false);
   });
   it('a reading far from the engine reading gets a wide +-, and is not judged', () => {
     const { x, spans } = play([{ midi: 55, cents: -8, ms: 260 }]);
@@ -108,5 +115,26 @@ describe('noteCents (the call for the display)', () => {
     expect(apart.plusMinus).toBeGreaterThan(agree.plusMinus + 20);
     expect(apart.judgeable).toBe(false);
     expect(agree.judgeable).toBe(true);
+  });
+});
+
+describe('unionCents (today where today judges, the new reading only where today says too short)', () => {
+  const good = { cents: -7, plusMinus: 3 };
+  it("keeps today's verdict wherever today's gate judges, and never measures again there", () => {
+    let called = 0;
+    const u = unionCents({ judged: true, tooShort: false, cents: 4 }, () => { called++; return good; });
+    expect(u).toMatchObject({ cents: 4, source: 'today', judgeable: true });
+    expect(called).toBe(0);
+  });
+  it('uses the new reading on a note today refuses for length alone, when its +- <= 5', () => {
+    expect(unionCents({ judged: false, tooShort: true, cents: 30 }, () => good)).toMatchObject({ cents: -7, plusMinus: 3, source: 'note-cents', judgeable: true });
+    expect(unionCents({ judged: false, tooShort: true }, { cents: -7, plusMinus: 6 }).judgeable).toBe(false);
+    expect(unionCents({ judged: false, tooShort: true }, null).judgeable).toBe(false);
+  });
+  it('stays grey where today refuses for another reason (chord, spill, wide IQR), without measuring', () => {
+    let called = 0;
+    const u = unionCents({ judged: false, tooShort: false, cents: 2 }, () => { called++; return good; });
+    expect(u).toMatchObject({ cents: null, source: null, judgeable: false });
+    expect(called).toBe(0);
   });
 });

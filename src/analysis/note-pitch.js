@@ -336,8 +336,12 @@ export const judgeable = (r, limit = 5) => !!r && Number.isFinite(r.plusMinus) &
 // segmenter often ends a note early), cut to the frames within +-3% of the note's period. Its +- grows with the track's
 // scatter, how much the median moves without a quarter of the note, how few periods there were, and how far the reading
 // is from the same measure on [start, end] and from the engine's reading. judgeable = +- <= 5 c.
-// Fitted: tools/short-notes-report.mjs --calibrate combo:per:heard on the even urmp design pieces, checked on the odd.
-export const NOTE_CENTS_UNCERTAINTY = { floor: 0.5, noise: 0.5, edge: 0.5, short: 100, agree: 1.5, cal: 1.645 };
+// The periods term counts the periods of the HEARD note [start, end] when that is shorter than the span: a note the segmenter
+// heard short is trusted less even when its sound runs on (with short 100 nothing under ~33 heard periods is judgeable:
+// below that the +- was too small, 64-83% inside instead of 90).
+// Fitted (session 3, urmp4): tools/short-notes-report.mjs --calibrate combo:per:heard --heard-periods --undisputed on the even
+// urmp design pieces (92.7% inside at +-<=5), checked on the odd (92.6%); the fit on the odd pieces agrees except agree 1.
+export const NOTE_CENTS_UNCERTAINTY = { floor: 0.25, noise: 0.25, edge: 0.25, short: 100, agree: 1.5, cal: 1.645 };
 export function noteCents(samples, sr, { start, end, nextStart = null, midi, a4 = 440, engineCents = null, limit = 5, uncertainty = NOTE_CENTS_UNCERTAINTY, reach = 0.03 } = {}) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || !(end > start)) return null;
   const guessCents = Number.isFinite(engineCents) && Math.abs(engineCents) < 80 ? engineCents : 0;
@@ -348,7 +352,23 @@ export function noteCents(samples, sr, { start, end, nextStart = null, midi, a4 
   if (ioiEnd !== end) { const h = measureNoteCents(samples, sr, { start, end, midi, a4, guessCents, method: 'per:heard', uncertainty, reach }); if (h) others.push(h.cents); }
   if (Number.isFinite(engineCents) && Math.abs(engineCents - main.cents) < 100) others.push(engineCents);
   const disagree = others.length ? Math.max(...others.map((c) => Math.abs(c - main.cents))) : 0;
-  const sigma = sigmaOf({ mad: main.mad, nIndep: main.nIndep, edge: main.edge, periods: main.periods, disagree }, uncertainty);
+  const heardPeriods = (end - start) * hzOf(midi, a4);
+  const sigma = sigmaOf({ mad: main.mad, nIndep: main.nIndep, edge: main.edge, periods: Math.min(main.periods, heardPeriods), disagree }, uncertainty);
   const plusMinus = uncertainty.cal * sigma;
-  return { ...main, method: 'note-cents', disagree, sigma, plusMinus, judgeable: plusMinus <= limit };
+  return { ...main, method: 'note-cents', heardPeriods, disagree, sigma, plusMinus, judgeable: plusMinus <= limit };
+}
+
+// THE UNION (the lead's decision, session 3): today's verdict wherever today's gate (tools/cents-bench-math: match, alone,
+// IQR < 40, fits the written length, >= 50 periods / >= 80 below C3) judges the note; the new reading only where that gate
+// refuses the note for its LENGTH alone, and only when its own +- <= limit. Everything else stays grey.
+//   today    { judged, tooShort, cents }   tooShort = every test of the gate passes except the length floor
+//   measure  a noteCents() result, or a function returning one (called only when it is needed: the CPU is spent only on
+//            the notes today cannot read)
+// -> { cents, plusMinus, source: 'today' | 'note-cents' | null, judgeable, measure? }
+export function unionCents(today, measure, { limit = 5 } = {}) {
+  if (today?.judged && Number.isFinite(today.cents)) return { cents: today.cents, plusMinus: limit, source: 'today', judgeable: true };
+  if (!today?.tooShort) return { cents: null, plusMinus: null, source: null, judgeable: false };
+  const m = typeof measure === 'function' ? measure() : measure;
+  if (m && Number.isFinite(m.cents) && m.plusMinus <= limit) return { cents: m.cents, plusMinus: m.plusMinus, source: 'note-cents', judgeable: true, measure: m };
+  return { cents: null, plusMinus: m?.plusMinus ?? null, source: null, judgeable: false, measure: m ?? null };
 }
