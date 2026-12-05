@@ -5,7 +5,7 @@ import { packClicks, scanClicks, clicksOfPack, guessesInOrder } from '../src/ana
 import { jumpClicks } from '../src/analysis/jump-path.js';
 import { estimateOf } from '../src/analysis/scan-sync.js';
 import { pressSound } from '../src/analysis/note-verdict.js';
-import { loadScanAligner, saveScanAligner, scanClickOptionsFor, loadAligner } from '../src/analysis/aligner-option.js';
+import { loadScanAligner, saveScanAligner, scanClickOptionsFor, loadAligner, SCAN_GAP_BY_PAIRING } from '../src/analysis/aligner-option.js';
 
 // THE SCAN ALIGNER OPTION (scan-clicks.js): a scanned page's press times from the audio, by the hybrid or by the path with
 // jumps run on the page's heads as the score. The tone and the forty notes are tests/jump-path.test.js's.
@@ -330,6 +330,24 @@ describe('the scan aligner choice', () => {
     expect(scanClickOptionsFor(recording, 'jumps+attack')).toBe(a);
     expect(reads).toBe(1);
     expect(scanClickOptionsFor(recording, 'hybrid').aligner).toBe('hybrid');
+  });
+
+  it("with the pairing 'path+scraps' gives the audio path a band in the take's own beats; with any other, nothing new", () => {
+    const recording = () => ({ extract: () => new Float32Array(100), duration: 1, sampleRate: RATE });
+    const { bandBeats } = SCAN_GAP_BY_PAIRING['path+scraps'];
+    expect(bandBeats).toBeGreaterThan(0);
+    expect(scanClickOptionsFor(recording(), 'hybrid', 'path+scraps').hybrid).toEqual({ bandBeats });
+    expect(scanClickOptionsFor(recording(), 'jumps+attack', 'path+scraps').jumps).toEqual({ attack: true, gap: { bandBeats } });
+    expect(scanClickOptionsFor(recording(), 'jumps', 'path+scraps')).toMatchObject({ names: 'heard', jumps: { gap: { bandBeats } } });
+    for (const pairing of ['path', 'old']) {
+      const h = scanClickOptionsFor(recording(), 'hybrid', pairing);
+      expect(h.hybrid).toBeUndefined();
+      expect(scanClickOptionsFor(recording(), 'jumps+attack', pairing).jumps).toEqual({ attack: true });
+    }
+    // the choice is asked again when the pairing changes, not served from the copy of the other
+    const r = recording();
+    const a = scanClickOptionsFor(r, 'hybrid', 'path');
+    expect(scanClickOptionsFor(r, 'hybrid', 'path+scraps')).not.toBe(a);
   });
 });
 

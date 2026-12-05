@@ -48,6 +48,8 @@ export const GAP_DEFAULTS = Object.freeze({
   band: 0.6,           // the minimum half-width (s) a start may move from the baseline's interpolation
   bandShare: 0.25,     // ... and the share of the gap it may move, whichever is larger
   bandMax: 3,          // ... never more than this many seconds
+  bandBeats: null,     // OFF. A number (tempo track): the cap is also this many of the take's own beats (the median seconds per
+                       // beat between its confirmed anchors), whichever is larger, so a slow take keeps the room a normal one has
   rival: 0,            // how much of the amount by which another pitch of the score out-sounds this event's pitch is taken off its evidence
   sureEv: 0.5,         // a solved start is SURE when its pitch's mean evidence over the event is at least this ...
   sureRise: 0.15,      // ... and the evidence rises at least this much at the start
@@ -332,6 +334,24 @@ export function riseAt(F, rows, f) {
 // ---------------------------------------------------------------------------
 // the path through one gap
 // ---------------------------------------------------------------------------
+// HOW FAR A START MAY MOVE from the line between two pins `gap` seconds apart: a share of the gap, at least `band`, at most
+// `bandMax` seconds. A flat cap in seconds is a cap in music that shrinks as the player slows: at half speed a gap of the
+// same notes is twice as long and its drift twice as wide, and design 2220 at x0.5 lost its gaps against 3 s (strips, as
+// read 52.6, perfect page 37.9; with a cap of 8 s 59.7 / 53.6). With `bandBeats` the cap is also that many of the take's
+// own beats (`takeBeat`, set by hybridClicks), whichever is larger: never narrower than before.
+export function bandHalf(o, gap) {
+  const cap = o.bandBeats > 0 && o.takeBeat > 0 ? Math.max(o.bandMax, o.bandBeats * o.takeBeat) : o.bandMax;
+  return clamp(Math.max(o.band, o.bandShare * gap), o.band, cap);
+}
+
+// The take's own seconds per beat: the median over the stretches between neighbouring pins (times `t`, beats `b`).
+export function medianBeat(t, b) {
+  const r = [];
+  for (let k = 1; k < t.length; k++) if (b[k] > b[k - 1] && t[k] > t[k - 1]) r.push((t[k] - t[k - 1]) / (b[k] - b[k - 1]));
+  r.sort((x, y) => x - y);
+  return r.length ? r[r.length >> 1] : 0;
+}
+
 // events[first .. first+count-1] lie strictly between the pinned time tP (the start of the event before them) and
 // tQ (the start of the event after). Returns the start time of each, or null where the gap cannot be solved.
 function solveGap({ F, events, first, count, tP, tQ, bP, bQ, spb, rowsP = null, o }) {
@@ -342,7 +362,7 @@ function solveGap({ F, events, first, count, tP, tQ, bP, bQ, spb, rowsP = null, 
   if (tP === null && tQ === null) return null;
   const beatOf = (e) => events[first + e].beat;
   const nominal = (e) => (tP !== null ? tP + (beatOf(e) - bP) * spb : tQ - (bQ - beatOf(e)) * spb);
-  const half = tP !== null && tQ !== null ? clamp(Math.max(o.band, o.bandShare * (tQ - tP)), o.band, o.bandMax) : o.band * 2.5;
+  const half = tP !== null && tQ !== null ? bandHalf(o, tQ - tP) : o.band * 2.5;
   const frameAt = (t) => Math.round((t - F.frameSeconds / 2) / hop);
   const fLo = new Int32Array(k);
   const fHi = new Int32Array(k);
@@ -552,6 +572,10 @@ export function hybridClicks({ samples, sampleRate, notes, baseline, options = {
       }
     }
   };
+  if (o.bandBeats > 0) {
+    o.takeBeat = medianBeat(pins.map((e) => pinned[e]), pins.map((e) => events[e].beat));
+    stats.takeBeat = o.takeBeat;
+  }
   for (let q = 1; q < pins.length; q++) {
     const P = pins[q - 1]; const Q = pins[q];
     const count = Q - P - 1;

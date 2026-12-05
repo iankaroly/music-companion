@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { hybridClicks, frameEvidence, recordingTuning, GAP_DEFAULTS, GAP_PRESETS } from '../src/analysis/gap-path.js';
+import { hybridClicks, frameEvidence, recordingTuning, GAP_DEFAULTS, GAP_PRESETS, bandHalf, medianBeat } from '../src/analysis/gap-path.js';
 import { clickTimesOf, clicksFromAlignment } from '../src/analysis/scan-sync.js';
 import { loadAligner, saveAligner, clickOptionsFor } from '../src/analysis/aligner-option.js';
 
@@ -277,5 +277,38 @@ describe('the option, in scan-sync.js and the app', () => {
     expect(clickOptionsFor({ extract: () => AUDIO, duration: 1, sampleRate: RATE }, 'old')).toBeNull();
     expect(clickOptionsFor({ extract: () => AUDIO, duration: 1, sampleRate: RATE }, 'hybrid').aligner).toBe('hybrid');
     expect(clickOptionsFor(null, 'hybrid')).toBeNull();
+  });
+});
+
+// TEMPO TRACK (option `bandBeats`): a slow take drifts further from the line between two pins than a flat 3 s allows.
+describe('a slow take keeps its room (gap-path.js, option bandBeats)', () => {
+  // 17 notes, pins at the first and last: the first half at 0.8 s a beat, the second at 2 s, so the middle of the gap lies
+  // 4.8 s before where the straight line puts it (the line: 1.4 s a beat)
+  const midis = [57, 59, 60, 62, 64, 66, 67, 69, 71, 69, 67, 66, 64, 62, 60, 59, 57];
+  const notes = midis.map((midi, k) => ({ midi, onsetBeats: k, durBeats: 1 }));
+  const slow = (b) => 0.4 + (b <= 8 ? b * 0.8 : 6.4 + (b - 8) * 2.0);
+  const truth = notes.map((n) => slow(n.onsetBeats));
+  const audio = render(midis.map((midi, k) => ({ midi, beat: k })), slow, 1.5);
+  const base = notes.map((n, i) => (i === 0 || i === 16
+    ? { start: truth[i], estimated: false }
+    : { start: truth[0] + (i / 16) * (truth[16] - truth[0]), estimated: true }));
+  const worst = (clicks) => Math.max(...notes.map((n, i) => Math.abs((clicks[i].start ?? 1e9) - truth[i])).slice(1, 16));
+
+  it('finds the middle of a long slow gap with bandBeats, and cannot without it', () => {
+    const off = hybridClicks({ samples: audio, sampleRate: RATE, notes, baseline: base, options: { ...OPTS, edges: false } });
+    const on = hybridClicks({ samples: audio, sampleRate: RATE, notes, baseline: base, options: { ...OPTS, edges: false, bandBeats: 4 } });
+    expect(worst(off.clicks)).toBeGreaterThan(1);
+    expect(on.stats.takeBeat).toBeCloseTo(1.4, 6);
+    expect(worst(on.clicks)).toBeLessThan(0.1);
+  });
+
+  it('is off by default, and never narrower than the flat cap', () => {
+    expect(GAP_DEFAULTS.bandBeats).toBe(null);
+    const o = { ...GAP_DEFAULTS };
+    expect(bandHalf(o, 40)).toBe(3);
+    expect(bandHalf({ ...o, bandBeats: 4, takeBeat: 0.5 }, 40)).toBe(3); // 4 fast beats are 2 s: the flat 3 s stays
+    expect(bandHalf({ ...o, bandBeats: 4, takeBeat: 1.5 }, 40)).toBe(6);
+    expect(bandHalf({ ...o, bandBeats: 4, takeBeat: 1.5 }, 2)).toBe(0.6); // a short gap is not widened
+    expect(medianBeat([0, 1, 3, 4], [0, 2, 4, 6])).toBe(0.5);
   });
 });
