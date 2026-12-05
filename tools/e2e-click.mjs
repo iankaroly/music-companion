@@ -7,6 +7,7 @@
 //   npm run sync:e2e -- --look <dir>           PNGs of the page the app read, with the heads found and missed drawn on it
 //   npm run sync:e2e -- --shipped              only: presses on printed notes in the app as shipped, what sounds and what is
 //                                              said (tools/e2e-press.mjs); --cond vector,photo  --shots <dir>  --port 5201
+//                                              --loop from,len,times: a practice loop instead (e2e-press.mjs takeFromTruth)
 //                                              --events <n>: how many notes the take plays (150); --again <n>: and then its first n once more
 //   npm run sync:e2e -- --reread / --rehear    throw away the cached page readings / heard notes
 //   npm run sync:e2e -- --reader strips     pages read with the strip reader on (docs/strip-reader.md); --reads <dir> keeps its readings apart
@@ -574,7 +575,7 @@ try {
       else if (flag('read-at') === 'phone') { await app.page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true }); await app.page.reload({ waitUntil: 'load' }); await new Promise((r) => setTimeout(r, 1500)); }
       const read = await readIn(app.page, { b64, kind, look: false, heads: truthHeads.map((h) => ({ p: h.p, x: h.fx, y: h.fy, dx: h.spx, dy: h.sp })) });
       log(`\nTHE APP AS SHIPPED, ${rec} ${kind}: presses on printed notes, a take played from the truth`);
-      const res = await pressCheck(app.page, { kind, read, truthHeads, shots: has('shots') ? join(flag('shots'), rec) : null, log, events: Number(flag('events', 150)), again: Number(flag('again', 0)) });
+      const res = await pressCheck(app.page, { kind, read, truthHeads, shots: has('shots') ? join(flag('shots'), rec) : null, log, events: Number(flag('events', 150)), again: Number(flag('again', 0)), loop: has('loop') ? flag('loop').split(',').map(Number) : null });
       for (const [k, v] of Object.entries(res)) { if (Array.isArray(v)) { const n = v.filter((r) => !r.ok).length; if (n) bad.push(`${rec} ${kind} ${k}: ${n} of ${v.length}`); } else if (!v.ok) bad.push(`${rec} ${kind} ${k}: ${(v.failed ?? ['failed']).join(', ')}`); }
       if (has('json')) writeFileSync(`${flag('json')}.${rec}.${kind}.json`, JSON.stringify(res, null, 1));
     }

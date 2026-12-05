@@ -27,8 +27,25 @@ const wait = (ms) => new Promise((go) => setTimeout(go, ms));
 
 // Which truth heads the take plays, and what the app hears of them.
 // `again`: the take goes back and plays its first so many notes a second time.
-export function takeFromTruth(heads, { events = 150, missed = [41, 42, 77, 110], again = 0 } = {}) {
+// `loop` [from, len, times]: instead, a practice loop: events from..from+len played `times` times, three heard notes in ten
+// as something else (the segmenter's mistakes, a different three each time), the take's first time through being the one
+// a press is answered from. Nothing is lost, nothing is played twice in the sense of `again`.
+export function takeFromTruth(heads, { events = 150, missed = [41, 42, 77, 110], again = 0, loop = null } = {}) {
   const order = [...new Set(heads.map((h) => h.event))].sort((a, b) => a - b);
+  if (loop) {
+    const [from, len, times] = loop; const phrase = order.slice(from, from + len);
+    const when = new Map(phrase.map((e, i) => [e, LEAD + i * SEC]));
+    const all = [];
+    for (let t = 0; t < times; t++) {
+      phrase.forEach((e, i) => {
+        const h = heads.find((x) => x.event === e && Number.isFinite(x.midi)); if (!h) return;
+        const hit = (e * 7 + t * 13 + i * 3) % 10 < 3; const shift = hit ? (((e + t) % 2) ? 3 : -2) : 0;
+        const start = LEAD + (t * len + i) * SEC;
+        all.push({ midi: h.midi + shift, start, end: start + SEC * 0.85, cents: ((e * 7) % 31) - 15, event: e });
+      });
+    }
+    return { second: new Map(), when, lost: new Set(), all, heard: all, order };
+  }
   const when = new Map(order.slice(0, events).map((e, i) => [e, LEAD + i * SEC]));
   const lost = new Set(missed.map((i) => order[i]));
   const all = heads.filter((h) => when.has(h.event) && Number.isFinite(h.midi))
@@ -169,9 +186,9 @@ const tell = (log, name, rows) => {
 };
 
 // --- the whole check, one page kind -----------------------------------------
-export async function pressCheck(page, { kind, read, truthHeads, shots, log, counts = { timed: 14, missed: 4, after: 6, twice: 8 }, events = 150, again = 0 }) {
+export async function pressCheck(page, { kind, read, truthHeads, shots, log, counts = { timed: 14, missed: 4, after: 6, twice: 8 }, events = 150, again = 0, loop = null }) {
   if (shots) mkdirSync(shots, { recursive: true });
-  const take = takeFromTruth(truthHeads, { events, again });
+  const take = takeFromTruth(truthHeads, { events, again, loop });
   const targetsOf = (firstPage) => {
     const onPage = truthHeads.map((h, i) => ({ h, i })).filter(({ h }) => h.p === firstPage && h.sure);
     const row = ({ h, i }, kindOf) => ({ kind: kindOf, event: h.event, p: h.p, x: read.placed[i][0], y: read.placed[i][1], start: take.when.get(h.event), then: take.second.get(h.event) });
