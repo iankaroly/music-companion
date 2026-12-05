@@ -11,6 +11,7 @@ import { alignScore } from '../src/analysis/align-score.js';
 import { clicksFromAlignment } from '../src/analysis/scan-sync.js';
 import { notationVerdicts } from '../src/analysis/note-verdict.js';
 import { synthRecording } from '../src/fixtures/take-fixture.js';
+import { GAP_DEFAULTS } from '../src/analysis/gap-path.js';
 
 const A4 = 442;
 const MIDIS = [60, 64, 67, 69, 72, 69, 67, 64, 60, 67, 72, 76, 72, 67, 64, 60];
@@ -60,6 +61,13 @@ describe('hybrid: a note entering from silence keeps the time it was heard at (c
     expect(verdicts.get('n12').why).toBe('too short to read');
     expect(verdicts.get('n13').kind).toBe('octave');
     expect(verdicts.get('n0').kind).toBe('good');
+  });
+  it('is the default: the app\'s hybrid, asked for nothing, keeps them (the browser check: 90 ms note coloured, next one grey for its length)', () => {
+    expect(GAP_DEFAULTS.confirmClear).toBe(30);
+    const { clicks, verdicts } = judged(t);
+    expect(clicks.get('n12').estimated).toBe(false);
+    expect(verdicts.get('n11').source).toBe('note-cents');
+    expect(verdicts.get('n12').why).toBe('too short to read');
   });
   it('a note entering while another pitch sounds is confirmed as before (the rule reads only after silence)', () => {
     const legato = take([12]);

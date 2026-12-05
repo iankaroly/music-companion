@@ -67,8 +67,8 @@ export const GAP_DEFAULTS = Object.freeze({
   //     on real legato takes the refused stamps are late and the frames' time is the better one. Dead end.
   //   30 dB, hybrid: no set worse by more than 0.1 (mn-restart RIGHT0 70.4 -> 70.3); expressive-violin 75.8 -> 76.2 RIGHT0,
   //     urmp 79.2 -> 79.4, mn-silence 73.9 -> 74.0. jumps+attack: within 0.2 everywhere (expressive-violin-written RIGHT0 81.5 ->
-  //     81.3, urmp @100 96.0 -> 95.9; mn-silence +0.1). 20 dB the same within 0.1, urmp RIGHT0 80.0.
-  confirmClear: false,
+  //     81.3, urmp @100 96.0 -> 95.9; mn-silence +0.1). 20 dB the same within 0.1, urmp RIGHT0 80.0. 30: the default.
+  confirmClear: 30,
   nominal: null,       // one time per event from jump-path.js: an event may also be looked for around it ...
   leanHalf: 0.3,       // ... within this many seconds
   trust: 1,            // 1 = an event is expected to last as written; less = leaning towards the time `nominal` gives it
