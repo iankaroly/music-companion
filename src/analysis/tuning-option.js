@@ -15,8 +15,13 @@ export const TUNINGS = Object.freeze({
   cents: Object.freeze({ a2: false, cents: true }),
   'cents+a2': Object.freeze({ a2: true, cents: true }),
 });
-// THE DEFAULT: what a viewer who never chose gets. See the commit that sets it for the reason.
-export const DEFAULT_TUNING = 'today';
+// THE DEFAULT: what a viewer who never chose gets (a stored 'today', 'a2' or 'cents+a2' still gets exactly that).
+// 'cents' since wave 4 (~/data/sync-bench/wave4/tunewire/REPORT.md), urmp design, the half of the pieces the +- was NOT fitted on
+// (odd, disputed truths out, tools/tuning-wire-bench.mjs + tuning-wire-report.mjs), the app's own click route 'old':
+//   coloured 46.2 -> 55.4 % of the notes, |p90| of the coloured 1.9 -> 2.0 c, 97.5 % inside their own +-, wrong-way colours 0 -> 0
+//   (path with jumps+a: 31.5 -> 37.9 %, |p90| 1.8 -> 1.8, wrong-way 0 -> 0).
+// NOT 'cents+a2': A2 adds 2 points on 'old' but a wrong-way colour on the path with jumps (0 -> 1 unseen, 1 -> 3 on all pieces).
+export const DEFAULT_TUNING = 'cents';
 const known = (id) => (Object.hasOwn(TUNINGS, id) ? id : DEFAULT_TUNING);
 
 export function loadTuning(storage = globalThis.localStorage) {
