@@ -101,8 +101,8 @@ export const SCAN_ALIGNERS = Object.freeze({
 // (~/data/sync-bench/wave4/scan-aligner/REPORT.md): the route with the highest mean right note over 5 page kinds x 7 tempi
 // on design 2217-2222, ties within 0.5 to the hybrid, the shipped page reader deciding. App reader: old 58.7, hybrid 70.1,
 // jumps 68.4 (jumps loses to old on photo-soft at 5 of 7 tempi); the hybrid is above old in all 35 cells on both readers.
-// The strip reader's mean picks jumps (91.5 vs hybrid 87.8): look again when that reader ships. Costs: ~1.1 s of CPU per
-// minute of audio (a press before the times are in says 'Finding the notes…' for a few seconds), half as many solid rings.
+// The strip reader's mean picks jumps (91.5 vs hybrid 87.8): look again when that reader ships. Costs: 1.1-1.5 s of CPU per
+// minute of audio (1.08 quiet machine wave 3, 1.47 busy machine wave 4; a press before the times are in says 'Finding the notes…' for a few seconds), half as many solid rings.
 // A viewer who stored 'old' keeps it ('old' stays a known choice); anything unknown gets the default.
 export const DEFAULT_SCAN_ALIGNER = 'hybrid';
 const scanKnown = (id) => (id === 'old' || Object.hasOwn(SCAN_ALIGNERS, id) ? id : DEFAULT_SCAN_ALIGNER);
