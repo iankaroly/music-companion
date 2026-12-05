@@ -19,7 +19,7 @@ const from = has('from') ? argv[argv.indexOf('--from') + 1] : join(homedir(), 'd
 // The models come from tools/strip-reader-models.py (python3, onnx): the finder with a free height, which the app runs in bands
 // of rows (a third of the memory, same marks), and smaller stored weights. The files are checked here so that a missing
 // step is said, not silently replaced by the heavy static finder.
-export const DEFAULT_WEIGHTS = 'full'; // set from the right-note rows, wave4/strip-reader/REPORT.md
+export const DEFAULT_WEIGHTS = 'int8'; // right note within 0.3 of the full weights on every page kind (wave4/strip-reader/REPORT.md); the two models 8.3 MB instead of 21.1
 const WEIGHTS = {
   full: { finder: 'finder_dyn.onnx', reader: 'reader_int8.onnx' },
   fp16: { finder: 'finder_dyn_h.onnx', reader: 'reader_int8_h.onnx' },
