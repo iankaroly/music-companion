@@ -274,7 +274,7 @@ export function sayAt(host, text, x, y, { width = host.clientWidth, clear = null
   // A pill that says the app is WORKING (the first press waits ~4 s for the note times) stays, with a small spinner, until
   // `settleSay` is called when the answer comes; it used to fade at 1.8 s and leave ~2 s of nothing. The spinner is in the
   // pill (it is placed by its measured size, so the class goes on first) and the pill is absolute: nothing else moves.
-  pill.classList.toggle('busy', busy);
+  if (busy) pill.classList.add('busy'); else pill.classList.remove('busy');
   const half = pill.offsetWidth / 2;
   let left = Math.round(Math.max(half + 4, Math.min(width - half - 4, x)));
   if (clear?.band) {
