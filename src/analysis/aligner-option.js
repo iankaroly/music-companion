@@ -111,10 +111,18 @@ const SCAN = 'scan-aligner';
 // The path with jumps asks a head whose name is an estimate (the app's reader: clef alone, no key) also at the pitch of the
 // sound the pairing put on it ('heard'): with names as estimated alone it lost most of every page whose key was not read
 // (design e2e, key-off control, right note 8.0 against 62.3; scan-clicks.js).
+// REPEATED SAME-PITCH NOTES ON THEIR OWN RE-ATTACKS, ON EVERY SCAN ROUTE (wave 4 merge, lead's decision; repeat-attack.js):
+// every scan choice runs its aligner with `repeats` on (the bench routes p-hybrid-krR / p-jumps-hrR). Scans: right note of
+// sure heads moved -0.2..+0.1 on every page kind, both readers and every tempo (neutral: the design takes have 18 repeated
+// heads in 3018), scan cents identical; the app (urmp-24-3-va, real viola audio, 19 repeated F#4 quavers pressed): 19 of 19
+// within 12 ms with repeats, 3 of 19 without (~/data/sync-bench/wave4/repeats/REPORT.md). The notation route is unchanged:
+// ALIGNERS above, where 'jumps+attack+repeats' stays a choice and the default is off. false = the scan routes as before.
+export const SCAN_REPEATS = true;
+const scanRepeats = SCAN_REPEATS ? { repeats: true } : {};
 export const SCAN_ALIGNERS = Object.freeze({
-  hybrid: { aligner: 'hybrid' },
-  jumps: { aligner: 'jumps', names: 'heard' },
-  'jumps+attack': { aligner: 'jumps', names: 'heard', jumps: { attack: true } },
+  hybrid: { aligner: 'hybrid', ...(SCAN_REPEATS ? { hybrid: { ...scanRepeats } } : {}) },
+  jumps: { aligner: 'jumps', names: 'heard', ...(SCAN_REPEATS ? { jumps: { ...scanRepeats } } : {}) },
+  'jumps+attack': { aligner: 'jumps', names: 'heard', jumps: { attack: true, ...scanRepeats } },
 });
 // THE SCANNED-PAGE ALIGNER DEFAULT FOLLOWS THE READER THAT READ THE PAGES (wave 4, lead's decision after the strip reader
 // became the default reader). The rule, written before the tempo rows were read (~/data/sync-bench/wave4/scan-aligner/

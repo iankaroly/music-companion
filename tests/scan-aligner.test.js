@@ -5,7 +5,7 @@ import { packClicks, scanClicks, clicksOfPack, guessesInOrder } from '../src/ana
 import { jumpClicks } from '../src/analysis/jump-path.js';
 import { estimateOf } from '../src/analysis/scan-sync.js';
 import { pressSound } from '../src/analysis/note-verdict.js';
-import { DEFAULT_SCAN_ALIGNER, loadScanAligner, saveScanAligner, scanClickOptionsFor, loadAligner, SCAN_GAP_BY_PAIRING } from '../src/analysis/aligner-option.js';
+import { DEFAULT_SCAN_ALIGNER, loadScanAligner, saveScanAligner, scanClickOptionsFor, loadAligner, SCAN_GAP_BY_PAIRING, SCAN_ALIGNERS } from '../src/analysis/aligner-option.js';
 
 // THE SCAN ALIGNER OPTION (scan-clicks.js): a scanned page's press times from the audio, by the hybrid or by the path with
 // jumps run on the page's heads as the score. The tone and the forty notes are tests/jump-path.test.js's.
@@ -359,13 +359,15 @@ describe('the scan aligner choice', () => {
     const recording = () => ({ extract: () => new Float32Array(100), duration: 1, sampleRate: RATE });
     const { bandBeats } = SCAN_GAP_BY_PAIRING['path+scraps'];
     expect(bandBeats).toBeGreaterThan(0);
-    expect(scanClickOptionsFor(recording(), 'hybrid', 'path+scraps').hybrid).toEqual({ bandBeats });
-    expect(scanClickOptionsFor(recording(), 'jumps+attack', 'path+scraps').jumps).toEqual({ attack: true, gap: { bandBeats } });
+    // (the choice's own aligner options, e.g. `repeats` on every scan route since the wave-4 merge, plus the band; nothing else)
+    expect(scanClickOptionsFor(recording(), 'hybrid', 'path+scraps').hybrid).toEqual({ ...SCAN_ALIGNERS.hybrid.hybrid, bandBeats });
+    expect(scanClickOptionsFor(recording(), 'jumps+attack', 'path+scraps').jumps).toEqual({ ...SCAN_ALIGNERS['jumps+attack'].jumps, attack: true, gap: { bandBeats } });
     expect(scanClickOptionsFor(recording(), 'jumps', 'path+scraps')).toMatchObject({ names: 'heard', jumps: { gap: { bandBeats } } });
     for (const pairing of ['path', 'old']) {
       const h = scanClickOptionsFor(recording(), 'hybrid', pairing);
-      expect(h.hybrid).toBeUndefined();
-      expect(scanClickOptionsFor(recording(), 'jumps+attack', pairing).jumps).toEqual({ attack: true });
+      expect(h.hybrid).toEqual(SCAN_ALIGNERS.hybrid.hybrid);
+      expect(h.hybrid?.bandBeats).toBeUndefined();
+      expect(scanClickOptionsFor(recording(), 'jumps+attack', pairing).jumps).toEqual({ ...SCAN_ALIGNERS['jumps+attack'].jumps, attack: true });
     }
     // the choice is asked again when the pairing changes, not served from the copy of the other
     const r = recording();
