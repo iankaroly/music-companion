@@ -41,6 +41,9 @@ const check = (name, pass, detail = '') => {
 // the attack (aligner-option.js ALIGNERS). Each run first checks that the page really ran the route asked for.
 const ALIGNERS = (process.env.ALIGNERS ?? 'old,hybrid').split(',').filter(Boolean);
 const SHOT = process.env.SHOT_ALIGNER ?? 'old';
+// TUNING=cents+a2 (tuning-option.js: today, a2, cents, cents+a2; default today): the page's stored tuning choice. With 'cents' a note the
+// gate refuses for its length is measured again, so the 90 ms note below is coloured and says where its cents came from.
+const TUNING = process.env.TUNING ?? 'today';
 const settle = (ms = 300) => new Promise((r) => setTimeout(r, ms));
 const browser = await puppeteer.launch({ executablePath: SHELL, headless: true, args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'], protocolTimeout: 240000 });
 
@@ -80,8 +83,9 @@ const XML = (() => {
 
 async function notation(width, height, aligner) {
   const page = await open(width, height);
-  const got = await page.evaluate(async ({ xml, aligner }) => {
+  const got = await page.evaluate(async ({ xml, aligner, tuning }) => {
     localStorage.setItem('aligner', aligner);
+    localStorage.setItem('tuning', tuning);
     const db = await import('/src/store/db.js');
     const { parseScore } = await import('/src/analysis/musicxml.js');
     const score = await import('/src/ui/score.js');
@@ -102,11 +106,11 @@ async function notation(width, height, aligner) {
       if (i === 5) midi += 1;
       if (i === 9) { midi += 1; cents = -40; }
       if (i === 13) midi += 12;   // an octave up: '8ve'
-      played.push({ midi, name: midiToName(midi), cents, start, end: start + (i === 12 ? 0.09 : 0.58) });
+      played.push({ midi, name: midiToName(midi), cents, start, end: start + (i === 12 || (i === 11 && tuning.includes('cents')) ? 0.09 : 0.58) });
     });
     const readings = [];
     for (const n of played) for (let t = n.start; t <= n.end; t += 0.0116) readings.push({ time: t, frequency: A4 * 2 ** ((n.midi + n.cents / 100 - 69) / 12), confidence: 0.95, rms: 0.05 });
-    const rec = synthRecording(played, { sampleRate: 22050, decay: 0.5 });
+    const rec = synthRecording(played, { sampleRate: 22050, decay: 0.5, a4: A4 });
     renderFreeReview(document, played, rec, { readings, a4: A4 });
     await score.annotateTake(played, { readings, a4: A4, recording: rec });
     score.initScoreCard({ onPickNote: (note, at, estimated) => selectPlayedNote(note, at, estimated) });
@@ -123,7 +127,7 @@ async function notation(width, height, aligner) {
       const n = byId.get(sid); const click = view.clicks.get(sid);
       const element = view.map.get(sid)?.gnote?.getSVGGElement?.();
       rows.push({
-        sid, printed: n?.midi, kind: v.kind, cents: v.cents, label: element?.getAttribute('aria-label') ?? '',
+        sid, printed: n?.midi, kind: v.kind, cents: v.cents, source: v.source ?? null, plusMinus: v.plusMinus ?? null, label: element?.getAttribute('aria-label') ?? '',
         soundStart: v.sound?.start ?? null, soundMidi: v.sound?.midi ?? null, soundCents: v.sound?.cents ?? null,
         clickStart: click?.start ?? null, clickEstimated: !!click?.estimated,
         fill: element?.querySelector('path')?.getAttribute('fill') ?? null,
@@ -134,7 +138,7 @@ async function notation(width, height, aligner) {
     const asked = clickOptionsFor(rec);
     const route = { aligner: asked?.aligner ?? 'old', attack: !!asked?.jumps?.attack, times: [...view.clicks.values()].every((c) => Array.isArray(c.times)) };
     return { ok: view?.ok, rows, route, legend: document.querySelector('#score-legend')?.textContent ?? '' };
-  }, { xml: XML, aligner });
+  }, { xml: XML, aligner, tuning: TUNING });
   return { page, got };
 }
 
@@ -153,12 +157,21 @@ for (const aligner of ALIGNERS) {
     coloured.every((r) => !r.clickEstimated && Math.abs(r.soundStart - r.clickStart) < 1e-3),
     coloured.filter((r) => r.clickEstimated || Math.abs(r.soundStart - r.clickStart) >= 1e-3).map((r) => r.sid).join(',') || 'all');
   check(`notation (${aligner}): …by its cents from the PRINTED note (worked out here)`,
-    coloured.every((r) => r.soundMidi === r.printed && hue(100 * (r.soundMidi - r.printed) + r.soundCents) === r.kind),
+    coloured.every((r) => r.soundMidi === r.printed && hue(r.source ? r.cents : 100 * (r.soundMidi - r.printed) + r.soundCents) === r.kind),
     coloured.map((r) => `${r.kind}${Math.round(r.cents)}`).join(' '));
-  const n5 = got.rows[5]; const n9 = got.rows[9]; const n12 = got.rows[12];
+  const n5 = got.rows[5]; const n9 = got.rows[9]; const n12 = got.rows[12]; const n11 = got.rows[11];
   check(`notation (${aligner}): a semitone up is a wrong note with both names`, n5?.kind === 'wrong' && /A4, played A#4/.test(n5.label), n5?.label);
   check(`notation (${aligner}): 60 cents sharp of the page is a wrong note, not "40 flat"`, n9?.kind === 'wrong' && /played/.test(n9.label), `${n9?.kind}: ${n9?.label}`);
-  check(`notation (${aligner}): a 90 ms note is grey and says why`, n12?.kind === 'grey' && /too short/.test(n12.label), `${n12?.kind}: ${n12?.label}`);
+  if (TUNING.includes('cents')) {
+    // measured again on its own audio (note-verdict.js CENTS): coloured, from the new reading, the cents the take was given (+12)
+    // (note 11 is clipped to 90 ms in this mode; note 12, next to nothing played, has no length to judge by: it stays grey)
+    check(`notation (${aligner}, tuning ${TUNING}): a 90 ms note is measured again, coloured, and its cents are the played 12`,
+      ['good', 'sharp', 'flat'].includes(n11?.kind) && n11.source === 'note-cents' && Math.abs(n11.cents - 12) < 3 && n11.plusMinus <= 5,
+      `${n11?.kind} ${n11?.cents?.toFixed?.(1)} +-${n11?.plusMinus?.toFixed?.(1)} ${n11?.source}: ${n11?.label}`);
+    check(`notation (${aligner}, tuning ${TUNING}): a 90 ms note with no length to judge it by stays grey`, n12?.kind === 'grey' && /too short/.test(n12.label), `${n12?.kind}: ${n12?.label}`);
+  } else {
+    check(`notation (${aligner}): a 90 ms note is grey and says why`, n12?.kind === 'grey' && /too short/.test(n12.label), `${n12?.kind}: ${n12?.label}`);
+  }
   check(`notation (${aligner}): the legend says which A`, /A4 = 442 Hz/.test(got.legend), got.legend.slice(0, 80));
   await page.screenshot({ path: `${OUT}/notation-${aligner}-390.png` });
   // a press: the pill beside the note
@@ -259,7 +272,7 @@ for (const aligner of ALIGNERS) {
     review.live.slice(0, 6).join(' | '));
   check(`notation (${aligner}): the close-up of the wrong note is grey and says what was written`,
     review.wrong.state.split(',').every((x) => x === 'none') && /✕ written G4/.test(review.wrong.text), `${review.wrong.n} frames ${review.wrong.state}: ${review.wrong.text}`);
-  check(`notation (${aligner}): the close-up of the 90 ms note is grey and says why`,
+  if (!TUNING.includes('cents')) check(`notation (${aligner}): the close-up of the 90 ms note is grey and says why`,
     review.short.state.split(',').every((x) => x === 'none') && /too short/.test(review.short.text), `${review.short.n} frames ${review.short.state}: ${review.short.text}`);
   // (between two sounds the box reads the last reading with no note around it: grey once there is a page, so a judged
   // note's frames are its colour or grey, never another colour)
@@ -354,7 +367,8 @@ for (const [w, h] of [[390, 844], [1280, 800]]) {
 // --- a scanned page ---------------------------------------------------------------------------------------------------
 async function scan(width, height) {
   const page = await open(width, height);
-  const got = await page.evaluate(async ({ b64 }) => {
+  const got = await page.evaluate(async ({ b64, tuning }) => {
+    localStorage.setItem('tuning', tuning);
     const { engravePart, takeFromWritten } = await import('/src/fixtures/engraved-page.js');
     const { scoreId, written } = await engravePart({ base64: b64, name: 'Scanned part', pages: 1, systems: 4, perSystem: 8, space: 13 });
     const A4 = 442;
@@ -416,7 +430,7 @@ async function scan(width, height) {
       written: written.slice(0, 24).map((w) => w.midi),
       ref: document.querySelector('#score-stage .scan-ref')?.textContent ?? '',
     };
-  }, { b64: font });
+  }, { b64: font, tuning: TUNING });
   return { page, got };
 }
 {
@@ -428,7 +442,8 @@ async function scan(width, height) {
     coloured.every((r) => { const c = 100 * (got.notes[r.i].midi - got.written[r.i]) + got.notes[r.i].cents; return hue(c) === r.tone; }),
     coloured.map((r) => `${r.i}:${r.tone}`).join(' '));
   check('scan: 60 cents sharp of the page is a semitone question, not "40 flat"', got.rings[5]?.tone === 'near', `${got.rings[5]?.tone}: ${got.rings[5]?.title}`);
-  check('scan: a 120 ms note is grey and says why', got.rings[8]?.tone === 'grey' && /too short/.test(got.rings[8]?.title), `${got.rings[8]?.tone}: ${got.rings[8]?.title}`);
+  if (!TUNING.includes('cents')) check('scan: a 120 ms note is grey and says why', got.rings[8]?.tone === 'grey' && /too short/.test(got.rings[8]?.title), `${got.rings[8]?.tone}: ${got.rings[8]?.title}`);
+  else console.log(`INFO  scan (tuning ${TUNING}): the 120 ms ring is ${got.rings[8]?.tone}: ${got.rings[8]?.title}`);
   check('scan: a coloured ring says which A, and so does the line under the page',
     coloured.every((r) => /A4 = 442 Hz/.test(r.title)) && /A4 = 442 Hz/.test(got.ref), `${coloured[0]?.title} | ${got.ref}`);
   const near = got.rings[5]; const oct = got.rings[10];

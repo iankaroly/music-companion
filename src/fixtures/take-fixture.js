@@ -227,7 +227,7 @@ const DEFAULT_RATE = 8000;
 // running there; past the end it would be answering about nothing.
 const TAIL = 0.75;
 
-export function synthRecording(notes, { sampleRate = DEFAULT_RATE, gain = 0.4, decay = 6 } = {}) {
+export function synthRecording(notes, { sampleRate = DEFAULT_RATE, gain = 0.4, decay = 6, a4 = 440 } = {}) {
   const played = notes ?? [];
   const duration = played.length ? played.at(-1).end + TAIL : TAIL;
   const total = Math.ceil(duration * sampleRate);
@@ -235,7 +235,7 @@ export function synthRecording(notes, { sampleRate = DEFAULT_RATE, gain = 0.4, d
 
   for (const note of played) {
     if (!Number.isFinite(note?.start) || !Number.isFinite(note?.end)) continue;
-    const hz = 440 * 2 ** ((note.midi + (note.cents ?? 0) / 100 - 69) / 12);
+    const hz = a4 * 2 ** ((note.midi + (note.cents ?? 0) / 100 - 69) / 12);
     const first = Math.max(0, Math.floor(note.start * sampleRate));
     const last = Math.min(total, Math.ceil(note.end * sampleRate));
     for (let i = first; i < last; i++) {
