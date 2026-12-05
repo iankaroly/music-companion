@@ -1762,8 +1762,10 @@
       font-family: var(--display);
       font-size: 0.78rem;
       pointer-events: none;
-      animation: pop-in 240ms var(--spring);
+      /* opacity only: pop-in's scale() would replace the translateX(-50%) centring (review) */
+      animation: reading-in 200ms ease-out;
     }
+    @keyframes reading-in { from { opacity: 0; } }
     #reader-reading::before {
       content: "";
       width: 0.8rem;
@@ -1780,7 +1782,7 @@
       border-color: rgb(255 255 255 / 0.10);
       color: #8d919a;
     }
-    @media (prefers-reduced-motion: reduce) { #reader-reading::before { animation: none } }
+    @media (prefers-reduced-motion: reduce) { #reader-reading, #reader-reading::before { animation: none } }
     html[data-reading] body { overflow: hidden; }
     html[data-reading] nav[role="tablist"] { display: none; }
     /* Nothing is selectable while a part is on the stand. Anything.

@@ -6608,6 +6608,8 @@ async function layOutPaper() {
   paper?.destroy?.({ keepSpares: true });
   paper = await openPaper(payload, { spares: score.id });
   if (mine !== era) return null;
+  // the reading pill: a part opened mid-pass had no page (and was hidden) when watchReading asked; ask again now (review)
+  import('./score.js').then(({ readingOf }) => { if (score) paintReading(readingOf(score.id)); }).catch(() => {});
   view = null;
   bars = new Map();
   sheet.replaceChildren();
@@ -7580,7 +7582,8 @@ function clicksSoonOf(state) {
   const chosen = typeof take?.scanOptions === 'function' ? take.scanOptions(layout) : take?.scanOptions ?? null;
   const options = chosen ? { ...chosen, heard: state.played } : null;
   clicksSoon({ heads: state.heads, bridge: state.bridge, pairing: state.pairing, options }).then((clicks) => {
-    settleSay(root);   // "Finding the notes…" has its answer
+    // "Finding the notes…" has its answer, unless a newer pairing has asked since (its own answer settles it; review)
+    if (scanPair === state || !scanPair) settleSay(root);
     if (scanPair !== state) return;
     state.clicks = clicks;
     // the rings' verdicts, from the same press times (note-verdict.js): one source of truth per note, as the review
@@ -7603,7 +7606,7 @@ function clicksSoonOf(state) {
   }).catch(() => {
     // the next press asks again (scan-times.js keeps no failed answer); the press that was waiting is told so
     state.clicksAsked = false;
-    settleSay(root);
+    if (scanPair === state || !scanPair) settleSay(root);
     if (scanPair !== state) return;
     const head = Number.isInteger(state.wanted) ? state.heads[state.wanted] : null;
     const place = head ? pageToScreen(head.page, head.x, head.y) : null;
