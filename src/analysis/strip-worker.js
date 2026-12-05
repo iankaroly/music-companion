@@ -43,7 +43,9 @@ async function load(base, { finder }, say) {
 // `say` tells the page that this is still working (ui/strip-reader.js gives up on silence)
 async function readStrips({ base, photo, page, staves: mode }, say) {
   const t = { load: performance.now() };
-  const kit = await load(base, { finder: mode !== 'app' }, say);
+  // anything that goes wrong getting the runtime and the models is "no model": the page's reader falls back to the app's own
+  const kit = await load(base, { finder: mode !== 'app' }, say)
+    .catch((err) => { throw new Error(/^no |fetch|network|memory|alloc/i.test(String(err?.message)) ? String(err.message) : `no model (${err?.message ?? err})`); });
   t.find = performance.now();
   say();
   const found = [];

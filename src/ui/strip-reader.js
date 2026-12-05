@@ -16,15 +16,26 @@ const IDLE_MS = 15000;
 // laptop (the finder without SIMD) and nothing has been measured on a phone, so this is generous rather than measured.
 const SILENT_MS = 120000;
 
+// WHEN THE STRIP READER CANNOT RUN the page stays exactly as the app read it ('shapes'), and nothing is asked again for a
+// while: the model files are missing or could not be fetched (first open offline, a failed request), the worker will not
+// start, it ran out of memory, or the device has little of it. Offline and failed fetches are tried again after RETRY_MS
+// (the connection may be back); the others hold for the session. `stripsState()` says which, for the status line.
+const RETRY_MS = 5 * 60 * 1000;
+const LOW_MEMORY_GB = 2; // navigator.deviceMemory (Chrome and Android only; iOS Safari does not say, and is not guessed)
+
 let worker = null;
 let idle = null;
 let silence = null;
 let broken = false;
+let brokenWhy = null;
+let retryAt = 0;
 let ticket = 0;
 const waiting = new Map();
 
-function giveUp(why) {
+function giveUp(why, retry = false) {
   broken = true;
+  brokenWhy = why;
+  retryAt = retry ? Date.now() + RETRY_MS : 0;
   clearTimeout(silence);
   for (const w of waiting.values()) w.reject(new Error(why));
   waiting.clear();
@@ -53,13 +64,36 @@ function stripWorker() {
     worker.onerror = (err) => giveUp(String(err?.message ?? 'worker failed'));
   } catch {
     broken = true;
+    brokenWhy = 'no worker';
   }
   return worker;
 }
 
+export function lowMemory(nav = globalThis.navigator) {
+  const gb = nav?.deviceMemory;
+  return typeof gb === 'number' && gb <= LOW_MEMORY_GB;
+}
+
+/** 'on', 'off' (shapes chosen) or 'fallback' with the reason the strip reader is not being used. */
+export function stripsState() {
+  if (loadReader() === 'shapes') return { state: 'off' };
+  if (lowMemory()) return { state: 'fallback', why: 'low memory' };
+  if (broken && !(retryAt && Date.now() >= retryAt)) return { state: 'fallback', why: brokenWhy ?? 'unavailable' };
+  return { state: 'on' };
+}
+
 export function stripsWanted() {
-  const value = loadReader();
-  return value === 'shapes' || broken ? null : { staves: value.split(':')[1] ?? 'both' };
+  if (stripsState().state !== 'on') return null;
+  if (broken) { broken = false; brokenWhy = null; retryAt = 0; } // the retry time has come
+  return { staves: loadReader().split(':')[1] ?? 'both' };
+}
+
+/** For tests: forget a session's failures. */
+export function forgetFallback() {
+  broken = false; brokenWhy = null; retryAt = 0;
+  clearTimeout(silence); clearTimeout(idle);
+  worker?.terminate?.(); worker = null;
+  waiting.clear();
 }
 
 /**
@@ -68,6 +102,7 @@ export function stripsWanted() {
  * the app's own reading comes back untouched.
  */
 export async function nameStrips(page, sheet, wanted) {
+  if (lowMemory()) return page;
   const w = stripWorker();
   if (!w) return page;
   clearTimeout(idle);
@@ -86,8 +121,12 @@ export async function nameStrips(page, sheet, wanted) {
     return merged;
   } catch (err) {
     console.warn('strip reader:', err?.message ?? err);
-    // Missing files are not going to appear: stop asking for the rest of the session.
-    if (/^no /.test(String(err?.message))) broken = true;
+    const said = String(err?.message ?? err);
+    // Missing files are not going to appear: stop asking for the rest of the session. A fetch that failed (offline,
+    // dropped) is asked again later. A worker out of memory will be again: for the session.
+    if (/fetch|network|load failed|offline/i.test(said)) giveUp(said, true);
+    else if (/^no /.test(said)) giveUp(said);
+    else if (/memory|alloc|abort|wasm/i.test(said)) giveUp(said);
     return page;
   } finally {
     clearTimeout(idle);

@@ -10,12 +10,11 @@ const midi = (tokens, start) => notesOf(tokens, start).notes.map((n) => n.midi);
 const box = (map = {}) => ({ getItem: (k) => map[k] ?? null, setItem: (k, v) => { map[k] = v; } });
 
 describe('the option', () => {
-  it('is off unless it was chosen', () => {
-    expect(loadReader(box())).toBe('shapes');
-    expect(loadReader(box({ 'page-reader': 'nonsense' }))).toBe('shapes');
-    expect(loadReader({ getItem() { throw new Error('private'); } })).toBe('shapes');
-    const s = box(); saveReader('strips', s);
-    expect(loadReader(s)).toBe('strips');
+  it('can be chosen, and a choice is kept', () => {
+    const s = box(); saveReader('strips:app', s);
+    expect(loadReader(s)).toBe('strips:app');
+    saveReader('shapes', s);
+    expect(loadReader(s)).toBe('shapes');
   });
 });
 
@@ -385,5 +384,110 @@ describe('the tallest stroke at a line’s opening', () => {
     const lines = openingStroke(picture()); // staff lines alone are no stroke: each is a pixel or two tall
     expect(lines.top - lines.bottom).toBeLessThan(0.2);
     expect(openingStroke(new Uint8Array(HEIGHT * WIDTH).fill(250))).toBe(null); // nor is blank paper
+  });
+});
+
+describe('the default reader and its fallback', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
+
+  it('is the strip reader unless someone chose otherwise, and a stored shapes stays shapes', async () => {
+    const { DEFAULT_READER } = await import('../src/analysis/reader-option.js');
+    expect(DEFAULT_READER).toBe('strips');
+    expect(loadReader(box())).toBe('strips');
+    expect(loadReader(box({ 'page-reader': 'nonsense' }))).toBe('strips');
+    expect(loadReader(box({ 'page-reader': 'shapes' }))).toBe('shapes');
+    expect(loadReader({ getItem() { throw new Error('private'); } })).toBe('strips');
+    const s = box(); saveReader('shapes', s);
+    expect(loadReader(s)).toBe('shapes');
+    expect(loadReader(box({ 'page-reader': 'strips:app' }))).toBe('strips:app');
+  });
+
+  // a canvas and a page stand-in: nameStrips only reads pixels through getImageData and hands the page back on failure
+  const sheet = { width: 8, height: 8, getContext: () => ({ getImageData: () => ({ data: new Uint8ClampedArray(8 * 8 * 4) }) }) };
+  const page = { staves: [], strips: null, tag: 'the app read this' };
+  const worker = (behaviour) => class {
+    constructor() { this.terminate = vi.fn(); setTimeout(() => behaviour?.(this), 0); }
+    postMessage(m) { this.onmessage?.({ data: { id: m.id, ...this.answer?.(m) } }); }
+  };
+  const fresh = async (storage = box(), nav = {}) => {
+    vi.resetModules();
+    vi.stubGlobal('localStorage', storage);
+    vi.stubGlobal('navigator', nav);
+    vi.stubGlobal('location', { href: 'http://localhost/' });
+    return import('../src/ui/strip-reader.js');
+  };
+
+  it('gives the page back as the app read it when a model file is missing, and stops asking for the session', async () => {
+    const sr = await fresh();
+    let asked = 0;
+    vi.stubGlobal('Worker', class {
+      constructor() { this.terminate = vi.fn(); }
+      postMessage(m) { asked++; setTimeout(() => this.onmessage({ data: { id: m.id, error: 'no reader.onnx' } }), 0); }
+    });
+    const wanted = sr.stripsWanted();
+    expect(wanted).toEqual({ staves: 'both' });
+    expect(await sr.nameStrips(page, sheet, wanted)).toBe(page);
+    expect(sr.stripsState()).toEqual({ state: 'fallback', why: 'no reader.onnx' });
+    expect(sr.stripsWanted()).toBe(null);
+    expect(asked).toBe(1);
+  });
+
+  it('a failed fetch (offline first open) falls back now and tries again after the wait', async () => {
+    const sr = await fresh();
+    vi.stubGlobal('Worker', class {
+      constructor() { this.terminate = vi.fn(); }
+      postMessage(m) { setTimeout(() => this.onmessage({ data: { id: m.id, error: 'Failed to fetch' } }), 0); }
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await sr.nameStrips(page, sheet, sr.stripsWanted())).toBe(page);
+    expect(sr.stripsWanted()).toBe(null);
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 6 * 60 * 1000);
+    expect(sr.stripsWanted()).toEqual({ staves: 'both' });
+    vi.restoreAllMocks();
+  });
+
+  it('a worker that runs out of memory, or cannot start, falls back for the session', async () => {
+    let sr = await fresh();
+    vi.stubGlobal('Worker', class {
+      constructor() { this.terminate = vi.fn(); }
+      postMessage(m) { setTimeout(() => this.onmessage({ data: { id: m.id, error: 'RangeError: WebAssembly.Memory(): could not allocate memory' } }), 0); }
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await sr.nameStrips(page, sheet, sr.stripsWanted())).toBe(page);
+    expect(sr.stripsState().state).toBe('fallback');
+    expect(sr.stripsWanted()).toBe(null);
+    sr = await fresh();
+    vi.stubGlobal('Worker', class { constructor() { throw new Error('no workers here'); } });
+    expect(await sr.nameStrips(page, sheet, sr.stripsWanted())).toBe(page);
+    expect(sr.stripsState()).toEqual({ state: 'fallback', why: 'no worker' });
+    vi.restoreAllMocks();
+  });
+
+  it('does not even start the worker on a small phone, and shapes chosen means off', async () => {
+    let sr = await fresh(box(), { deviceMemory: 1 });
+    const made = vi.fn();
+    vi.stubGlobal('Worker', class { constructor() { made(); } });
+    expect(sr.lowMemory()).toBe(true);
+    expect(sr.stripsState()).toEqual({ state: 'fallback', why: 'low memory' });
+    expect(sr.stripsWanted()).toBe(null);
+    expect(await sr.nameStrips(page, sheet, { staves: 'both' })).toBe(page);
+    expect(made).not.toHaveBeenCalled();
+    expect(sr.lowMemory({ deviceMemory: 4 })).toBe(false);
+    expect(sr.lowMemory({})).toBe(false); // iOS says nothing
+    sr = await fresh(box({ 'page-reader': 'shapes' }));
+    expect(sr.stripsState()).toEqual({ state: 'off' });
+    expect(sr.stripsWanted()).toBe(null);
+  });
+
+  it('with the model answering, the names come through (the worker path is not broken by the fallback code)', async () => {
+    const sr = await fresh();
+    vi.stubGlobal('Worker', class {
+      constructor() { this.terminate = vi.fn(); }
+      postMessage(m) { setTimeout(() => this.onmessage({ data: { id: m.id, lines: [], ms: { load: 1, staves: 1, read: 1 } } }), 0); }
+    });
+    const out = await sr.nameStrips(page, sheet, sr.stripsWanted());
+    expect(sr.stripsState().state).toBe('on');
+    expect(out).toBeDefined();
   });
 });

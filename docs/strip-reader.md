@@ -1,16 +1,24 @@
-# The strip reader (an option, off)
+# The strip reader (the default page reader)
 
 Sheet Music Scanner v1.0 reads each staff line of a page and names the notes; the app's own finder keeps placing them.
 One-staff parts only. It names; it does not place: positions come from the app's noteheads, and a head the reader has no
-partner for stays unnamed. Off unless asked for, and then nothing of it is downloaded.
+partner for stays unnamed. It is the default page reader (`DEFAULT_READER` in `reader-option.js`, reasons in the comment
+there); a stored `shapes` keeps the app's own reader.
 
-## Switching it on
+## Fallback to the app's own reader
+
+The page stays exactly as the app read it, and the strip reader is not asked again, when: a model file is missing (a
+build without `tools/strip-reader-assets.mjs`), a fetch fails (first open offline: asked again after 5 minutes), the
+worker cannot start or says nothing for 120 s, the WASM runs out of memory, or `navigator.deviceMemory` is 2 GB or less
+(Chrome and Android only; iOS does not say). Once the files have been fetched the service worker keeps them, so later
+offline opens use them. `stripsState()` in `src/ui/strip-reader.js` says which. Tested in `tests/strip-reader.test.js`.
+
+## Switching it
 
 1. `node tools/strip-reader-assets.mjs` copies the model and the runtime from `~/data/omr-scout` into `public/strip-reader/`
-   (not committed). Without the files the option does nothing.
-2. In the app's console: `localStorage.setItem('page-reader', 'strips')`, then read the page again. Values: `shapes` (the
-   app's reader, the default), `strips` (the model's staff finder, then any staff it missed from the app's), `strips:app`
-   (the app's staves only, no finder), `strips:finder`.
+   (not committed). Without the files the app falls back as above.
+2. In the app's console: `localStorage.setItem('page-reader', 'shapes')` turns it off. Values: `shapes`, `strips` (the model's
+   staff finder, then any staff it missed from the app's), `strips:app` (the app's staves only, no finder), `strips:finder`.
 
 Pieces: `src/analysis/reader-option.js` (the option), `src/ui/strip-reader.js` (the worker's handle), `strip-worker.js`
 (model in plain WASM, one thread), `strip-image.js` (straighten, staves), `strip-tokens.js` (tokens to notes, missing clefs
