@@ -342,7 +342,17 @@ export const judgeable = (r, limit = 5) => !!r && Number.isFinite(r.plusMinus) &
 // Fitted (session 3, urmp4): tools/short-notes-report.mjs --calibrate combo:per:heard --heard-periods --undisputed on the even
 // urmp design pieces (92.7% inside at +-<=5), checked on the odd (92.6%); the fit on the odd pieces agrees except agree 1.
 export const NOTE_CENTS_UNCERTAINTY = { floor: 0.25, noise: 0.25, edge: 0.25, short: 100, agree: 1.5, cal: 1.645 };
-export function noteCents(samples, sr, { start, end, nextStart = null, midi, a4 = 440, engineCents = null, limit = 5, uncertainty = NOTE_CENTS_UNCERTAINTY, reach = 0.03 } = {}) {
+// THE SAME SPAN READ WHOLE (`whole`, on by default; wave 4 scanfix). The reading above is the MEDIAN of two-period frames. Where
+// two sounds beat inside the note (a string ringing on under it, the note before still sounding) the short frames swing and
+// their median can sit off the note while every frame-based witness above agrees with it (the engine's frames are periods
+// too). Two readings of the whole span at once come back with it: by the period (per:whole, k periods at once: `wholeCents`)
+// and by the partials (harm:whole: `partialsCents`); `split` = |wholeCents - cents|. note-verdict.js (outvoted) does not colour
+// a note both of them contradict. The case: design 2221 (cello), printed D4 at 103.91 s on a strip-read scan, -5.5 c flat
+// (+-3.0) where SwiftF0 reads +6.4; whole +4.9, partials +6.1. `whole: 'pm'` instead widens the +- to the split wherever it is
+// over `limit`: MEASURED and not taken (urmp notation, route old, all pieces: 128 note-cents colours refused, median error
+// 0.8 c; unseen coloured 55.4 -> 54.4). `whole: false`: neither reading. The +- and `judgeable` are unchanged by default.
+// CPU: one NSDF per k (k = 1, 2, 4, 8) and one FFT over the span, only on notes the gate already refused.
+export function noteCents(samples, sr, { start, end, nextStart = null, midi, a4 = 440, engineCents = null, limit = 5, uncertainty = NOTE_CENTS_UNCERTAINTY, reach = 0.03, whole = true } = {}) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || !(end > start)) return null;
   const guessCents = Number.isFinite(engineCents) && Math.abs(engineCents) < 80 ? engineCents : 0;
   const ioiEnd = Number.isFinite(nextStart) && nextStart > start + 0.02 ? Math.min(nextStart, start + 4) : end;
@@ -354,8 +364,20 @@ export function noteCents(samples, sr, { start, end, nextStart = null, midi, a4 
   const disagree = others.length ? Math.max(...others.map((c) => Math.abs(c - main.cents))) : 0;
   const heardPeriods = (end - start) * hzOf(midi, a4);
   const sigma = sigmaOf({ mad: main.mad, nIndep: main.nIndep, edge: main.edge, periods: Math.min(main.periods, heardPeriods), disagree }, uncertainty);
-  const plusMinus = uncertainty.cal * sigma;
-  return { ...main, method: 'note-cents', heardPeriods, disagree, sigma, plusMinus, judgeable: plusMinus <= limit };
+  let plusMinus = uncertainty.cal * sigma;
+  let wholeCents = null;
+  let partialsCents = null;
+  if (whole) {
+    const w = measureNoteCents(samples, sr, { start, end: ioiEnd, midi, a4, guessCents: main.cents, method: 'per:whole', uncertainty, reach });
+    if (w && Number.isFinite(w.cents)) {
+      wholeCents = w.cents;
+      if (whole === 'pm' && Math.abs(w.cents - main.cents) > limit) plusMinus = Math.max(plusMinus, Math.abs(w.cents - main.cents));
+    }
+    const h = measureNoteCents(samples, sr, { start, end: ioiEnd, midi, a4, guessCents: main.cents, method: 'harm:whole', uncertainty, reach });
+    if (h && Number.isFinite(h.cents)) partialsCents = h.cents;
+  }
+  const split = Number.isFinite(wholeCents) ? Math.abs(wholeCents - main.cents) : null;
+  return { ...main, method: 'note-cents', heardPeriods, disagree, wholeCents, partialsCents, split, sigma, plusMinus, judgeable: plusMinus <= limit };
 }
 
 // THE UNION (the lead's decision, session 3): today's verdict wherever today's gate (tools/cents-bench-math: match, alone,

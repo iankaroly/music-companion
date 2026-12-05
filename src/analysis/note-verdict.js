@@ -94,8 +94,24 @@ function centsMeasure(tuning, { sound, midi, nextStart, a4 }) {
     }
     if (!r || !Number.isFinite(r.cents)) return null;
     const plusMinus = r.plusMinus * (route === 'rhythm' ? CENTS.rhythmWiden : 1);
-    return plusMinus <= CENTS.limit ? { cents: r.cents, plusMinus } : null;
+    const witnesses = [r.wholeCents, r.partialsCents].filter(Number.isFinite);
+    return plusMinus <= CENTS.limit ? { cents: r.cents, plusMinus, ...(witnesses.length ? { witnesses } : {}) } : null;
   };
+}
+
+// THE SECOND OPINION OUTVOTED (wave 4 scanfix). noteCents also reads the note's whole span at once, by its period
+// (`wholeCents`, per:whole) and by its partials (`partialsCents`, harm:whole). A note-cents colour is not shown where BOTH
+// whole-span readings agree with each other (within CENTS.limit), are more than CENTS.limit from the frames' reading, and give
+// the note another colour. The case: design 2221 (cello), a strip-read D4 at 103.91 s, frames -5.5 c flat (+-3.0), whole +4.9,
+// partials +6.1, SwiftF0 +6.4: the one wrong-way colour on the design scans. MEASURED, narrower than the alternatives (urmp
+// notation, all pieces, route old, note-cents colours 1417): per:whole alone, any colour change -> 28 refused, 25 of them the
+// right colour (unseen coloured 55.4 -> 55.1); its +- widened to the split -> 128 refused (55.4 -> 54.4); both witnesses ->
+// 5 refused (unseen 55.4, unchanged); this rule -> see the scanfix REPORT. A test: tests/note-cents-whole.test.js.
+export function outvoted(m, zone) {
+  const w = m?.witnesses;
+  if (!Array.isArray(w) || w.length < 2 || !Number.isFinite(m.cents)) return false;
+  if (Math.max(...w) - Math.min(...w) > CENTS.limit) return false;
+  return w.every((c) => Math.abs(c - m.cents) > CENTS.limit && zone(c) !== zone(m.cents));
 }
 
 // The heard start of the next printed onset's sound (any sound, as the bench's ioi span): where this note's own sound ends.
@@ -271,8 +287,11 @@ export function judgeNote({
     return { kind, tone: kind, cents: c, printed: printedName, played, why: null, sound, ...extra };
   };
   // the second opinion (CENTS above): only where nothing but the length (or a note heard shorter than written) refuses it
+  // …and not where the same span read whole says otherwise (outvoted, above)
+  const zone = (c) => (Math.abs(c) < goodWithin ? 'good' : c > 0 ? 'sharp' : 'flat');
   const again = (route) => {
     const m = route && measure ? measure(route) : null;
+    if (m && outvoted(m, zone)) return null;
     return m ? colour(m.cents, { source: 'note-cents', plusMinus: m.plusMinus }) : null;
   };
   const heardShort = Number.isFinite(stretch) && stretch < GATE.fits[0];
