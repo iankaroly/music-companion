@@ -1,36 +1,53 @@
-# The strip reader (an option, off)
+# The strip reader (the default page reader)
 
 Sheet Music Scanner v1.0 reads each staff line of a page and names the notes; the app's own finder keeps placing them.
 One-staff parts only. It names; it does not place: positions come from the app's noteheads, and a head the reader has no
-partner for stays unnamed. Off unless asked for, and then nothing of it is downloaded.
+partner for stays unnamed. It is the default page reader (`DEFAULT_READER` in `reader-option.js`, reasons in the comment
+there); a stored `shapes` keeps the app's own reader.
 
-## Switching it on
+## Fallback to the app's own reader
+
+The page stays exactly as the app read it, and the strip reader is not asked again, when: a model file is missing (a
+build without `tools/strip-reader-assets.mjs`), a fetch fails (first open offline: asked again after 5 minutes), the
+worker cannot start or says nothing for 120 s, the WASM runs out of memory, or `navigator.deviceMemory` is 2 GB or less
+(Chrome and Android only; iOS does not say). Once the files have been fetched the service worker keeps them, so later
+offline opens use them. `stripsState()` in `src/ui/strip-reader.js` says which. Tested in `tests/strip-reader.test.js`.
+
+## Switching it
 
 1. `node tools/strip-reader-assets.mjs` copies the model and the runtime from `~/data/omr-scout` into `public/strip-reader/`
-   (not committed). Without the files the option does nothing.
-2. In the app's console: `localStorage.setItem('page-reader', 'strips')`, then read the page again. Values: `shapes` (the
-   app's reader, the default), `strips` (the model's staff finder, then any staff it missed from the app's), `strips:app`
-   (the app's staves only, no finder), `strips:finder`.
+   (not committed). Without the files the app falls back as above.
+2. In the app's console: `localStorage.setItem('page-reader', 'shapes')` turns it off. Values: `shapes`, `strips` (the model's
+   staff finder, then any staff it missed from the app's), `strips:app` (the app's staves only, no finder), `strips:finder`.
 
 Pieces: `src/analysis/reader-option.js` (the option), `src/ui/strip-reader.js` (the worker's handle), `strip-worker.js`
 (model in plain WASM, one thread), `strip-image.js` (straighten, staves), `strip-tokens.js` (tokens to notes, missing clefs
 carried from neighbour lines), `strip-merge.js` (pairing with the app's heads). Benches: `tools/strip-bench.mjs`, `npm run
 sync:e2e -- --reader strips`.
 
-## What ships, in MB (int8 reader)
+## What ships, in MB (int8 stored weights, the default of tools/strip-reader-assets.mjs)
 
 | file | MB |
 |---|---|
-| staff finder | 6.32 |
-| line reader, int8 | 14.79 |
+| staff finder (free height, int8 weights) | 1.66 |
+| line reader (int8) | 6.61 |
 | WASM with SIMD | 10.60 |
 | WASM without SIMD | 9.76 |
 | runtime JS and vocabulary | 0.16 |
 | licences and third-party notices | 0.34 |
-| **total** | **41.97** (32.2 without the plain WASM build) |
+| **total** | **29.12** (19.4 without the plain WASM build); a browser fetches 19.0 MB (one WASM) |
 
-Compressed for download the two models do not shrink (gzip 13.1 + 5.8 MB) and each WASM is about 2.7 MB gzipped; an installed app pays
-the full size. `strips:app` without the finder is 35.3 MB but reads much worse (below).
+`python3 tools/strip-reader-models.py` makes the finder with a free height and the smaller weights first (needs `pip install onnx numpy`).
+Against the full weights (21.1 MB of models) right note moved by at most 0.3 on the four design page kinds
+(wave4/strip-reader/REPORT.md). `strips:app` (no finder) loses 44 to 75 right-note points: the finder stays.
+
+## Memory
+
+Measured as the renderer's dirty footprint (what a phone counts), real workers, a 2-page PDF: the strip reader adds about
++0.19 GB over the app's own reader at its peak (first and second import alike), and the footprint after the import is
+below the app's own. How: the staff finder runs in bands of 128 rows with 96 rows of context (bit-for-bit the same marks),
+the finder and the line reader are separate workers, and each is terminated as soon as it is done, so only one is alive
+at a time. Cost: two model loads per page and about 2.5 times the finder's arithmetic.
 
 ## iOS 15
 
