@@ -88,6 +88,73 @@ await wait(500);
 check('Escape closed the part', await page.evaluate(() => document.querySelector('#reader')?.hidden === true));
 check('the tour is back on the same stop after the part is closed', await shown('#tour-card')
   && (await page.$eval('#tour-count', (e) => e.textContent)) === '1 of 10');
+// A PART REOPENED IN THE MIDDLE OF ITS READING PASS. The pill is painted from the page's own state; a part that was closed and
+// opened again while page 1 was still being read had no page yet when the reader asked, and showed nothing until the next
+// page began (or never, for a one-page part). Close it back to the Score tab, open it again from the shelf (listScores row
+// + openReader, as the shelf does) and the line must be up within a second of the reopen, still on page 1.
+for (const pages of [2, 1]) {
+  const sid = await page.evaluate(async ({ b64, pages }) => {
+    const { engravePart } = await import('/src/fixtures/engraved-page.js');
+    const { scoreId } = await engravePart({ base64: b64, name: `Reopen${pages}`, pages, systems: 6, perSystem: 8, space: 13 });
+    return scoreId;
+  }, { b64: font, pages });
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await page.evaluate((scoreId) => {
+    window.__seen = [];
+    window.__pass2 = import('/src/ui/score.js').then((S) => {
+      S.onReadProgress((id, st) => { if (id === scoreId) window.__seen.push(st.done ? 'done' : st.page); });
+      return S.measurePages(scoreId);
+    });
+  }, sid);
+  // page 1 begun and not yet finished
+  for (let i = 0; i < 100; i++) {
+    if (await page.evaluate(() => window.__seen.includes(1) && !window.__seen.includes('done') && !window.__seen.includes(2))) break;
+    await wait(50);
+  }
+  await page.evaluate(async () => (await import('/src/ui/reader.js')).close());
+  await wait(200);
+  const r = await page.evaluate(async (scoreId) => {
+    const { listScores } = await import('/src/store/db.js');
+    const row = (await listScores()).find((x) => x.id === scoreId);
+    const { openReader } = await import('/src/ui/reader.js');
+    const upAt = (sel) => { const e = document.querySelector(sel); return !!e && e.getBoundingClientRect().width > 0 && getComputedStyle(e).display !== 'none'; };
+    // a big scan on a slow phone: the page store answers late, so the reader is on screen, with no page yet, when it first asks
+    // what is being read (the reading pass itself keeps the main thread busy, so how the two interleave is otherwise luck)
+    const getOf = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (...args) {
+      const req = getOf.apply(this, args);
+      if (this.name !== 'score-pages' || !/loadScorePages/.test(new Error().stack)) return req;   // the reader's read, not the pass's own
+      return new Proxy(req, {
+        get: (t, k) => { const v = t[k]; return typeof v === 'function' ? v.bind(t) : v; },
+        set: (t, k, v) => { t[k] = k === 'onsuccess' ? (e) => setTimeout(() => v.call(t, e), 500) : v; return true; },
+      });
+    };
+    const t0 = performance.now();
+    const before = window.__seen.slice();
+    await openReader(row);
+    const opened = performance.now() - t0;
+    IDBObjectStore.prototype.get = getOf;
+    let shownAt = null, text = null, seenAtShow = null;
+    while (performance.now() - t0 < opened + 1000) {
+      if (upAt('#reader-reading')) { shownAt = performance.now() - t0; text = document.querySelector('#reader-reading').textContent; seenAtShow = window.__seen.slice(); break; }
+      await new Promise((res) => setTimeout(res, 20));
+    }
+    return { before, shownAt, text, seenAtShow, opened };
+  }, sid);
+  const stillOnOne = r.before.includes(1) && !r.before.includes(2) && !r.before.includes('done');
+  check(`${pages}-page part: reopened while page 1 is being read`, stillOnOne, JSON.stringify(r.before));
+  check(`${pages}-page part: the reading line is up within 1 s of the reopen, before the next page starts`,
+    r.shownAt !== null && !(r.seenAtShow ?? []).includes(2) && !(r.seenAtShow ?? []).includes('done'),
+    `${r.shownAt === null ? `not shown in 1 s after the reopen (open took ${Math.round(r.opened)} ms)` : `shown ${Math.round(r.shownAt)} ms in, open took ${Math.round(r.opened)} ms`}, "${r.text}", progress ${JSON.stringify(r.seenAtShow)}`);
+  check(`${pages}-page part: ...and it names the page being read`, pages === 2 ? /^Reading page 1 of 2/.test(r.text ?? '') : /^Reading the page/.test(r.text ?? ''), r.text ?? '');
+  await page.evaluate(() => window.__pass2);
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  await wait(300);
+  check(`${pages}-page part: the line is gone when the pass ends`, !(await shown('#reader-reading')));
+  await page.evaluate(async () => (await import('/src/ui/reader.js')).close());
+  await wait(300);
+}
+
 check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 200));
 await browser.close();
 const failed = results.filter((r) => !r.pass).length;
