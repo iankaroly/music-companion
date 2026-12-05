@@ -68,11 +68,11 @@ const PAIRING = 'pairing';
 export const DEFAULT_PAIRING = 'path';
 // What each choice hands pairNotes (scan-view.js). 'path+scraps' (tempo track, not the default): the path, and a second path
 // where a sound much shorter than the take's own notes costs that much less to leave out (scan-match.js `fragment`), taken
-// only where the first refused the take or needed more passes (`fragmentPick`): a slow take hears more scraps.
+// only where the first refused the take or was judged with a smaller margin (`fragmentPick: 'margin'`): a slow take hears more scraps.
 export const PAIRINGS = Object.freeze({
   old: Object.freeze({ match: 'old' }),
   path: Object.freeze({ match: 'path' }),
-  'path+scraps': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: true }),
+  'path+scraps': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin' }),
 });
 const pairingKnown = (id) => (Object.hasOwn(PAIRINGS, id) ? id : DEFAULT_PAIRING);
 

@@ -44,8 +44,9 @@ export const MATCH = Object.freeze({
   maxCells: 80e6,                                    // above this the path is not traced: the caller keeps its old answer
   fragment: null,                                     // OFF. A share (0.5): a sound shorter than this share of the take's own
                                                       // note length (`ownLength`) costs that much less to leave out (tempo track)
-  fragmentPick: false,                                // true: the path with `fragment` is a second opinion, taken only where the
-                                                      // path without it refused the take or needed more passes (more jumps)
+  fragmentPick: false,                                // true / 'passes': the path with `fragment` is a second opinion, taken only
+                                                      // where the path without it refused the take or needed more passes;
+                                                      // 'margin': ... or was judged with a smaller margin over its rivals (keepScraps)
   clefs: Object.freeze(['bass', 'treble', 'tenor', 'alto']),
 });
 
@@ -248,6 +249,19 @@ function fragmentWeights(notes, fragment) {
   });
 }
 
+// WHICH OF THE TWO PATHS A TAKE KEEPS (option `fragmentPick`). Either way only an accepted scraps path, and always where the
+// plain path was refused. 'passes' (true): the scraps path where it needs fewer passes. 'margin': where its judge's bits over
+// what it needed (bits / need: the rivals are weighed with the same weights, so the two shares compare) beat the plain one's.
+// FITTED on design 2217, 2219, 2221 (e2e, plain / x0.5 / x0.75 / x1.5 / x2 / rubato / accel, shapes vector + photo and strips):
+// hybrid +28.1 against +20.7 (sum of row changes), no row worse than 0.3; told on 2218, 2220, 2222: +30.3 against +28.0,
+// jumps +30.1 / +28.5, press +50.2 / +31.7. Fewer passes left 2219 photo x0.5 at 63 (the scraps path: 79, as many passes).
+export function keepScraps(plain, scraps, rule = 'passes') {
+  if (!scraps?.accepted) return false;
+  if (!plain?.accepted) return true;
+  if (rule === 'margin') return scraps.bits / scraps.need > plain.bits / plain.need;
+  return scraps.segs.length < plain.segs.length;
+}
+
 /**
  * The take against the page.
  *
@@ -266,8 +280,7 @@ export function matchTake(heads, played, options = {}) {
     const plain = matchTake(heads, played, { ...options, fragment: null, fragmentPick: false });
     if (!plain || (plain.accepted && plain.segs.length <= 1)) return plain; // one pass cannot be bettered: not asked twice
     const scraps = matchTake(heads, played, { ...options, fragmentPick: false });
-    const simpler = scraps?.accepted && (!plain.accepted || scraps.segs.length < plain.segs.length);
-    return simpler ? { ...scraps, scraps: true } : plain;
+    return keepScraps(plain, scraps, o.fragmentPick) ? { ...scraps, scraps: true } : plain;
   }
   const all = heads ?? [];
   // the chord voice is the second string of a double stop, sorted into the take by when it closed: not a line of music

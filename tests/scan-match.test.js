@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { matchTake, MATCH, ownLength } from '../src/analysis/scan-match.js';
+import { matchTake, MATCH, ownLength, keepScraps } from '../src/analysis/scan-match.js';
 import { pairNotes } from '../src/ui/scan-view.js';
 import { syncTake, clickTimesOfPasses } from '../src/analysis/scan-sync.js';
 import { loadPairing, savePairing } from '../src/analysis/aligner-option.js';
@@ -268,6 +268,28 @@ describe('a slow take hears more scraps (scan-match, option fragment)', () => {
     for (const scraps of [0.5, 2]) expect(matchTake(page(PIECE), slow(OTHER, { note: 0.5, scraps, seed: 11 }), pick).accepted).toBe(false);
   });
 
+  it("keeps the scraps path by the judge's margin ('margin'), not only by fewer passes", () => {
+    const path = (accepted, bits, need, passes) => ({ accepted, bits, need, segs: Array(passes).fill({}) });
+    // as many passes, a wider margin over the rivals (2219 photo x0.5): only 'margin' takes it
+    expect(keepScraps(path(true, 300, 200, 6), path(true, 400, 200, 6), 'passes')).toBe(false);
+    expect(keepScraps(path(true, 300, 200, 6), path(true, 400, 200, 6), 'margin')).toBe(true);
+    // fewer passes but a narrower margin: only 'passes' takes it
+    expect(keepScraps(path(true, 400, 200, 4), path(true, 300, 200, 2), 'passes')).toBe(true);
+    expect(keepScraps(path(true, 400, 200, 4), path(true, 300, 200, 2), 'margin')).toBe(false);
+    // a refused scraps path is never kept; a refused plain path always gives way to an accepted one
+    for (const rule of ['passes', 'margin']) {
+      expect(keepScraps(path(true, 300, 200, 6), path(false, 900, 200, 1), rule)).toBe(false);
+      expect(keepScraps(path(false, 100, 200, 0), path(true, 250, 200, 3), rule)).toBe(true);
+    }
+    // the whole take: a clean one is answered as without it, the slow one is placed, another piece refused
+    const pick = { fragment: 0.5, fragmentPick: 'margin' };
+    const clean = slow(PIECE, { note: 0.25, scraps: 0, seed: 3 });
+    expect(matchTake(page(PIECE), clean, pick)).toEqual(matchTake(page(PIECE), clean));
+    const m = matchTake(page(PIECE), slow(PIECE, { note: 0.5, scraps: 2, seed: 11 }), pick);
+    expect(m.accepted && m.scraps).toBe(true);
+    expect(matchTake(page(PIECE), slow(OTHER, { note: 0.5, scraps: 2, seed: 11 }), pick).accepted).toBe(false);
+  });
+
   it('is off by default, and the take\'s own note length follows the long notes, not the scraps', () => {
     expect(MATCH.fragment).toBe(null);
     const take = slow(PIECE, { note: 0.5, scraps: 2, seed: 11 });
@@ -283,7 +305,7 @@ describe("the pairing choice 'path+scraps' (tempo track)", () => {
     expect(DEFAULT_PAIRING).toBe('path');
     expect(savePairing('path+scraps', s)).toBe('path+scraps');
     expect(loadPairing(s)).toBe('path+scraps');
-    expect(pairingOptions('path+scraps')).toEqual({ match: 'path', fragment: 0.5, fragmentPick: true });
+    expect(pairingOptions('path+scraps')).toEqual({ match: 'path', fragment: 0.5, fragmentPick: 'margin' });
     expect(pairingOptions('path')).toEqual({ match: 'path' });
     expect(pairingOptions('old')).toEqual({ match: 'old' });
     expect(pairingOptions('nonsense')).toEqual({ match: 'path' });
