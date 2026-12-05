@@ -22,7 +22,7 @@ const bytes = (await readFile(pdf)).toString('base64');
 
 const browser = await puppeteer.launch({ executablePath: SHELL, headless: true, args: ['--no-sandbox'] });
 const pid = browser.process().pid;
-let peak = 0;
+let peak = 0; const timeline = [];
 const sample = setInterval(() => {
   try {
     const kb = execSync(`ps -o rss= -g ${pid} 2>/dev/null || true`).toString().split('\n').reduce((s, l) => s + (Number(l) || 0), 0);
@@ -31,7 +31,7 @@ const sample = setInterval(() => {
     const mine = new Set([pid]);
     for (let grew = true; grew;) { grew = false; for (const [p, pp] of all) if (!mine.has(p) && mine.has(pp)) { mine.add(p); grew = true; } }
     const tot = all.filter(([p]) => mine.has(p)).reduce((s, [, , r]) => s + r, 0);
-    peak = Math.max(peak, tot, kb);
+    peak = Math.max(peak, tot, kb); timeline.push([Date.now(), tot]);
   } catch { /* ignore */ }
 }, 100);
 
@@ -56,7 +56,7 @@ await page.evaluateOnNewDocument((r, inline) => {
   localStorage.setItem('page-reader', r);
   window.__strip = [];
   const W = window.Worker;
-  const note = (e) => { if (e.data && !e.data.busy && e.data.ms) window.__strip.push(e.data.ms); };
+  const note = (e) => { if (e.data && !e.data.busy && e.data.ms) window.__strip.push({ ...e.data.ms, at: Date.now() }); };
   window.Worker = class extends W {
     constructor(url, opts) {
       if (!inline || !/strip-worker/.test(String(url))) { super(url, opts); this.addEventListener('message', note); return; }
@@ -98,6 +98,10 @@ for (const n of ['costa', 'costb']) runs.push(await runOnce(n));
 const shot = flag('shot', null);
 if (shot) await page.screenshot({ path: shot });
 clearInterval(sample);
+// peak resident memory before the first page finished, between pages one and two, and after (does a page release?)
+const ends = (runs.at(-1).worker.map((w) => w.at)).filter(Boolean);
+const peakIn = (a, b) => Math.round(Math.max(0, ...timeline.filter(([t]) => t >= a && t < b).map(([, r]) => r)) / 1024);
+const memory = { idleMB: Math.round(timeline[0]?.[1] / 1024), untilPage1MB: peakIn(0, ends[0] ?? 1e15), page1to2MB: peakIn(ends[0] ?? 0, ends[1] ?? 1e15), afterMB: peakIn(ends[1] ?? 0, 1e15), endMB: Math.round(timeline.at(-1)[1] / 1024) };
 const fetched = net.reduce((s, n) => s + n.bytes, 0);
-console.log(JSON.stringify({ reader, rate, fetchedMB: +(fetched / 1e6).toFixed(2), files: net, peakRssMB: Math.round(peak / 1024), workerThrottled, runs, errors }, null, 1));
+console.log(JSON.stringify({ reader, rate, fetchedMB: +(fetched / 1e6).toFixed(2), files: net, peakRssMB: Math.round(peak / 1024), memory, workerThrottled, runs, errors }, null, 1));
 await browser.close();
