@@ -632,7 +632,7 @@ try {
 
       // routes on the page as read
       const base = {};
-      const ROUTES = ['marks', 'press', ...(PAIRING.match === 'path' ? ['press-heard'] : []), 'est-old', 'est-hybrid'];
+      const ROUTES = ['marks', 'press', ...(PAIRING.match.startsWith('path') ? ['press-heard'] : []), 'est-old', 'est-hybrid'];
       const only = has('routes') ? flag('routes').split(',') : null;
       row.ms = {}; row.accepted = {}; row.back = {};
       const diffs = {};

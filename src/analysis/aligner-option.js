@@ -65,7 +65,12 @@ const PAIRING = 'pairing';
 // THE SCANNED-PAGE PAIRING DEFAULT (lead's call, wave 3 codefix): 'path'. 'old' refused every whole real take on the design
 // pages (e2e 2217-2222: right note 0 on every page kind) and accepted 40 of 234 wrong loops; 'path' accepts the whole takes
 // and refuses every wrong and foreign take, and costs practice loops and takes under ~80 notes (scan-times-check).
-export const DEFAULT_PAIRING = 'path';
+// WAVE 4 LOOPS: 'path+loops' = 'path' plus, only for a take 'path' refuses, one pass judged alone (scan-match.js judgeOnePass).
+// Design pages 2217-2222, vector, both readers: right practice loops found 30/324 (path alone 13; all of the gain is on pages
+// 2218-2219, none on 2220-2222), takes of 20/40/80 notes 7/36, 18/36, 23/36 (path alone 2, 9, 21); wrong loops 0/468,
+// foreign loops 0/2808, foreign 0/936, key 0/192, wrong takes of 20/40/80/200 notes 0/624; whole takes 12/12 as before.
+// A take 'path' accepts is returned unchanged. Report: ~/data/sync-bench/wave4/loops/REPORT.md. Set 'path' to undo.
+export const DEFAULT_PAIRING = 'path+loops';
 const pairingKnown = (id) => (id === 'path' || id === 'path+loops' || id === 'old' ? id : DEFAULT_PAIRING);
 
 export function loadPairing(storage = globalThis.localStorage) {
