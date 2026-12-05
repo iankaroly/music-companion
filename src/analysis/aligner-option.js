@@ -65,7 +65,13 @@ const PAIRING = 'pairing';
 // THE SCANNED-PAGE PAIRING DEFAULT (lead's call, wave 3 codefix): 'path'. 'old' refused every whole real take on the design
 // pages (e2e 2217-2222: right note 0 on every page kind) and accepted 40 of 234 wrong loops; 'path' accepts the whole takes
 // and refuses every wrong and foreign take, and costs practice loops and takes under ~80 notes (scan-times-check).
-export const DEFAULT_PAIRING = 'path';
+// FLIPPED TO 'path+scraps' (wave 4 tempo, refusal check ~/data/sync-bench/wave4/tempo/REPORT-refusal.md; design 2217-2222,
+// scan-times-check): wrong takes 0 of 78 accepted and foreign 0 of 1482 (same as 'path'), wrong-20 0 of 234, wrong/foreign loops 0
+// of 4914; right loops 13 -> 17 of 486, right 80-note stretches 27 -> 35 of 54. Right note % of sure heads, raster/photo-soft/suite,
+// plain tempo: no row worse (all +0.2 to +2.6; hybrid raster 82.8 -> 84.2, photo-soft 38.2 -> 40.5, suite 85.0 -> 85.9). Slow takes (x0.5,
+// tempo REPORT): shapes vector hybrid 66.7 -> 78.9, strips 81.0 -> 87.3, plain within 0.3. Costs ~2x pairing CPU (0.25 -> 0.52 s per
+// minute of audio, median). A stored 'old' or 'path' still wins (pairingKnown below); only a viewer who never chose gets this.
+export const DEFAULT_PAIRING = 'path+scraps';
 // What each choice hands pairNotes (scan-view.js). 'path+scraps' (tempo track, not the default): the path, and a second path
 // where a sound much shorter than the take's own notes costs that much less to leave out (scan-match.js `fragment`), taken
 // only where the first refused the take or was judged with a smaller margin (`fragmentPick: 'margin'`): a slow take hears more scraps.
