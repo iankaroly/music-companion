@@ -56,6 +56,19 @@ export const GAP_DEFAULTS = Object.freeze({
   maxEvents: 400,      // a gap with more events than this keeps the baseline
   confirm: true,       // an anchor must also be confirmed by the frames
   confirmRise: 0.4,    // evidence after the stamp minus before it, normalised
+  // A NOTE ENTERING FROM SILENCE. The 'before' frames above sit 23-58 ms ahead of the stamp, and a 186 ms frame there already
+  // holds 35-70 ms of the note; after silence the whitening reads that leading edge as the pitch, the rise falls under
+  // confirmRise and a clean, exact anchor is refused, then re-solved up to half a frame early, into the silence (the browser
+  // check tuning-display-check.mjs, TUNING=cents: note 12 at 82 ms early, so the 90 ms note before it lost the tempo it is judged
+  // by; tests/hybrid-confirm.test.js). A number = dB: where the audio over the frame before the stamp is that much quieter than
+  // the note's first 100 ms, 'before' is read from frames whose window ends before the stamp. true = everywhere, false = never.
+  // MEASURED, free bench design (wave 4 tunewire REPORT-fixer2), RIGHT0 / @50z / @100:
+  //   true (everywhere): @100 down on every MusicNet set (mn-plain 86.3 -> 81.3, mn-mid 83.7 -> 79.3), bach-violin 92.7 -> 87.6:
+  //     on real legato takes the refused stamps are late and the frames' time is the better one. Dead end.
+  //   30 dB, hybrid: no set worse by more than 0.1 (mn-restart RIGHT0 70.4 -> 70.3); expressive-violin 75.8 -> 76.2 RIGHT0,
+  //     urmp 79.2 -> 79.4, mn-silence 73.9 -> 74.0. jumps+attack: within 0.2 everywhere (expressive-violin-written RIGHT0 81.5 ->
+  //     81.3, urmp @100 96.0 -> 95.9; mn-silence +0.1). 20 dB the same within 0.1, urmp RIGHT0 80.0.
+  confirmClear: false,
   nominal: null,       // one time per event from jump-path.js: an event may also be looked for around it ...
   leanHalf: 0.3,       // ... within this many seconds
   trust: 1,            // 1 = an event is expected to last as written; less = leaning towards the time `nominal` gives it
@@ -481,6 +494,21 @@ function solveGap({ F, events, first, count, tP, tQ, bP, bQ, spb, rowsP = null, 
   });
 }
 
+// GAP_DEFAULTS.confirmClear: true = always; a number = only where the mean square of the audio over the frame before the stamp
+// is that many dB under the note's first 100 ms (a note entering from silence). `at` in the seconds of `samples`.
+function clearBefore(rule, samples, sampleRate, at, F) {
+  if (!rule) return false;
+  if (rule === true) return true;
+  if (!samples || !Number.isFinite(at)) return false;
+  const ms = (a, b) => {
+    const i0 = Math.max(0, Math.floor(a * sampleRate)); const i1 = Math.min(samples.length, Math.floor(b * sampleRate));
+    let e = 0; for (let i = i0; i < i1; i++) e += samples[i] * samples[i];
+    return i1 > i0 ? e / (i1 - i0) : 0;
+  };
+  const quiet = ms(at - F.frameSeconds, at - 0.01); const loud = ms(at, at + 0.1);
+  return loud > 0 && 10 * Math.log10((quiet + 1e-12) / loud) <= -rule;
+}
+
 // ---------------------------------------------------------------------------
 // the whole refinement
 // ---------------------------------------------------------------------------
@@ -513,7 +541,8 @@ export function hybridClicks({ samples, sampleRate, notes, baseline, options = {
       const f = frameOf(baseline[i].start);
       const r = row.get(notes[i].midi);
       let before = 0; let after = 0;
-      for (let d = 1; d <= 4; d++) { before += evAt(r, f - d - 1); after += evAt(r, f + d); }
+      const clear = clearBefore(o.confirmClear, samples, sampleRate, baseline[i].start + audioFrom, F) ? Math.round(F.frameSeconds / 2 / F.hop) : 0;
+      for (let d = 1; d <= 4; d++) { before += evAt(r, f - d - 1 - clear); after += evAt(r, f + d); }
       if ((after - before) / 4 < o.confirmRise) continue;
     }
     stats.confirmed++;
