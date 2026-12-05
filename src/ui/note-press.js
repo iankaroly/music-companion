@@ -260,7 +260,7 @@ function seenRows(host) {
  * Say something beside a pressed note, for a moment. `x`, `y` in the host's pixels. With `clear` ({ band, obstacles },
  * see pillSpot) it stands off the line of music; without, above the point as it always did.
  */
-export function sayAt(host, text, x, y, { width = host.clientWidth, clear = null } = {}) {
+export function sayAt(host, text, x, y, { width = host.clientWidth, clear = null, busy = false } = {}) {
   let pill = host.querySelector(':scope > .note-say');
   if (!pill) {
     pill = document.createElement('div');
@@ -271,6 +271,10 @@ export function sayAt(host, text, x, y, { width = host.clientWidth, clear = null
   clearTimeout(Number(pill.dataset.timer));
   pill.textContent = text;
   pill.classList.remove('gone');
+  // A pill that says the app is WORKING (the first press waits ~4 s for the note times) stays, with a small spinner, until
+  // `settleSay` is called when the answer comes; it used to fade at 1.8 s and leave ~2 s of nothing. The spinner is in the
+  // pill (it is placed by its measured size, so the class goes on first) and the pill is absolute: nothing else moves.
+  pill.classList.toggle('busy', busy);
   const half = pill.offsetWidth / 2;
   let left = Math.round(Math.max(half + 4, Math.min(width - half - 4, x)));
   if (clear?.band) {
@@ -289,8 +293,24 @@ export function sayAt(host, text, x, y, { width = host.clientWidth, clear = null
     const above = y - pill.offsetHeight - 14;
     pill.style.top = `${Math.round(above > 2 ? above : y + 14)}px`;
   }
-  pill.dataset.timer = String(setTimeout(() => pill.classList.add('gone'), 1800));
+  // a busy pill is held, but never for ever: the answer that would end it may never come (a page turned away, a view closed)
+  pill.dataset.timer = String(setTimeout(() => pill.classList.add('gone'), busy ? BUSY_HOLD_MS : 1800));
   return pill;
+}
+
+// the longest a "working" pill stays with no answer
+const BUSY_HOLD_MS = 20000;
+
+/**
+ * The answer has come (or failed): a pill still saying it is working goes now, so a press that then has nothing to say
+ * (a note with no verdict) does not leave "Finding the notes…" behind. A pill that says anything else is left to its timer.
+ */
+export function settleSay(host) {
+  const pill = host?.querySelector?.(':scope > .note-say.busy');
+  if (!pill) return;
+  clearTimeout(Number(pill.dataset.timer));
+  pill.classList.remove('busy');
+  pill.classList.add('gone');
 }
 
 /**

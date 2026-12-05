@@ -1551,6 +1551,19 @@
       transition: opacity 200ms ease-out;
     }
     .note-say.gone { opacity: 0; }
+    /* "Finding the notes…": the app is working, not done. A spinner in the pill, the pill staying until the answer. */
+    .note-say.busy::before {
+      content: "";
+      display: inline-block;
+      vertical-align: -0.12em;
+      width: 0.75em;
+      height: 0.75em;
+      margin-right: 0.45em;
+      border-radius: 50%;
+      border: 2px solid var(--line-strong);
+      border-top-color: var(--primary);
+      animation: reader-opening-spin 0.9s linear infinite;
+    }
     /* A phone page has a line of music every ~41 px: a smaller pill finds a gap beside the pressed note more often
        (note-press.js pillPlace; wave 3 codefix review, 2218 at 390 px). */
     @media (max-width: 480px) { .note-say { font-size: 0.75rem; padding: 0.2rem 0.55rem; line-height: 1.25; } }
@@ -1583,6 +1596,7 @@
       .note-ping { animation: none; }
       .scan-note.pressed, .scan-quiet.pressed { animation: none; box-shadow: 0 0 0 3px var(--primary); }
       .note-say { transition: none; }
+      .note-say.busy::before { animation: none; }
     }
 
     .scan-pairing { display: block; color: var(--muted); font-size: 0.76rem; margin-top: 0.25rem; }
