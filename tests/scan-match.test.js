@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { matchTake } from '../src/analysis/scan-match.js';
+import { matchTake, MATCH, ownLength } from '../src/analysis/scan-match.js';
 import { pairNotes } from '../src/ui/scan-view.js';
 import { syncTake, clickTimesOfPasses } from '../src/analysis/scan-sync.js';
 import { loadPairing, savePairing } from '../src/analysis/aligner-option.js';
@@ -215,5 +215,78 @@ describe('the choice', () => {
     const blind = page(PIECE).map(({ midi, matchMidi, step, ...h }) => ({ ...h, step: null, midi: null, matchMidi: null }));
     const played = play(PIECE.map((s) => sound(s)));
     expect(pairNotes(blind, played, { match: 'path' })).toEqual(pairNotes(blind, played));
+  });
+});
+
+describe('a slow take hears more scraps (scan-match, option fragment)', () => {
+  // each printed note played as one long sound and `scraps` short sounds after it at pitches the music does not have
+  // there (a bow change, a ringing string, the change of note): at half speed a note carries twice the scraps
+  function slow(steps, { note, scraps, seed }) {
+    const r = rng(seed); const out = []; let t = 0;
+    for (const s of steps) {
+      out.push({ midi: sound(s), start: t, end: t + note * 0.8, cents: 0 }); t += note * 0.8;
+      const k = Math.floor(scraps) + (r() < scraps % 1 ? 1 : 0);
+      for (let j = 0; j < k; j++) {
+        const len = 0.04 + 0.04 * r();
+        out.push({ midi: sound(s) + [-19, -14, 9, 13, 17, 24, -7, 6][Math.floor(r() * 8)], start: t, end: t + len, cents: 0 });
+        t += len;
+      }
+      t = Math.max(t, out.at(-1).end) + 0.01;
+    }
+    return out;
+  }
+  const marked = (m) => (m.accepted ? m.segs.reduce((n, g) => n + g.marks.length, 0) : 0);
+
+  it('places a slow take with two scraps a note that the path refuses without it, in one pass', () => {
+    const take = slow(PIECE, { note: 0.5, scraps: 2, seed: 11 });
+    expect(matchTake(page(PIECE), take).accepted).toBe(false);
+    const m = matchTake(page(PIECE), take, { fragment: 0.5 });
+    expect(m.accepted).toBe(true);
+    expect(m.segs.length).toBe(1);
+    expect(marked(m)).toBe(PIECE.length);
+    // every mark is a played note, none a scrap
+    expect(m.segs[0].marks.every(({ off }) => off === 0)).toBe(true);
+  });
+
+  it('still refuses another piece played the same way, and changes nothing on a take with few scraps', () => {
+    for (const scraps of [0.5, 2]) expect(matchTake(page(PIECE), slow(OTHER, { note: 0.5, scraps, seed: 11 }), { fragment: 0.5 }).accepted).toBe(false);
+    const normal = slow(PIECE, { note: 0.25, scraps: 0.5, seed: 11 });
+    const a = matchTake(page(PIECE), normal); const b = matchTake(page(PIECE), normal, { fragment: 0.5 });
+    expect(a.accepted && b.accepted).toBe(true);
+    expect(b.segs.map((g) => g.marks.map((k) => k.index))).toEqual(a.segs.map((g) => g.marks.map((k) => k.index)));
+  });
+
+  it('as a second opinion (fragmentPick) it answers a clean take exactly as without it, and still places the slow one', () => {
+    const pick = { fragment: 0.5, fragmentPick: true };
+    for (const take of [slow(PIECE, { note: 0.25, scraps: 0.5, seed: 11 }), slow(PIECE, { note: 0.25, scraps: 0, seed: 3 })]) {
+      expect(matchTake(page(PIECE), take, pick)).toEqual(matchTake(page(PIECE), take));
+    }
+    const take = slow(PIECE, { note: 0.5, scraps: 2, seed: 11 });
+    const m = matchTake(page(PIECE), take, pick);
+    expect(m.accepted && m.scraps).toBe(true);
+    expect(marked(m)).toBe(PIECE.length);
+    for (const scraps of [0.5, 2]) expect(matchTake(page(PIECE), slow(OTHER, { note: 0.5, scraps, seed: 11 }), pick).accepted).toBe(false);
+  });
+
+  it('is off by default, and the take\'s own note length follows the long notes, not the scraps', () => {
+    expect(MATCH.fragment).toBe(null);
+    const take = slow(PIECE, { note: 0.5, scraps: 2, seed: 11 });
+    expect(ownLength(take)).toBeCloseTo(0.4, 5);
+    expect(ownLength(slow(PIECE, { note: 1, scraps: 2, seed: 11 }))).toBeCloseTo(0.8, 5);
+  });
+});
+
+describe("the pairing choice 'path+scraps' (tempo track)", () => {
+  it('is stored and read back, hands pairNotes the path with `fragment`, and is not the default', async () => {
+    const { pairingOptions, PAIRINGS, DEFAULT_PAIRING } = await import('../src/analysis/aligner-option.js');
+    const store = new Map(); const s = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+    expect(DEFAULT_PAIRING).toBe('path');
+    expect(savePairing('path+scraps', s)).toBe('path+scraps');
+    expect(loadPairing(s)).toBe('path+scraps');
+    expect(pairingOptions('path+scraps')).toEqual({ match: 'path', fragment: 0.5, fragmentPick: true });
+    expect(pairingOptions('path')).toEqual({ match: 'path' });
+    expect(pairingOptions('old')).toEqual({ match: 'old' });
+    expect(pairingOptions('nonsense')).toEqual({ match: 'path' });
+    expect(Object.isFrozen(PAIRINGS['path+scraps'])).toBe(true);
   });
 });

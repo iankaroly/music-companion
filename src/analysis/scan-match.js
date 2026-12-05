@@ -42,6 +42,10 @@ export const MATCH = Object.freeze({
   keyTest: true,                                      // refused where the take moved (not by octaves) fits the page as read better
   whole: 0.6,                                         // the share of the most any page could say, that is believed as it stands
   maxCells: 80e6,                                    // above this the path is not traced: the caller keeps its old answer
+  fragment: null,                                     // OFF. A share (0.5): a sound shorter than this share of the take's own
+                                                      // note length (`ownLength`) costs that much less to leave out (tempo track)
+  fragmentPick: false,                                // true: the path with `fragment` is a second opinion, taken only where the
+                                                      // path without it refused the take or needed more passes (more jumps)
   clefs: Object.freeze(['bass', 'treble', 'tenor', 'alto']),
 });
 
@@ -65,7 +69,7 @@ const STEP = 1; const SWITCH = 2; const INSERT = 3; const SKIP = 4; const JUMP =
 
 // The best path of pitches `P` through `page` (from `readings`). Returns { bits } or, traced, { bits, segs }: the
 // stretches between jumps in the order played, each a list of { j: played, i: head, c: clef state, d: semitones off }.
-function bestPath({ size: S, alts, fresh }, P, o, trace = false) {
+function bestPath({ size: S, alts, fresh }, P, o, trace = false, weight = null) {
   const C = alts.length; const n = P.length; const wide = S * (C + 1);
   const count = new Float64Array(256);
   for (const p of P) count[p] += 1;
@@ -114,7 +118,7 @@ function bestPath({ size: S, alts, fresh }, P, o, trace = false) {
         if (h !== NONE && enter + s - clef > v) { v = enter + s - clef; code = enterCode; lane = c; }
         const found = gap[i - 1] + s - clef; if (found > v) { v = found; code = FOUND; lane = c; }
         if (back !== null && h !== NONE && behind[i] - back + s - clef > v) { v = behind[i] - back + s - clef; code = BACK; lane = c; }
-        const extra = a[i] - (d === 0 ? o.again : o.insert); if (extra > v) { v = extra; code = INSERT; lane = c; }
+        const extra = a[i] - (d === 0 ? o.again : o.insert) * (weight ? weight[j] : 1); if (extra > v) { v = extra; code = INSERT; lane = c; }
         const over = b[i - 1] - o.skip; if (over > v) { v = over; code = SKIP; lane = c; }
         b[i] = v;
         if (v > topNow[i]) { topNow[i] = v; topLaneNow[i] = c; }
@@ -165,15 +169,19 @@ function bestPath({ size: S, alts, fresh }, P, o, trace = false) {
 // Takes made of these notes that are not this music. The shuffles are the same every time.
 // With `apart`, a shuffle may not put two pieces one after the other where the take has the same two one after the other:
 // else a take that plays a phrase over and over is its own rival, since any two of its pieces were played in that order.
-function notThis(P, o = MATCH) {
-  const back = P.slice().reverse();
+function notThis(P, o = MATCH, W = null) {
+  // Built on the notes' places in the take, so that with weights (`fragment`) each note keeps its own weight in a rival;
+  // which pieces count as played one after the other is still read from their pitches.
+  const at = P.map((p, k) => k);
+  const back = at.slice().reverse();
   const mix = (list, size) => {
     const blocks = [];
     for (let i = 0; i < list.length; i += size) blocks.push(list.slice(i, i + size));
+    const name = (block) => block.map((k) => P[k]).join(',');
     const said = new Map(); // two pieces one after the other, and how often the take has them so
-    blocks.slice(1).forEach((b, k) => { const pair = `${blocks[k]}|${b}`; said.set(pair, (said.get(pair) ?? 0) + 1); });
+    blocks.slice(1).forEach((b, k) => { const pair = `${name(blocks[k])}|${name(b)}`; said.set(pair, (said.get(pair) ?? 0) + 1); });
     // only a pair the take itself plays more than once: a take that never repeats itself is shuffled as it always was
-    const together = (order) => order.slice(1).filter((b, k) => (said.get(`${order[k]}|${b}`) ?? 0) > 1).length;
+    const together = (order) => order.slice(1).filter((b, k) => (said.get(`${name(order[k])}|${name(b)}`) ?? 0) > 1).length;
     let seed = 7; let best = null;
     for (let tries = 0; tries < (o.apart ? 24 : 1); tries++) {
       const order = blocks.slice();
@@ -189,8 +197,10 @@ function notThis(P, o = MATCH) {
     return best.order.flat();
   };
   // phrases of the music out of order are not the music; a take of a few phrases is too short to scramble by the phrase
-  const phrases = [8, 16].filter((size) => P.length >= 8 * size).map((size) => mix(P, size));
-  return [back, mix(P, 2), mix(P, 4), mix(back, 4), ...phrases, ...o.keys.map((by) => P.map((p) => p + by))];
+  const phrases = [8, 16].filter((size) => P.length >= 8 * size).map((size) => mix(at, size));
+  const orders = [back, mix(at, 2), mix(at, 4), mix(back, 4), ...phrases];
+  const take = (ks) => ({ P: ks.map((k) => P[k]), W: W ? Float64Array.from(ks, (k) => W[k]) : null });
+  return [...orders.map(take), ...o.keys.map((by) => ({ P: P.map((p) => p + by), W }))];
 }
 
 // The pitch the path took every head of a stretch for. A head it passed over is read as the marked head before it on the
@@ -208,6 +218,36 @@ function pitchesOf(seg, heads, { alts, fresh }) {
   });
 }
 
+// THE TAKE'S OWN NOTE LENGTH: the length under which half of its sounding time lies (each sound weighted by how long it
+// lasts), so a crowd of short scraps barely moves it while the notes that carry the music do. It grows as the player slows.
+export function ownLength(notes) {
+  const d = notes.map((n) => n.end - n.start).filter((x) => Number.isFinite(x) && x > 0).sort((a, b) => a - b);
+  const total = d.reduce((a, b) => a + b, 0);
+  let sum = 0;
+  for (const x of d) { sum += x; if (sum >= total / 2) return x; }
+  return 0;
+}
+
+// SLOW PLAYING HEARS MORE SCRAPS (tempo track, option `fragment`, off by default). A long note is heard as its note and a
+// few scraps around it: a bow change, a string ringing on, the change of note itself, a vibrato swing past the split.
+// Played at half speed every note is twice as long and carries twice the scraps, each of which the path paid `insert` to
+// leave out, until a run of them was dearer than losing the thread, and the take was cut into passes that jump about
+// (design 2217 at x0.5: four passes, 142 heads with no time; 2220 refused). Here a sound shorter than `fragment` times
+// the take's own note length costs only its share of that to leave out. The take's own length, not seconds: at any tempo
+// the same share of its notes are scraps. A longer sound pays in full, and a short one may still be matched to its head.
+// ALWAYS ON IT COST CLEAN TAKES: real semiquavers of a fast movement come out of the segmenter at 40-70 ms too, and in a
+// figure that repeats (2217 photo, heads 644-666) the cheaper scraps moved the path by one figure; and a slow movement's own
+// length is long (2220: 0.91 s, 1.68 s at half speed). So the app asks it only as a second opinion (`fragmentPick`).
+function fragmentWeights(notes, fragment) {
+  if (!(fragment > 0)) return null;
+  const cut = fragment * ownLength(notes);
+  if (!(cut > 0)) return null;
+  return Float64Array.from(notes, (n) => {
+    const d = n.end - n.start;
+    return Number.isFinite(d) ? Math.max(0, Math.min(1, d / cut)) : 1;
+  });
+}
+
 /**
  * The take against the page.
  *
@@ -222,6 +262,13 @@ function pitchesOf(seg, heads, { alts, fresh }) {
  */
 export function matchTake(heads, played, options = {}) {
   const o = { ...MATCH, ...options };
+  if (o.fragment > 0 && o.fragmentPick) {
+    const plain = matchTake(heads, played, { ...options, fragment: null, fragmentPick: false });
+    if (!plain || (plain.accepted && plain.segs.length <= 1)) return plain; // one pass cannot be bettered: not asked twice
+    const scraps = matchTake(heads, played, { ...options, fragmentPick: false });
+    const simpler = scraps?.accepted && (!plain.accepted || scraps.segs.length < plain.segs.length);
+    return simpler ? { ...scraps, scraps: true } : plain;
+  }
   const all = heads ?? [];
   // the chord voice is the second string of a double stop, sorted into the take by when it closed: not a line of music
   const line = (played ?? []).map((note, index) => ({ note, index }))
@@ -234,18 +281,19 @@ export function matchTake(heads, played, options = {}) {
   const proof = { ...o, jump: o.proofJump };
   const clamp = (m) => Math.max(0, Math.min(255, Math.round(m)));
   const P0 = line.map(({ note }) => clamp(note.midi));
+  const W = fragmentWeights(line.map(({ note }) => note), o.fragment);
   const judge = (P, bits) => {
-    const rival = Math.max(0, ...notThis(P, o).map((other) => bestPath(page, other.map(clamp), proof).bits));
+    const rival = Math.max(0, ...notThis(P, o, W).map((other) => bestPath(page, other.P.map(clamp), proof, false, other.W).bits));
     return { bits, rival, need: rival + Math.max(o.floor, o.margin * Math.sqrt(P.length)) };
   };
-  let octave = 0; let P = P0; let verdict = judge(P0, bestPath(page, P0, proof).bits);
+  let octave = 0; let P = P0; let verdict = judge(P0, bestPath(page, P0, proof, false, W).bits);
   // A take an octave or two from the page is still this page, if it fits twice as well there as where it was played.
   // Asked only where it was refused as played.
   if (verdict.bits < verdict.need) {
     let best = verdict.bits * 2 + o.floor;
     for (const by of [12, -12, 24, -24]) {
       const moved = P0.map((p) => clamp(p + by));
-      const bits = bestPath(page, moved, proof).bits;
+      const bits = bestPath(page, moved, proof, false, W).bits;
       if (bits > best) { best = bits; octave = by; P = moved; }
     }
     if (octave) verdict = judge(P, best);
@@ -275,7 +323,7 @@ export function matchTake(heads, played, options = {}) {
     tries.sort((x, y) => y.overlap - x.overlap || Math.abs(x.by) - Math.abs(y.by));
     let key = 0; let keyBits = 0;
     for (const { by } of tries.slice(0, KEY_TRIES)) {
-      const bits = bestPath(asRead, P0.map((p) => clamp(p + by)), proof).bits;
+      const bits = bestPath(asRead, P0.map((p) => clamp(p + by)), proof, false, W).bits;
       if (bits > keyBits) { keyBits = bits; key = by; }
     }
     answer.key = key; answer.keyBits = keyBits;
@@ -285,7 +333,7 @@ export function matchTake(heads, played, options = {}) {
   // few heads long where a figure comes round again (2220 raster: right note 59.7 -> 50.7), and a phrase practised
   // over and over earns a jump anyway once it is believed.
   const placed = { ...o, back: o.backPlaced && o.repeats !== false ? o.back : null };
-  const { segs } = bestPath(page, P, o.repeats === false ? { ...placed, jump: 1e9 } : placed, true);
+  const { segs } = bestPath(page, P, o.repeats === false ? { ...placed, jump: 1e9 } : placed, true, W);
   // A TAKE IN ANOTHER KEY IS THE SAME MUSIC READ IN ANOTHER CLEF: a fifth up from a bass stave is that stave in tenor
   // clef. So the path may correct the reader here and there and may not overrule it on most of the page. Where the page
   // read no clef there is nothing to overrule.

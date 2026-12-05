@@ -66,7 +66,15 @@ const PAIRING = 'pairing';
 // pages (e2e 2217-2222: right note 0 on every page kind) and accepted 40 of 234 wrong loops; 'path' accepts the whole takes
 // and refuses every wrong and foreign take, and costs practice loops and takes under ~80 notes (scan-times-check).
 export const DEFAULT_PAIRING = 'path';
-const pairingKnown = (id) => (id === 'path' || id === 'old' ? id : DEFAULT_PAIRING);
+// What each choice hands pairNotes (scan-view.js). 'path+scraps' (tempo track, not the default): the path, and a second path
+// where a sound much shorter than the take's own notes costs that much less to leave out (scan-match.js `fragment`), taken
+// only where the first refused the take or needed more passes (`fragmentPick`): a slow take hears more scraps.
+export const PAIRINGS = Object.freeze({
+  old: Object.freeze({ match: 'old' }),
+  path: Object.freeze({ match: 'path' }),
+  'path+scraps': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: true }),
+});
+const pairingKnown = (id) => (Object.hasOwn(PAIRINGS, id) ? id : DEFAULT_PAIRING);
 
 export function loadPairing(storage = globalThis.localStorage) {
   try {
@@ -74,6 +82,11 @@ export function loadPairing(storage = globalThis.localStorage) {
   } catch {
     return DEFAULT_PAIRING;
   }
+}
+
+// The options pairNotes takes for the stored choice (a fresh object each time).
+export function pairingOptions(id = loadPairing()) {
+  return { ...PAIRINGS[pairingKnown(id)] };
 }
 
 export function savePairing(id, storage = globalThis.localStorage) {
