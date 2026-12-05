@@ -152,6 +152,14 @@ async function pressAt(page, size, { x, y }) {
 }
 
 const inside = (t, start) => t !== null && t >= start - 0.03 && t < start + SEC;
+// In a practice loop a note is played `times` times, one pass (len events) apart; a press passes if it is inside ANY playing.
+// Without a loop this is exactly `inside`.
+export const insideAny = (t, start, loop = null) => {
+  if (!loop) return inside(t, start);
+  const [, len, times] = loop;
+  for (let k = 0; k < times; k++) if (inside(t, start + k * len * SEC)) return true;
+  return false;
+};
 
 // The same note once more: a note played twice goes to its second time.
 async function pressAgain(page, size, at) {
@@ -223,7 +231,7 @@ export async function pressCheck(page, { kind, read, truthHeads, shots, log, cou
       if (none) { await pressAt(page, size, await bringUp(page, 'review', none)); await page.screenshot({ path: join(shots, `${kind}-${size}-review-none.png`) }); }
       await quiet(page);
     }
-    results[`${size}-review-keys`] = await keysCheck(page, 'review', log);
+    results[`${size}-review-keys`] = await keysCheck(page, 'review', log, loop);
     results[`${size}-review-safe`] = await reviewGestures(page, size, targets, headsOf(read.layout), log);
 
     await page.evaluate(async () => { const s = await import('/src/ui/score.js'); await s.readCurrentScore(); });
@@ -247,8 +255,8 @@ export async function pressCheck(page, { kind, read, truthHeads, shots, log, cou
       if (none) { await pressAt(page, size, none); await page.screenshot({ path: join(shots, `${kind}-${size}-reader-none.png`) }); }
       await quiet(page);
     }
-    results[`${size}-reader-keys`] = await keysCheck(page, 'reader', log);
-    results[`${size}-reader-safe`] = await readerGestures(page, size, shown, log, first);
+    results[`${size}-reader-keys`] = await keysCheck(page, 'reader', log, loop);
+    results[`${size}-reader-safe`] = await readerGestures(page, size, shown, log, first, loop);
   }
   // A PRESS BEFORE THE TIMES ARE IN (a long part on a slow phone): it says so, and is kept.
   await page.setViewport(SIZES.phone);
@@ -402,7 +410,7 @@ async function barsAway(page, size) {
   if (at) await pressAt(page, size, at);
 }
 
-async function keysCheck(page, where, log) {
+async function keysCheck(page, where, log, loop = null) {
   await quiet(page);
   const got = await page.evaluate((where) => {
     const button = where === 'review' ? document.querySelector('#score-stage .note-keys') : document.querySelector('#reader > .note-keys');
@@ -424,7 +432,7 @@ async function keysCheck(page, where, log) {
     await page.evaluate(() => document.activeElement?.blur());
   }
   await quiet(page);
-  got.ok = !!got.found && got.sources > 0 && got.want !== null && Math.abs(got.at - got.want) < 0.15 && !got.turned;
+  got.ok = !!got.found && got.sources > 0 && got.want !== null && (loop ? Array.from({ length: loop[2] }, (_, k) => got.want + k * loop[1] * SEC).some((w) => Math.abs(got.at - w) < 0.15) : Math.abs(got.at - got.want) < 0.15) && !got.turned;
   log(`  ${`keyboard (${where})`.padEnd(28)} ${got.ok ? 'ok' : 'FAILED'} ${JSON.stringify(got)}`);
   return got;
 }
@@ -480,7 +488,7 @@ async function reviewGestures(page, size, targets, layoutHeads, log) {
   return out;
 }
 
-async function readerGestures(page, size, shown, log, first = 0) {
+async function readerGestures(page, size, shown, log, first = 0, loop = null) {
   const out = { ok: true };
   const need = (name, yes, detail) => { out[name] = detail ?? yes; if (!yes) { out.ok = false; (out.failed ??= []).push(name); } };
   const pages = await page.evaluate(() => Number(/of (\d+)/.exec(document.querySelector('#reader-count')?.textContent ?? '')?.[1] ?? 1));
@@ -593,7 +601,7 @@ async function readerGestures(page, size, shown, log, first = 0) {
       await quiet(page);
       await pressAt(page, size, there);
       const got = await heardNow(page);
-      need('a press on the magnified page', got.sources > 0 && inside(got.at, note.start), `${got.at} want ${note.start}`);
+      need('a press on the magnified page', got.sources > 0 && insideAny(got.at, note.start, loop), `${got.at} want ${note.start}`);
     }
     await home();
   }
