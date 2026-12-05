@@ -99,3 +99,37 @@ export function intonationHue(cents) {
   if (Math.abs(cents) < goodWithin) return 'good';
   return cents > 0 ? 'sharp' : 'flat';
 }
+
+/**
+ * WHICH NOTE NAMES THE PITCH GRAPH WRITES DOWN ITS LEFT EDGE, as MIDI numbers, lowest first.
+ *
+ * The old rule chose rows by NAME (every C, D and G; naturals when a row is 6.5 px; everything when it is 13) and never by
+ * distance, so on a phone-sized graph the one-semitone pairs E/F and B/C, and C/D when rows were under 6 px, were written
+ * over each other (390 wide: C5/B4, F4/E4, D3/C3). The same names are wanted, in the same order of importance - C first,
+ * then G, D, the other naturals, the sharps and flats last - but one is only written where it clears every name already
+ * written by `minGap` px, which is what the text is tall.
+ *
+ *   rowH    pixels per semitone
+ *   minGap  least pixels between two names' centres
+ */
+export function axisNames(yMin, yMax, rowH, minGap = 12) {
+  const rank = (m) => {
+    const pc = ((m % 12) + 12) % 12;
+    if (pc === 0) return 0;
+    if (pc === 7) return 1;
+    if (pc === 2) return 2;
+    return [1, 3, 6, 8, 10].includes(pc) ? 4 : 3;
+  };
+  const wanted = [];
+  for (let m = Math.ceil(yMin); m <= Math.floor(yMax); m++) {
+    const natural = rank(m) !== 4;
+    const named = rowH >= 13 || (rowH >= 6.5 && natural) || rank(m) <= 2;
+    if (named) wanted.push(m);
+  }
+  wanted.sort((a, b) => rank(a) - rank(b) || a - b);
+  const kept = [];
+  for (const m of wanted) {
+    if (kept.every((k) => Math.abs(k - m) * rowH >= minGap)) kept.push(m);
+  }
+  return kept.sort((a, b) => a - b);
+}
