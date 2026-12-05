@@ -131,7 +131,16 @@ export function forgetFallback() {
  * larger than the app's reader needs. Where the strip reader cannot run — no model files, no worker, an old browser, a worker gone quiet —
  * the app's own reading comes back untouched.
  */
-export async function nameStrips(page, sheet, wanted) {
+export function nameStrips(page, sheet, wanted) {
+  // One page at a time: the workers are module-wide and the `finally` below puts them down, which would take them from
+  // a page still waiting on them (score A then score B started without awaiting).
+  const run = queue.then(() => nameOne(page, sheet, wanted));
+  queue = run.catch(() => {});
+  return run;
+}
+let queue = Promise.resolve();
+
+async function nameOne(page, sheet, wanted) {
   if (lowMemory()) return page;
   if (broken) return page;
   clearTimeout(idle);

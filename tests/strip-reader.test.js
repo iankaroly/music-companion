@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { decode, lengthOf, notesOf, carryLines, repaired, placeSteps, accidentalsFit } from '../src/analysis/strip-tokens.js';
-import { inBands, FINDER_BAND, FINDER_MARGIN, straighten, refine, traceStaves, resize, placeOf, staffPath, openingStroke, HEIGHT, WIDTH, PX, LONG, SIDE, MARGIN } from '../src/analysis/strip-image.js';
+import { inBands, marksOf, isShapeError, FINDER_BAND, FINDER_MARGIN, straighten, refine, traceStaves, resize, placeOf, staffPath, openingStroke, HEIGHT, WIDTH, PX, LONG, SIDE, MARGIN } from '../src/analysis/strip-image.js';
 import { pairAlong, mergeStrips, isMusic, openingsHold } from '../src/analysis/strip-merge.js';
 import { loadReader, saveReader } from '../src/analysis/reader-option.js';
 import { notesInOrder } from '../src/analysis/scan-read.js';
@@ -482,13 +482,47 @@ describe('the default reader and its fallback', () => {
 
   it('with the model answering, the names come through (the worker path is not broken by the fallback code)', async () => {
     const sr = await fresh();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const asked = [];
     vi.stubGlobal('Worker', class {
       constructor() { this.terminate = vi.fn(); }
-      postMessage(m) { setTimeout(() => this.onmessage({ data: { id: m.id, ...(m.stage === 'find' ? { found: [], ms: 1 } : { lines: [], ms: 1 }) } }), 0); }
+      postMessage(m) { asked.push(m); setTimeout(() => this.onmessage({ data: { id: m.id, ...(m.stage === 'find' ? { found: [], ms: 1 } : { lines: [], ms: 7 }) } }), 0); }
     });
     const out = await sr.nameStrips(page, sheet, sr.stripsWanted());
     expect(sr.stripsState().state).toBe('on');
-    expect(out).toBeDefined();
+    expect(warn).not.toHaveBeenCalled(); // no failure was swallowed on the way
+    // the finder then the reader were asked, each with the page's picture, and the reader got what the finder found
+    expect(asked.map((m) => m.stage)).toEqual(['find', 'read']);
+    expect(asked[0].photo).toMatchObject({ w: 8, h: 8 });
+    expect(asked[1]).toMatchObject({ staves: 'both', page, found: [] });
+    // no line came back, so the merge hands the app's own page back, whole
+    expect(out).toBe(page);
+    expect(out.tag).toBe('the app read this');
+    warn.mockRestore();
+  });
+
+  it('two pages started at once are read one after the other: the first one finishing does not take the workers from the second', async () => {
+    vi.useFakeTimers();
+    const sr = await fresh();
+    const made = [];
+    vi.stubGlobal('Worker', class {
+      constructor() { this.terminate = vi.fn(); made.push(this); }
+      postMessage(m) {
+        // a worker that was put down answers nothing
+        setTimeout(() => { if (!this.terminate.mock.calls.length) this.onmessage({ data: { id: m.id, ...(m.stage === 'find' ? { found: [], ms: 1 } : { lines: [], ms: 1 }) } }); }, 500);
+      }
+    });
+    const wanted = sr.stripsWanted();
+    let a = 'waiting'; let b = 'waiting';
+    sr.nameStrips({ staves: [], tag: 'A' }, sheet, wanted).then((p) => { a = p; });
+    await vi.advanceTimersByTimeAsync(5);
+    sr.nameStrips({ staves: [], tag: 'B' }, sheet, wanted).then((p) => { b = p; });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(a).not.toBe('waiting');
+    expect(b).not.toBe('waiting');
+    expect(sr.stripsState().state).toBe('on'); // not given up
+    sr.releaseStrips();
+    vi.useRealTimers();
   });
 
   // THE MEMORY: the finder's worker is put down before the line reader works, and the reader's when the import is done
@@ -575,5 +609,42 @@ describe('the finder in bands', () => {
   });
   it('keeps the band and the margin the finder was checked at', () => {
     expect([FINDER_BAND, FINDER_MARGIN]).toEqual([128, 96]);
+  });
+});
+
+describe('the finder fallback', () => {
+  const rows = 256; const width = 8;
+  const input = new Float32Array(rows * width);
+  it('only a shape complaint retries on the whole picture; any other error goes up', async () => {
+    const whole = vi.fn(async () => 'whole');
+    const bands = async () => { throw new Error('Got invalid dimensions for input: picture'); };
+    expect(isShapeError(new Error('Got invalid dimensions'))).toBe(true);
+    expect(isShapeError(new Error('RangeError: could not allocate memory'))).toBe(false);
+    // marksOf uses the real band size; a runBand that throws on the first band is enough
+    expect(await marksOf(input, bands, whole)).toBe('whole');
+    whole.mockClear();
+    await expect(marksOf(input, async () => { throw new Error('std::bad_alloc: out of memory'); }, whole)).rejects.toThrow(/memory/);
+    expect(whole).not.toHaveBeenCalled();
+  });
+});
+
+describe('strip-reader-assets', () => {
+  it('a bad --weights, or a missing model file, leaves the folder as it was', async () => {
+    const { execFileSync, spawnSync } = await import('node:child_process');
+    const { mkdtempSync, writeFileSync, existsSync, readFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const into = mkdtempSync(join(tmpdir(), 'sr-into-')); const from = mkdtempSync(join(tmpdir(), 'sr-from-'));
+    writeFileSync(join(into, 'keep.txt'), 'kept');
+    const run = (...args) => spawnSync('node', ['tools/strip-reader-assets.mjs', '--from', from, '--into', into, ...args], { encoding: 'utf8' });
+    const bad = run('--weights', 'nonsense');
+    expect(bad.status).not.toBe(0);
+    expect(bad.stderr).toMatch(/one of/);
+    const missing = run(); // default weights, but no model files in `from`
+    expect(missing.status).not.toBe(0);
+    expect(missing.stderr).toMatch(/is missing/);
+    expect(existsSync(join(into, 'keep.txt'))).toBe(true);
+    expect(readFileSync(join(into, 'keep.txt'), 'utf8')).toBe('kept');
+    void execFileSync;
   });
 });

@@ -305,6 +305,17 @@ export async function inBands(input, run, rowsAll = LONG, width = SIDE, band = F
   return out;
 }
 
+/** The error of a finder that wants another input shape (fixed height), as opposed to memory or anything else. */
+export const isShapeError = (err) => /dimension|shape|rank/i.test(String(err?.message ?? err));
+
+/** The marks of the whole picture in bands; only a shape complaint falls back to the whole picture at once (about 3x the memory), any other error goes on up. */
+export async function marksOf(input, runBand, runWhole) {
+  try { return await inBands(input, runBand); } catch (err) {
+    if (!isShapeError(err)) throw err;
+    return runWhole();
+  }
+}
+
 /** Each staff the finder's marks show, as five lines of points in the page's own pixels, top to bottom. `out` = 3 x LONG x SIDE. */
 export function traceStaves(out, scale, step = TRACE_STEP) {
   const size = LONG * SIDE;

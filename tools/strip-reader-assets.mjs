@@ -8,6 +8,7 @@
 //   node tools/strip-reader-assets.mjs --simd-only     leaves out the build for iOS 15.0 to 16.3 (9.8 MB)
 //   node tools/strip-reader-assets.mjs --no-finder     for 'strips:app', which uses the app's own staves (6.3 MB)
 //   node tools/strip-reader-assets.mjs --from <dir>    another copy of the folder
+//   node tools/strip-reader-assets.mjs --into <dir>    another target folder (tests)
 import { cpSync, existsSync, mkdirSync, rmSync, statSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,19 +27,23 @@ const WEIGHTS = {
   int8: { finder: 'finder_dyn_q8.onnx', reader: 'reader_int8_q8.onnx' },
 };
 const weights = has('weights') ? argv[argv.indexOf('--weights') + 1] : DEFAULT_WEIGHTS;
-const into = join(dirname(fileURLToPath(import.meta.url)), '../public/strip-reader');
+const into = has('into') ? argv[argv.indexOf('--into') + 1] : join(dirname(fileURLToPath(import.meta.url)), '../public/strip-reader');
 const ort = join(from, 'dl/ortweb118/package/dist'); // npm onnxruntime-web 1.18.0, unpacked
-rmSync(into, { recursive: true, force: true });
-mkdirSync(into, { recursive: true });
-const copy = (a, b) => cpSync(a, join(into, b));
 if (!WEIGHTS[weights]) throw new Error(`--weights ${weights}: one of ${Object.keys(WEIGHTS).join(', ')}`);
 const model = (name) => {
   const f = join(from, 'out', name);
   if (!existsSync(f)) throw new Error(`${f} is missing: run  python3 tools/strip-reader-models.py --from ${from}`);
   return f;
 };
-copy(has('fp32') ? join(from, 'out/reader.onnx') : model(WEIGHTS[weights].reader), 'reader.onnx');
-if (!has('no-finder')) copy(model(WEIGHTS[weights].finder), 'finder.onnx');
+// everything that can be wrong is checked before the folder is touched
+const readerFile = has('fp32') ? join(from, 'out/reader.onnx') : model(WEIGHTS[weights].reader);
+if (has('fp32') && !existsSync(readerFile)) throw new Error(`${readerFile} is missing`);
+const finderFile = has('no-finder') ? null : model(WEIGHTS[weights].finder);
+rmSync(into, { recursive: true, force: true });
+mkdirSync(into, { recursive: true });
+const copy = (a, b) => cpSync(a, join(into, b));
+copy(readerFile, 'reader.onnx');
+if (finderFile) copy(finderFile, 'finder.onnx');
 copy(join(from, 'dl/sms-weights/vocabulary.json'), 'vocabulary.json');
 copy(join(ort, 'esm/ort.wasm.min.js'), 'ort.wasm.min.js');
 copy(join(ort, 'ort-wasm-simd.wasm'), 'ort-wasm-simd.wasm');

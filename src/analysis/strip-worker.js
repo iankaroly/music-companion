@@ -7,7 +7,7 @@
 //
 // The runtime is fetched and imported from a blob because it lives in public/ with the models (it is not a package of
 // this app), and Vite will not let source code import from there.
-import { HEIGHT, WIDTH, LONG, SIDE, inBands, finderPicture, traceStaves, refine, straighten, appStaff, openingStroke, squeezeOf, staffPath } from './strip-image.js';
+import { HEIGHT, WIDTH, LONG, SIDE, marksOf, finderPicture, traceStaves, refine, straighten, appStaff, openingStroke, squeezeOf, staffPath } from './strip-image.js';
 import { decode } from './strip-tokens.js';
 import { staffOfLine } from './strip-merge.js';
 
@@ -54,12 +54,11 @@ async function findStaves({ base, photo }, say) {
   const found = [];
   const { input, scale } = finderPicture(photo);
   const tensor = (data, rows) => new kit.ort.Tensor('float32', data, [1, 1, rows, SIDE]);
-  let marks;
-  try {
-    marks = await inBands(input, async (rows, from, to) => (await kit.finder.run({ picture: tensor(rows, to - from) })).out.data);
-  } catch {
-    marks = (await kit.finder.run({ picture: tensor(input, LONG) })).out.data; // a finder with a fixed height: the whole picture
-  }
+  const marks = await marksOf(
+    input,
+    async (rows, from, to) => (await kit.finder.run({ picture: tensor(rows, to - from) })).out.data,
+    async () => (await kit.finder.run({ picture: tensor(input, LONG) })).out.data, // a finder with a fixed height: the whole picture
+  );
   for (const lines of traceStaves(marks, scale)) found.push({ lines: refine(photo, lines), source: 'finder' });
   return { found, ms: performance.now() - t };
 }
