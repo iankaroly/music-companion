@@ -66,7 +66,7 @@ const PAIRING = 'pairing';
 // pages (e2e 2217-2222: right note 0 on every page kind) and accepted 40 of 234 wrong loops; 'path' accepts the whole takes
 // and refuses every wrong and foreign take, and costs practice loops and takes under ~80 notes (scan-times-check).
 export const DEFAULT_PAIRING = 'path';
-const pairingKnown = (id) => (id === 'path' || id === 'old' ? id : DEFAULT_PAIRING);
+const pairingKnown = (id) => (id === 'path' || id === 'path+loops' || id === 'old' ? id : DEFAULT_PAIRING);
 
 export function loadPairing(storage = globalThis.localStorage) {
   try {

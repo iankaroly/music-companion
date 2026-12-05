@@ -490,7 +490,7 @@ function agreementOf(tally) {
 // `options.match === 'path'` asks scan-match.js instead (the refusal, the marks and repeats; see pairByPath). The
 // default is this route, unchanged.
 export function pairNotes(heads, played, options) {
-  if (options?.match === 'path') {
+  if (options?.match === 'path' || options?.match === 'path+loops') {
     const byPath = pairByPath(heads, played, options);
     if (byPath) return byPath;
   }
@@ -705,7 +705,7 @@ export function pairNotes(heads, played, options) {
 //
 // `options.repeats === false` traces the path without its jumps: one way through the page, as printed.
 function pairByPath(heads, played, options) {
-  const found = matchTake(heads, played, options);
+  const found = matchTake(heads, played, { ...options, loops: options?.match === 'path+loops' });
   if (!found) return null;
   const common = {
     heads: heads.length,

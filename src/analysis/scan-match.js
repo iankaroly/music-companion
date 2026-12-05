@@ -43,6 +43,17 @@ export const MATCH = Object.freeze({
   whole: 0.6,                                         // the share of the most any page could say, that is believed as it stands
   maxCells: 80e6,                                    // above this the path is not traced: the caller keeps its old answer
   clefs: Object.freeze(['bass', 'treble', 'tenor', 'alto']),
+  // ONE PASS (`loops`, off unless asked): see judgeOnePass. A take the whole-take refusal turned away is judged on one pass.
+  onePass: Object.freeze({
+    over: 8,       // bits the best window must beat its own shuffles, reverse and moves by `keys` by
+    unique: 6,     // bits it must beat the best window anywhere else on the page by
+    short: 80,     // a take of at most this many notes that repeats nothing is judged whole, as one pass
+    period: 0.2,   // the share of notes that may differ between one pass and the next for the take to be a loop
+    passes: 2.5,   // a loop is at least this many times through
+    shuffles: 24,
+    pad: 0,        // heads either side of the window the sounds may be placed on
+    loopJump: 4,   // bits on top of log2(heads in the window) for the sounds to start a pass again, when they are placed
+  }),
 });
 
 const NONE = -999;
@@ -221,6 +232,12 @@ function pitchesOf(seg, heads, { alts, fresh }) {
  *            from it (null: unpriced), `read` whether it is the pitch the page read.
  */
 export function matchTake(heads, played, options = {}) {
+  const whole = matchWhole(heads, played, options);
+  if (!options.loops || whole?.accepted) return whole;
+  return judgeOnePass(heads, played, { ...MATCH, ...options }) ?? whole;
+}
+
+function matchWhole(heads, played, options) {
   const o = { ...MATCH, ...options };
   const all = heads ?? [];
   // the chord voice is the second string of a double stop, sorted into the take by when it closed: not a line of music
@@ -301,6 +318,91 @@ export function matchTake(heads, played, options = {}) {
       marks: seg.map(({ j, i, c, d }) => ({
         headIndex: i, index: line[j].index, off: d, read: c === 0,
       })),
+    })),
+  };
+}
+
+// ---- A PRACTICE LOOP, OR A SHORT TAKE: JUDGE ONE PASS ---------------------------------------------------------------
+// WHY. The refusal above asks a take to beat its rivals by MARGIN * sqrt(notes). A phrase played again and again earns
+// nothing for the repeats (going back costs bits, and the notes are the same notes) and raises the bar by its length, so
+// 157 of 162 right practice loops were refused (median 8.5 bits against a need of 33.6; ~/data/sync-bench/wave4/gaps/
+// REPORT.md Q4). One pass has no repeats to pay for. It is judged alone, as one stretch of the page with no jumps:
+//   - it must beat its own shuffles, its reverse and its moves by `keys` by `onePass.over` bits (what the whole-take
+//     refusal asks, without the sqrt(notes) growth), and
+//   - it must beat the best window ELSEWHERE on the page by `onePass.unique` bits (a phrase that fits two places is not found).
+// Only the page as read is asked (no other clef: the reader's clef is not overruled here). A take of at most
+// `onePass.short` notes that is not a loop is judged whole the same way. Placement: the take's sounds on the heads around
+// the window, going back to the start for the price of a small jump.
+
+// the smallest period (>= 4 notes) at which the pitch line repeats itself, or null
+function periodOf(P, o) {
+  const n = P.length;
+  for (let p = 4; p <= n / o.passes; p++) {
+    let miss = 0;
+    for (let j = 0; j + p < n; j++) if (P[j] !== P[j + p]) miss += 1;
+    if (miss / (n - p) <= o.period) return p;
+  }
+  return null;
+}
+
+function shufflesOf(Q, count) {
+  const out = []; let seed = 13;
+  for (let t = 0; t < count; t++) {
+    const q = Q.slice();
+    for (let i = q.length - 1; i > 0; i--) {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      const r = Math.floor((seed / 4294967296) * (i + 1));
+      [q[i], q[r]] = [q[r], q[i]];
+    }
+    out.push(q);
+  }
+  return out;
+}
+
+function judgeOnePass(heads, played, o) {
+  const all = heads ?? [];
+  const line = (played ?? []).map((note, index) => ({ note, index }))
+    .filter(({ note }) => Number.isFinite(note?.midi) && !note.chord)
+    .sort((x, y) => x.note.start - y.note.start || x.index - y.index);
+  if (all.length < 2 || line.length < 4) return null;
+  const clamp = (m) => Math.max(0, Math.min(255, Math.round(m)));
+  const P = line.map(({ note }) => clamp(note.midi));
+  const one = { ...MATCH.onePass, ...o.onePass };
+  const period = periodOf(P, one);
+  if (!period && P.length > one.short) return null;
+  const Q = period ? P.slice(0, period) : P;
+  const full = readings(all, o.clefs);
+  const asRead = { ...full, alts: full.alts.slice(0, 1) };
+  if (asRead.alts[0].every((m) => m === NONE)) return null;
+  if (Q.length * all.length * 2 > o.maxCells) return null;
+  const plain = { ...o, jump: 1e9, back: null };
+  const top = bestPath(asRead, Q, plain, true);
+  const marks = top.segs.flat();
+  if (!marks.length) return null;
+  const lo = Math.min(...marks.map((m) => m.i)); const hi = Math.max(...marks.map((m) => m.i));
+  const masked = { ...asRead, alts: asRead.alts.map((a) => { const b = Int16Array.from(a); for (let i = Math.max(0, lo - Q.length); i <= Math.min(b.length - 1, hi + Q.length); i++) b[i] = NONE; return b; }) };
+  const elsewhere = bestPath(masked, Q, plain).bits;
+  const own = Math.max(0, bestPath(asRead, Q.slice().reverse(), plain).bits,
+    ...shufflesOf(Q, one.shuffles).map((q) => bestPath(asRead, q, plain).bits),
+    ...o.keys.map((by) => bestPath(asRead, Q.map((p) => clamp(p + by)), plain).bits));
+  const verdict = { bits: top.bits, rival: Math.max(own, elsewhere), need: Math.max(own + one.over, elsewhere + one.unique), own, elsewhere };
+  const answer = { ...verdict, perfect: 0, accepted: false, octave: 0, notes: P.length, otherClef: null, segs: [], loop: period ?? 0 };
+  if (top.bits < verdict.need) return answer;
+  // place every sound: the take against the heads of the window and a little around it, one path, a pass may start again
+  const from = Math.max(0, lo - one.pad); const to = Math.min(all.length - 1, hi + one.pad);
+  const sub = all.slice(from, to + 1);
+  const subPage = readings(sub, o.clefs);
+  const placing = { ...o, jump: one.loopJump, back: null };
+  const placed = bestPath({ ...subPage, alts: subPage.alts.slice(0, 1) }, P, placing, true);
+  const said = placed.segs.filter((seg) => seg.length);
+  if (!said.length) return answer;
+  return {
+    ...answer, accepted: true, otherClef: 0,
+    segs: said.map((seg) => ({
+      from: from + seg[0].i,
+      to: from + seg[seg.length - 1].i,
+      midis: pitchesOf(seg, sub, { ...subPage, alts: subPage.alts.slice(0, 1) }),
+      marks: seg.map(({ j, i, c, d }) => ({ headIndex: from + i, index: line[j].index, off: d, read: c === 0 })),
     })),
   };
 }
