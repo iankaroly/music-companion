@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { readWav, readF0 } from './cents-bench.mjs';
 import { trackCents, resample, ratioOf, printedCents, stretchOf, fitsWritten, longEnough } from './cents-bench-math.mjs';
-import { measureNoteCents, METHODS, DEFAULT_METHOD, harmonicPitch, hzOf } from '../src/analysis/note-pitch.js';
+import { measureNoteCents, noteCents, METHODS, DEFAULT_METHOD, harmonicPitch, hzOf } from '../src/analysis/note-pitch.js';
 
 const HELD_OUT = /229[3-8]/;
 const SHIFT_METHODS = [DEFAULT_METHOD, 'per:heard', 'per:whole', 'harm:heard'];
@@ -40,7 +40,7 @@ function vibratoOf(samples, sr, notes) {
   return { rate: med(fits.map((f) => f.vibratoRate)), depth: med(fits.map((f) => f.vibratoDepth)), n: fits.length };
 }
 
-function runItem({ item: path, row, shift, methods }) {
+function runItem({ item: path, row, shift, methods, ncOpts = {} }) {
   const item = JSON.parse(readFileSync(path, 'utf8'));
   if (item.split !== 'design' || HELD_OUT.test(item.id)) throw new Error(`${item.id}: not a design item`);
   const { samples, sr } = readWav(item.wav);
@@ -52,7 +52,7 @@ function runItem({ item: path, row, shift, methods }) {
   const vib = vibratoOf(samples, sr, heardSpans);
   const shifted = shift ? Object.fromEntries([25, -25].map((c) => [c, resample(samples, ratioOf(c))])) : null;
   const out = [];
-  const cpu = Object.fromEntries(methods.map((m) => [m, 0])); let calls = 0;
+  const cpu = Object.fromEntries(methods.map((m) => [m, 0])); let calls = 0; let ncCpu = 0; let ncCalls = 0;
   for (const [i, r] of row.rows.entries()) {
     const ts = truthOf.get(r.id) ?? [];
     if (ts.length !== 1 || ts[0].suspect || r.plays !== 1) continue;
@@ -88,6 +88,20 @@ function runItem({ item: path, row, shift, methods }) {
       const hEnd = h.start + h.dur / 1000;
       spans.ioi = { start: h.start, end: next !== null ? Math.min(next, h.start + 4) : hEnd };
       rec.ioiMs = 1000 * (spans.ioi.end - spans.ioi.start);
+      // THE DISPLAY'S FUNCTION itself (noteCents), raw parts kept so a refit +- can be recomputed; with --shift also on the
+      // +-25 c copies (the engine's reading of the shifted take from the saved rows, against the printed note, as the app gives it)
+      const pick = (x) => x && { c: x.cents, mad: x.mad, edge: x.edge, ni: x.nIndep, per: x.periods, disagree: x.disagree, ms: x.ms };
+      const t0 = performance.now();
+      rec.nc = pick(noteCents(samples, sr, { ...ncOpts, start: h.start, end: hEnd, nextStart: next, midi: r.midi, engineCents: printedCents(h, r.midi) }));
+      ncCpu += performance.now() - t0; ncCalls++;
+      if (shifted && rec.nc) {
+        rec.nc.shift = {};
+        for (const c of [25, -25]) {
+          const k = ratioOf(c); const key = c > 0 ? '+25' : '-25'; const s = r.at[key]?.off;
+          const x = pick(noteCents(shifted[c], sr, { ...ncOpts, start: h.start / k, end: hEnd / k, nextStart: next !== null ? next / k : null, midi: r.midi, engineCents: s ? printedCents(s, r.midi) : null }));
+          if (x) rec.nc.shift[key] = x;
+        }
+      }
     }
     rec.m = {};
     for (const [sk, sp] of Object.entries(spans)) {
@@ -108,7 +122,7 @@ function runItem({ item: path, row, shift, methods }) {
     }
     out.push(rec);
   }
-  return { id: item.id, vibrato: vib, cpu, calls, rows: out };
+  return { id: item.id, vibrato: vib, cpu, calls, ncCpu, ncCalls, rows: out };
 }
 
 async function main() {
@@ -123,7 +137,7 @@ async function main() {
     if (!sets.includes(it.set) || it.mix || (only && !it.id.includes(only))) continue;
     const path = join(bench, 'design', it.set, `${it.id}.json`);
     if (!existsSync(path)) continue;
-    jobs.push({ item: path, row: it, shift: argv.includes('--shift'), methods });
+    jobs.push({ item: path, row: it, shift: argv.includes('--shift'), methods, ncOpts: JSON.parse(arg('nc-opts', '{}')) });
   }
   console.error(`${jobs.length} items`);
   const results = []; let next = 0; let done = 0;

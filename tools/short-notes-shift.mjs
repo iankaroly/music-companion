@@ -21,3 +21,31 @@ for (const g of [...new Set(rows.map((r) => r.group))].sort()) {
   for (const [a, b] of PB) { const rs = rg.filter((r) => { const p = (r.heardMs / 1000) * hz(r.midi); return p >= a && p < b; }); if (rs.length) line(`${g} ${a}-${b > 1e8 ? '' : b}`, rs); }
   line(`${g} ALL`, rg);
 }
+
+// NOTE-CENTS (the display's function, rec.nc from the bench) on the same notes: its +- recomputed with the module's
+// NOTE_CENTS_UNCERTAINTY (or --uncert <json>). DETECTED = the shifted copy is judged (+- <= 5) and its change is within 5 c
+// of the true 25 c shift, as a share of ALL matched notes (today: its wave-3 gate on the unshifted take, shift error <= 5).
+const { sigmaOf, NOTE_CENTS_UNCERTAINTY } = await import('../src/analysis/note-pitch.js');
+const U = argv.includes('--uncert') ? { ...NOTE_CENTS_UNCERTAINTY, ...JSON.parse(argv[argv.indexOf('--uncert') + 1]) } : NOTE_CENTS_UNCERTAINTY;
+const pm = (x) => U.cal * sigmaOf({ mad: x.mad, nIndep: x.ni, edge: x.edge, periods: x.per, disagree: x.disagree }, U);
+const ncRows = rows; // a note with no reading counts as not judged
+if (ncRows.some((r) => r.nc)) {
+  console.log(`\nNOTE-CENTS (display function) shift check, +- model ${JSON.stringify(U)}`);
+  console.log(`${'group / heard periods'.padEnd(30)}${'n'.padStart(6)}   all|p90|  judged%  judged|p90|  in+-%   DETECTED%   today: gate%  detected%`);
+  const nline = (k, rs) => {
+    const e = rs.flatMap((r) => Object.entries(r.nc?.shift ?? {}).map(([k2, s]) => s.c - r.nc.c - Number(k2)));
+    const pairs = rs.flatMap((r) => Object.entries(r.nc?.shift ?? {}).map(([k2, s]) => ({ err: s.c - r.nc.c - Number(k2), pm: pm(s), pm0: pm(r.nc) })));
+    const nPairs = 2 * rs.length; // both shifts, every note (a missing reading counts as not detected)
+    const judged = pairs.filter((p) => p.pm <= 5);
+    const inside = judged.filter((p) => Math.abs(p.err) <= Math.hypot(p.pm, p.pm0)).length;
+    const det = judged.filter((p) => Math.abs(p.err) <= 5).length;
+    const tg = rs.filter((r) => r.gate); const tdet = tg.flatMap((r) => Object.values(r.shiftToday ?? {})).filter((x) => Math.abs(x) <= 5).length;
+    console.log(`${k.padEnd(30)}${String(rs.length).padStart(6)}${f1(q(e.map(Math.abs), 0.9), 10)}${f1((100 * judged.length) / nPairs, 9)}${f1(q(judged.map((p) => Math.abs(p.err)), 0.9), 13)}${f1(judged.length ? (100 * inside) / judged.length : NaN, 7)}${f1((100 * det) / nPairs, 12)}${f1((100 * tg.length) / rs.length, 15)}${f1((100 * tdet) / nPairs, 11)}`);
+  };
+  for (const g of [...new Set(ncRows.map((r) => r.group))].sort()) {
+    const rg = ncRows.filter((r) => r.group === g);
+    for (const [a, b] of PB) { const rs = rg.filter((r) => { const p = (r.heardMs / 1000) * hz(r.midi); return p >= a && p < b; }); if (rs.length) nline(`${g} ${a}-${b > 1e8 ? '' : b}`, rs); }
+    nline(`${g} ALL`, rg);
+  }
+  nline('ALL', ncRows);
+}

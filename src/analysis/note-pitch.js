@@ -285,7 +285,7 @@ function grown(frames, ref, s, e, tol = 55) {
 // own reading against it (only to find the period). Returns cents against the printed note at `a4`.
 export const METHODS = ['per:heard', 'per:trim', 'per:grow', 'per:grow-trim', 'per:vibrato', 'per:whole', 'harm:heard', 'harm:whole'];
 export const DEFAULT_METHOD = 'per:grow-trim';
-export function measureNoteCents(samples, sr, { start, end, midi, a4 = 440, guessCents = 0, method = DEFAULT_METHOD, vibrato = null, uncertainty = UNCERTAINTY, voicing = {} } = {}) {
+export function measureNoteCents(samples, sr, { start, end, midi, a4 = 440, guessCents = 0, method = DEFAULT_METHOD, vibrato = null, uncertainty = UNCERTAINTY, voicing = {}, reach = 0.03 } = {}) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || !(end > start) || !Number.isFinite(midi)) return null;
   const [estimator, part] = method.split(':');
   const ref = hzOf(midi, a4);
@@ -309,7 +309,7 @@ export function measureNoteCents(samples, sr, { start, end, midi, a4 = 440, gues
   }
   const growBy = part.startsWith('grow') || part === 'vibrato' ? Math.min(Math.max(0.5 * (to - from), 0.03 * sr), 0.06 * sr) : 0;
   const a = Math.max(0, Math.round(from - growBy)); const b = Math.min(samples.length, Math.round(to + growBy));
-  const track = voiced(pitchTrack(samples, sr, a, b, f0, { estimator }), voicing);
+  const track = voiced(pitchTrack(samples, sr, a, b, f0, { estimator, reach }), voicing);
   if (!track.length) return null;
   let fs = growBy ? grown(track, ref, start, end) : track.filter((f) => f.t >= start - 1e-9 && f.t <= end + 1e-9);
   if (!fs.length) fs = track;
@@ -338,14 +338,14 @@ export const judgeable = (r, limit = 5) => !!r && Number.isFinite(r.plusMinus) &
 // is from the same measure on [start, end] and from the engine's reading. judgeable = +- <= 5 c.
 // Fitted: tools/short-notes-report.mjs --calibrate combo:per:heard on the even urmp design pieces, checked on the odd.
 export const NOTE_CENTS_UNCERTAINTY = { floor: 0.5, noise: 0.5, edge: 0.5, short: 100, agree: 1.5, cal: 1.645 };
-export function noteCents(samples, sr, { start, end, nextStart = null, midi, a4 = 440, engineCents = null, limit = 5, uncertainty = NOTE_CENTS_UNCERTAINTY } = {}) {
+export function noteCents(samples, sr, { start, end, nextStart = null, midi, a4 = 440, engineCents = null, limit = 5, uncertainty = NOTE_CENTS_UNCERTAINTY, reach = 0.03 } = {}) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || !(end > start)) return null;
   const guessCents = Number.isFinite(engineCents) && Math.abs(engineCents) < 80 ? engineCents : 0;
   const ioiEnd = Number.isFinite(nextStart) && nextStart > start + 0.02 ? Math.min(nextStart, start + 4) : end;
-  const main = measureNoteCents(samples, sr, { start, end: ioiEnd, midi, a4, guessCents, method: 'per:heard', uncertainty });
+  const main = measureNoteCents(samples, sr, { start, end: ioiEnd, midi, a4, guessCents, method: 'per:heard', uncertainty, reach });
   if (!main) return null;
   const others = [];
-  if (ioiEnd !== end) { const h = measureNoteCents(samples, sr, { start, end, midi, a4, guessCents, method: 'per:heard', uncertainty }); if (h) others.push(h.cents); }
+  if (ioiEnd !== end) { const h = measureNoteCents(samples, sr, { start, end, midi, a4, guessCents, method: 'per:heard', uncertainty, reach }); if (h) others.push(h.cents); }
   if (Number.isFinite(engineCents) && Math.abs(engineCents - main.cents) < 100) others.push(engineCents);
   const disagree = others.length ? Math.max(...others.map((c) => Math.abs(c - main.cents))) : 0;
   const sigma = sigmaOf({ mad: main.mad, nIndep: main.nIndep, edge: main.edge, periods: main.periods, disagree }, uncertainty);

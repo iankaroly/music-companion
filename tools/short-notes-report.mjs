@@ -44,7 +44,9 @@ const res = (r, m) => {
   }
   return r.m[span]?.[m] ?? null;
 };
-const pmOf = (r, m) => { const x = res(r, m); if (!x) return Infinity; if (m === 'today') return x.pm; if (!U && !m.startsWith('combo:')) return x.pm; const UU = U ?? UNCERTAINTY; return UU.cal * sigmaOf({ mad: x.mad, nIndep: x.ni, edge: x.edge, periods: x.per, disagree: x.disagree }, UU); };
+// --measured: the +-'s periods term counts the periods the track actually measured (span of its kept frames), not the span
+const perOf = (x, r) => (argv.includes('--measured') && Number.isFinite(x.ms) ? (x.ms / 1000) * hz(r.midi) : x.per);
+const pmOf = (r, m) => { const x = res(r, m); if (!x) return Infinity; if (m === 'today') return x.pm; if (!U && !m.startsWith('combo:')) return x.pm; const UU = U ?? UNCERTAINTY; return UU.cal * sigmaOf({ mad: x.mad, nIndep: x.ni, edge: x.edge, periods: perOf(x, r), disagree: x.disagree }, UU); };
 const errOf = (r, m) => { const x = res(r, m); return x && Number.isFinite(x.c) ? x.c - r.truth : NaN; };
 export const cell = (rs, m) => { const e = rs.map((r) => errOf(r, m)); const ok = e.filter(Number.isFinite); const a = ok.map(Math.abs); return { n: ok.length, miss: rs.length - ok.length, med: q(ok, 0.5), amed: q(a, 0.5), p90: q(a, 0.9), w5: ok.length ? (100 * a.filter((x) => x <= 5).length) / ok.length : NaN }; };
 const head = (k) => console.log(`${k.padEnd(22)}${'n'.padStart(6)} ${methods.map((m) => m.slice(0, 17).padStart(18)).join('')}\n${''.padEnd(29)}${methods.map(() => '  |med| |p90| <=5%').join('')}`);
@@ -112,7 +114,7 @@ if (calM) {
   const fitRows = rows.filter((r) => piece(r) % 2 === 0 && res(r, calM)); const checkRows = rows.filter((r) => piece(r) % 2 === 1 && res(r, calM));
   const BANDS = [[0, 3], [3, 5], [5, 8], [8, 15], [15, 1e9]];
   const cover = (rs, u) => {
-    const pm = rs.map((r) => { const x = res(r, calM); return u.cal * sigmaOf({ mad: x.mad, nIndep: x.ni, edge: x.edge, periods: x.per, disagree: x.disagree }, u); });
+    const pm = rs.map((r) => { const x = res(r, calM); return u.cal * sigmaOf({ mad: x.mad, nIndep: x.ni, edge: x.edge, periods: perOf(x, r), disagree: x.disagree }, u); });
     const inside = rs.map((r, i) => Math.abs(errOf(r, calM)) <= pm[i]);
     const bands = BANDS.map(([a, b]) => { const k = pm.map((p, i) => (p >= a && p < b ? i : -1)).filter((i) => i >= 0); return { n: k.length, cov: k.length ? (100 * k.filter((i) => inside[i]).length) / k.length : NaN }; });
     const j5 = pm.map((p, i) => (p <= 5 ? i : -1)).filter((i) => i >= 0);
@@ -125,16 +127,16 @@ if (calM) {
     const c = cover(rs, u);
     let loss = c.bands.reduce((s, b) => s + (b.n >= 40 ? (b.n / rs.length) * Math.max(0, 90 - b.cov) ** 2 : 0), 0) + 2 * Math.max(0, 90 - c.cov5) ** 2 - 0.05 * c.kept5;
     for (let k = 0; k < PB.length; k++) {
-      const sub = rs.filter((r) => pbinOf(r) === k && (() => { const x = res(r, calM); return u.cal * sigmaOf({ mad: x.mad, nIndep: x.ni, edge: x.edge, periods: x.per, disagree: x.disagree }, u) <= 5; })());
+      const sub = rs.filter((r) => pbinOf(r) === k && (() => { const x = res(r, calM); return u.cal * sigmaOf({ mad: x.mad, nIndep: x.ni, edge: x.edge, periods: perOf(x, r), disagree: x.disagree }, u) <= 5; })());
       if (sub.length < 40) continue;
-      const inside = sub.filter((r) => { const x = res(r, calM); return Math.abs(errOf(r, calM)) <= u.cal * sigmaOf({ mad: x.mad, nIndep: x.ni, edge: x.edge, periods: x.per, disagree: x.disagree }, u); }).length;
+      const inside = sub.filter((r) => { const x = res(r, calM); return Math.abs(errOf(r, calM)) <= u.cal * sigmaOf({ mad: x.mad, nIndep: x.ni, edge: x.edge, periods: perOf(x, r), disagree: x.disagree }, u); }).length;
       loss += 0.5 * Math.max(0, 90 - (100 * inside) / sub.length) ** 2;
     }
     return { loss, c };
   };
   let best = null;
-  const agrees = calM.startsWith('combo:') ? [0, 0.25, 0.5, 0.75, 1, 1.5] : [0];
-  for (const floor of [0.5, 1, 1.5, 2]) for (const noise of [0.5, 1, 1.5, 2, 3]) for (const edge of [0.5, 1, 1.5, 2, 3]) for (const short of [0, 50, 100, 200, 300]) for (const agree of agrees) {
+  const agrees = calM.startsWith('combo:') ? [0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3] : [0];
+  for (const floor of [0.25, 0.5, 1, 1.5, 2]) for (const noise of [0.25, 0.5, 1, 1.5, 2, 3]) for (const edge of [0.25, 0.5, 1, 1.5, 2, 3]) for (const short of [0, 50, 100, 200, 300]) for (const agree of agrees) {
     const u = { floor, noise, edge, short, agree, cal: 1.645 }; const { loss, c } = lossOf(fitRows, u);
     if (!best || loss < best.loss) best = { loss, u, c };
   }
