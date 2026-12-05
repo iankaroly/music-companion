@@ -509,9 +509,11 @@ export function hybridClicks({ samples, sampleRate, notes, baseline, options = {
   for (let e = 0; e < events.length; e++) {
     const heard = events[e].notes.filter((i) => baseline[i].start !== null && !baseline[i].estimated);
     if (!heard.length) continue;
-    const i = heard.reduce((a, b) => (baseline[b].start < baseline[a].start ? b : a));
+    // a note set by hand is a fixed anchor: it is not asked to prove itself, and nothing moves it
+    const byHand = heard.filter((j) => baseline[j].hand);
+    const i = (byHand.length ? byHand : heard).reduce((a, b) => (baseline[b].start < baseline[a].start ? b : a));
     stats.anchors++;
-    if (o.confirm) {
+    if (o.confirm && !baseline[i].hand) {
       const f = frameOf(baseline[i].start);
       const r = row.get(notes[i].midi);
       let before = 0; let after = 0;
@@ -602,7 +604,7 @@ export function hybridClicks({ samples, sampleRate, notes, baseline, options = {
     placed.forEach((p, e) => {
       if (!p) return;
       stats.repeats++;
-      for (const i of events[e].notes) out[i] = { ...out[i], start: Math.max(0, p.time - audioFrom), reattack: p.depth !== null, sure: p.depth !== null ? p.depth >= 0.5 : out[i].sure };
+      for (const i of events[e].notes) out[i] = { ...out[i], start: Math.max(0, p.time - audioFrom), reattack: p.depth !== null, sure: p.depth !== null && p.depth >= 0.5 };
     });
   }
   return { clicks: out, stats };

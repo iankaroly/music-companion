@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { hybridClicks } from '../src/analysis/gap-path.js';
-import { clickTimesOf } from '../src/analysis/scan-sync.js';
-import { JUMP_DEFAULTS } from '../src/analysis/jump-path.js';
+import { clickTimesOf, clicksFromAlignment, estimateOf } from '../src/analysis/scan-sync.js';
+import { JUMP_DEFAULTS, jumpClicks } from '../src/analysis/jump-path.js';
 import { placeRepeats, reattacksIn, placeRun, REPEAT_DEFAULTS } from '../src/analysis/repeat-attack.js';
 
 const RATE = 22050;
@@ -84,5 +84,45 @@ describe('repeated same-pitch notes go on their own re-attacks (repeat-attack.js
     expect(placeRepeats({ samples: tongued, sampleRate: RATE, events, options: { maxSpan: 1 } }).every((x) => x === null)).toBe(true);
     const fixed = events.map((e) => ({ ...e, movable: false }));
     expect(placeRepeats({ samples: tongued, sampleRate: RATE, events: fixed }).every((x) => x === null)).toBe(true);
+  });
+
+  // a hand pin reaches the path as a plain stamp; it must stay exactly where the player put it and be an anchor for the rest
+  describe('a note pinned by hand on a repeated pitch', () => {
+    const PIN = 1.65; // note 3, truly at 1.6
+    const ordered = (cl) => cl.every((c, i) => i === 0 || c.start >= cl[i - 1].start);
+    for (const repeats of [false, true]) {
+      it(`hybrid, repeats ${repeats ? 'on' : 'off'}: stays exactly at the pin, the others stay in order`, () => {
+        const base = BASE.map((b, i) => (i === 3 ? { start: PIN, estimated: false, hand: true } : b));
+        const { clicks } = hybridClicks({ samples: tongued, sampleRate: RATE, notes: NOTES, baseline: base, options: { ...(repeats ? { repeats: true } : {}) } });
+        expect(clicks[3].start).toBe(PIN);
+        expect(clicks[3].hybrid).toBe(false);
+        expect(ordered(clicks)).toBe(true);
+      });
+      it(`jumps, repeats ${repeats ? 'on' : 'off'}: stays exactly at the pin, the others stay in order`, () => {
+        const heard = MIDIS.map((midi, i) => ({ midi, start: TIMES[i], end: TIMES[i] + 0.3, cents: 0 })).filter((_, i) => HEARD.has(i));
+        const base = estimateOf(heard, NOTES);
+        const pins = NOTES.map((_, i) => (i === 3 ? 2.2 : null));
+        const { clicks } = jumpClicks({ samples: tongued, sampleRate: RATE, notes: NOTES, heard, baseline: base, baselineOf: estimateOf, pins, options: { minRun: 3, gap: { attack: true, ...(repeats ? { repeats: true } : {}) } } });
+        expect(clicks[3].start).toBe(2.2);
+        expect(ordered(clicks)).toBe(true);
+      });
+    }
+  });
+
+  it('a repeat spread by the written rhythm (no re-attack) is not shown as sure', () => {
+    const { clicks } = run(render(MIDIS, TIMES, 0), true);
+    for (const i of REPS) { expect(clicks[i].reattack).toBe(false); expect(clicks[i].sure).toBe(false); }
+  });
+
+  it('through the app (clicksFromAlignment, aligner hybrid) a hand pin on a repeat is the start and the note is marked pinned', () => {
+    const attempts = NOTES.map((n, i) => ({ scoreNoteId: `n${i}`, pass: 0, score: n, played: HEARD.has(i) ? { midi: n.midi, start: TIMES[i], end: TIMES[i] + 0.3, cents: 0 } : null, verdict: HEARD.has(i) ? 'match' : 'missed' }));
+    for (const repeats of [false, true]) {
+      const map = clicksFromAlignment(attempts, { aligner: 'hybrid', audio: { samples: tongued, sampleRate: RATE }, hybrid: repeats ? { repeats: true } : {}, pins: new Map([['n3', 1.65]]) });
+      expect(map.get('n3')).toMatchObject({ start: 1.65, pinned: true, estimated: false });
+      const starts = NOTES.map((_, i) => map.get(`n${i}`).start);
+      expect(starts.every((t, i) => i === 0 || t >= starts[i - 1])).toBe(true);
+      // the pin is an anchor for the repeats before it too: the one before is found on its own re-attack
+      if (repeats) expect(Math.abs(starts[2] - TIMES[2])).toBeLessThan(0.015);
+    }
   });
 });

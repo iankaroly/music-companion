@@ -519,7 +519,7 @@ function solveRun({ run, events, notes, heard, F, at, samples, sampleRate, basel
   ids.forEach((i, k) => {
     const t = when.get(eventOf.get(i));
     const pin = pins?.[i];
-    if (Number.isFinite(pin) && (whole || (pin >= run.from - o.lead && pin < run.to))) { baseline[k] = { start: pin, estimated: false }; return; }
+    if (Number.isFinite(pin) && (whole || (pin >= run.from - o.lead && pin < run.to))) { baseline[k] = { start: pin, estimated: false, hand: true }; return; }
     const b = baseline[k];
     const e = eventOf.get(i);
     const off = Number.isFinite(b?.start) ? o.inRun && (b.start < lo || b.start > hi) : o.fillNull && said >= o.fillTold;

@@ -884,7 +884,7 @@ export function clicksFromAlignment(attempts, options) {
     return out;
   }
   const refined = refinedByAudio(
-    estimates.map(({ start, estimated }) => ({ start: Number.isFinite(start) ? start : null, estimated })),
+    estimates.map(({ start, estimated }, k) => ({ start: Number.isFinite(start) ? start : null, estimated, ...(pinned.has(k) ? { hand: true } : {}) })),
     options && { ...options, notes: options.aligner === 'hybrid' ? span.map((a) => ({ midi: a.score.midi, onsetBeats: a.score.onsetBeats, durBeats: a.score.durBeats ?? a.score.duration ?? 0 })) : null },
   );
   span.forEach((a, k) => {
