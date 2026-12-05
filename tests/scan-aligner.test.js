@@ -249,9 +249,11 @@ describe('a scanned page with the hybrid (scan aligner option)', () => {
     const heads = tune.map((midi, i) => ({ page: 0, staff: Math.floor(i / 12), x: 0.05 + (i % 12) * 0.07, y: 0.2, space: 0.01, aspect: 1, midi, matchMidi: midi }));
     const SR = 44100;
     const unjudged = (clicks, take) => take.filter((n, i) => !pressSound(clicks[i], take, { paired: n })).length;
-    // ONE IS LEFT, and it is the press, not the ring: at 0.1 s the first note is placed 93 ms late, in the silence after its
-    // own 90 ms sound, and a press there plays the next note. 'late' moves it back (not the default: real takes lose by it)
-    const allowed = { 0.1: 1 };
+    // NONE IS LEFT. At 0.1 s the first note was placed 93 ms late (the first frame's centre: the audio cannot say earlier), in
+    // the silence after its own 90 ms sound, and a press there played the next note; scan-clicks.js beforeFirstFrame gives it
+    // its sound's start (wave 4; the hybrid's route only: the path with jumps, not a default, keeps its one ring at 0.1 s).
+    // 'late' did it too, but cost real takes.
+    const allowed = { hybrid: {}, jumps: { 0.1: 1 } };
     for (const [step, dur] of [[0.1, 0.09], [0.125, 0.11], [0.15, 0.14], [0.2, 0.18], [0.2, 0.2], [0.4, 0.38]]) {
       const take = tune.map((midi, i) => ({ midi, start: step * i, end: step * i + dur, cents: 0 }));
       const samples = new Float32Array(Math.ceil(SR * (step * tune.length + 1)));
@@ -270,7 +272,7 @@ describe('a scanned page with the hybrid (scan aligner option)', () => {
       for (const aligner of [{ aligner: 'hybrid' }, { aligner: 'jumps', names: 'heard' }]) {
         const options = { ...aligner, audio: { samples, sampleRate: SR }, heard: take };
         const now = scanClicks({ heads, bridge, pairing, options });
-        expect(unjudged(now, take), `${aligner.aligner} at ${step} s`).toBeLessThanOrEqual(allowed[step] ?? 0);
+        expect(unjudged(now, take), `${aligner.aligner} at ${step} s`).toBeLessThanOrEqual(allowed[aligner.aligner][step] ?? 0);
         expect(unjudged(scanClicks({ heads, bridge, pairing, options: { ...options, keep: 'repeat+reach+late' } }), take)).toBe(0);
         const was = scanClicks({ heads, bridge, pairing, options: { ...options, keep: 'repeat' } });
         before += unjudged(was, take);
@@ -278,7 +280,7 @@ describe('a scanned page with the hybrid (scan aligner option)', () => {
         expect(now.map((c) => c?.start)).toEqual(was.map((c) => c?.start));
       }
       // without 'reach' (the previous default, keep 'repeat') more rings of each tempo had no verdict
-      expect(before, `keep 'repeat' at ${step} s`).toBeGreaterThan(2 * (allowed[step] ?? 0));
+      expect(before, `keep 'repeat' at ${step} s`).toBeGreaterThan(2 * (allowed.jumps[step] ?? 0));
     }
   });
 

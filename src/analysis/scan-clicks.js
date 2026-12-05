@@ -253,6 +253,7 @@ export function clicksOfPack({ heads, spans, passes, options }) {
     unclashed(rows.map((row, k) => (row && 'sure' in clicks[k] && row.estimated && !row.own && exact(heard[k], part[k]) ? heard[k] : null)), rows, sounds,
       (k) => ({ start: heard[k].start, estimated: !!baseline[k]?.estimated, own: true }));
   }
+  if (hybrid) beforeFirstFrame(heard, rows);
   keepOrder(rows, columns);
   if (hybrid && (options.keep ?? KEEP).split('+').includes('reach')) {
     reachingOwn(rows.map((row, k) => (row && row.estimated && Number.isFinite(heard[k]?.start) ? heard[k] : null)), rows, sounds, options.reach,
@@ -482,6 +483,21 @@ function reachingOwn(spans, rows, sounds, reach = REACH, exactly = null) {
 // no heard sound begins from the press up to `start` (and the sounds are known at all)
 const nextToBegin = (sounds, t, start) => sounds?.length > 0
   && !sounds.some((n) => n.start >= t - SAME_SOUND && n.start < start - SAME_SOUND);
+
+// THE FIRST HALF FRAME OF THE TAKE. The frames are 186 ms long and the first one is centred at half that (REACH), so the
+// audio cannot put a note earlier than 93 ms: a take whose first note starts at once (a recording begun on the note, the
+// browser check's fast take at 0.1 s a note) had that note placed at 93 ms, in the silence after its own 90 ms sound,
+// and a press there played the next note (scan-review-check: 'a fast take: every ring answers', ring 0, failing under
+// the hybrid; the clean-tone unit test's one allowed ring). A guess at or before the first frame's centre whose paired
+// sound began earlier is that sound: its start, still a guess. Nowhere else does a time move. Real design takes start
+// later than this (0 heads changed, design e2e).
+function beforeFirstFrame(heard, rows) {
+  for (const [k, row] of rows.entries()) {
+    const span = heard[k];
+    if (!row?.estimated || !Number.isFinite(span?.start) || row.start > REACH + SAME_SOUND) continue;
+    if (span.start < row.start - SAME_SOUND) rows[k] = { ...row, start: span.start };
+  }
+}
 
 // 'clash': TWO HEADS ON ONE SOUND. A guess the audio put inside the sound just before (or after) the one the pairing heard
 // its head at, at the same pitch, where another head's press already sits in that sound, goes back to the pairing's sound.
