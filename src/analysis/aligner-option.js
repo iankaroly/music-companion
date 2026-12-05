@@ -12,6 +12,9 @@ export const ALIGNERS = Object.freeze({
   hybrid: Object.freeze({ aligner: 'hybrid' }),
   jumps: Object.freeze({ aligner: 'jumps' }),
   'jumps+attack': Object.freeze({ aligner: 'jumps', jumps: Object.freeze({ attack: true }) }),
+  // the same with every placed note that repeats the pitch before it put on that pitch's own re-attack (repeat-attack.js,
+  // wave 4): the bench's `--aligner jumps --opts '{"attack":true,"repeats":true}'`. A choice, not the default.
+  'jumps+attack+repeats': Object.freeze({ aligner: 'jumps', jumps: Object.freeze({ attack: true, repeats: true }) }),
 });
 // THE NOTATION DEFAULT: what a viewer who never chose gets (and one whose stored choice is not known). The one line to
 // flip after the exam (~/data/sync-bench/wave3/exam/RULE.md: 'old', 'jumps' or 'jumps+attack'). A scanned page does not

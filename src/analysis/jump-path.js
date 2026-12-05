@@ -78,6 +78,7 @@ export const JUMP_DEFAULTS = Object.freeze({
   fillTold: 0.5,     // path says. MEASURED (wave 3 sync REPORT.md): short loops on MusicNet gain (mn-x8-8 press ok +7, x3-8 +13) but
                      // --control wrong on urmp lets another piece through (null 89.4 -> 88.1): the told gate does not tell them apart.
   attack: false,     // true (or attack-snap.js options): a placed note that came out of near silence is put on its own attack (gap-path.js `attack`)
+  repeats: false,    // true (or repeat-attack.js options): placed notes that repeat the pitch before them go on its re-attacks (gap-path.js `repeats`)
   gap: {},           // options of gap-path.js
 });
 
@@ -589,7 +590,7 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
     ...o,
     anchorNear: free > 0.5 ? o.strayNear : 0,
     // `gap: null` means the defaults (as it does to gap-path.js itself), not a crash
-    gap: { ...(o.gap ?? {}), attack: o.gap?.attack ?? o.attack, trust: 1 - (1 - o.trustMin) * free },
+    gap: { ...(o.gap ?? {}), attack: o.gap?.attack ?? o.attack, repeats: o.gap?.repeats ?? o.repeats, trust: 1 - (1 - o.trustMin) * free },
   };
   const found = notes.map(() => []);
   for (const run of runs) {

@@ -65,7 +65,7 @@ beforeEach(() => { calls.jumps.length = 0; calls.hybrid.length = 0; calls.replac
 
 describe('the aligner setting: every candidate is a choice the app can make', () => {
   it('the default is one constant, a known candidate, and what a viewer who never chose gets', () => {
-    expect(Object.keys(ALIGNERS)).toEqual(['old', 'hybrid', 'jumps', 'jumps+attack']);
+    expect(Object.keys(ALIGNERS)).toEqual(['old', 'hybrid', 'jumps', 'jumps+attack', 'jumps+attack+repeats']);
     expect(['old', 'jumps', 'jumps+attack']).toContain(DEFAULT_ALIGNER);
     expect(loadAligner(storage(null))).toBe(DEFAULT_ALIGNER);
     expect(loadAligner(storage('no such aligner'))).toBe(DEFAULT_ALIGNER);
@@ -89,6 +89,12 @@ describe('the aligner setting: every candidate is a choice the app can make', ()
     expect(clickOptionsFor(RECORDING, 'jumps').jumps).toBeUndefined();
     expect(clickOptionsFor(RECORDING, 'old')).toBeNull();
     expect(clickOptionsFor(null, 'jumps+attack')).toBeNull();
+  });
+
+  it("'jumps+attack+repeats' hands the route the attack and the repeated-note option (repeat-attack.js), as the bench does", () => {
+    const a = clickOptionsFor(RECORDING, 'jumps+attack+repeats');
+    expect(a).toMatchObject({ aligner: 'jumps', jumps: { attack: true, repeats: true } });
+    expect(clickOptionsFor(RECORDING, 'jumps+attack').jumps.repeats).toBeUndefined();
   });
 });
 

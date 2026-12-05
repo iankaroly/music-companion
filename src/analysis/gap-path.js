@@ -28,6 +28,7 @@
 // WHAT IT NEVER READS: a label, a recording id, a tempo. Seconds per beat comes from the anchors.
 
 import { snapAttacks } from './attack-snap.js';
+import { placeRepeats } from './repeat-attack.js';
 
 export const GAP_DEFAULTS = Object.freeze({
   targetRate: 22050,   // the analysis rate: about 11 kHz of bandwidth is enough for a fundamental and its harmonics
@@ -61,6 +62,7 @@ export const GAP_DEFAULTS = Object.freeze({
   trust: 1,            // 1 = an event is expected to last as written; less = leaning towards the time `nominal` gives it
   lead: 0,             // seconds added to every solved start; 'anchors' = the median offset between the segmenter's stamp and the frame clock's rise at the confirmed anchors (label-free)
   attack: false,       // true (or attack-snap.js options): a solved note that came out of near silence is put on its own attack. Off: nothing changes
+  repeats: false,      // true (or repeat-attack.js options): solved notes that repeat the pitch before them are put, in order, on the re-attacks of that pitch's own energy (repeat-attack.js). Off: nothing changes
 });
 
 // NAMED SETS OF NUMBERS, asked for with `options.preset`; anything else in `options` still wins over the set.
@@ -586,6 +588,22 @@ export function hybridClicks({ samples, sampleRate, notes, baseline, options = {
     });
     stats.attacks = 0;
     times.forEach((t, e) => { if (t !== null) { stats.attacks++; for (const i of events[e].notes) out[i].start = t - audioFrom; } });
+  }
+  if (o.repeats && samples) {
+    const placed = placeRepeats({
+      samples, sampleRate, a4: o.a4, options: o.repeats === true ? {} : o.repeats,
+      events: events.map((ev) => {
+        const timed = ev.notes.map((i) => out[i].start).filter(Number.isFinite);
+        const heard = ev.notes.map((i) => baseline[i]).filter((b) => Number.isFinite(b?.start) && !b.estimated).map((b) => b.start + audioFrom);
+        return { time: timed.length ? Math.min(...timed) + audioFrom : null, beat: ev.beat, midis: [...new Set(ev.notes.map((i) => notes[i].midi))], movable: ev.notes.every((i) => out[i].hybrid), stamp: heard.length ? Math.min(...heard) : null };
+      }),
+    });
+    stats.repeats = 0;
+    placed.forEach((p, e) => {
+      if (!p) return;
+      stats.repeats++;
+      for (const i of events[e].notes) out[i] = { ...out[i], start: Math.max(0, p.time - audioFrom), reattack: p.depth !== null, sure: p.depth !== null ? p.depth >= 0.5 : out[i].sure };
+    });
   }
   return { clicks: out, stats };
 }
