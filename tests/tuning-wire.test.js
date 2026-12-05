@@ -146,6 +146,12 @@ describe('the stored choice', () => {
     let kept; expect(saveTuning('cents', { setItem: (k, v) => { kept = v; } })).toBe('cents'); expect(kept).toBe('cents');
     expect(saveTuning('nonsense', store(null))).toBe(DEFAULT_TUNING);
   });
+  it('the default is the second opinion; a stored older choice keeps its own meaning', () => {
+    expect(DEFAULT_TUNING).toBe('cents');
+    expect(loadTuning(store(null))).toBe('cents');
+    expect(loadTuning(store('today'))).toBe('today');
+    expect(loadTuning(store('cents+a2'))).toBe('cents+a2');
+  });
   it('tuningFor: null for today; audio read back only where notes are measured again', () => {
     const recording = { duration: 1, sampleRate: RATE, extract: () => new Float32Array(100).fill(0.1) };
     expect(tuningFor(recording, 'today')).toBeNull();
