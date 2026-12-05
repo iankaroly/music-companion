@@ -40,7 +40,7 @@ import { midiToName } from '../analysis/note-utils.js';
 import { stopWrittenPitch } from '../audio/written-pitch.js';
 import { warmAudio } from '../audio/context.js';
 import {
-  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, nearestHead, oncePerHead, pressReach, sayAt,
+  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, nearestHead, oncePerHead, pressReach, sayAt, settleSay,
 } from './note-press.js';
 
 // Every notehead the page reader found, in reading order, carrying the page it
@@ -1259,7 +1259,7 @@ export async function showScanScore(container, {
       early = at;
       // the times failed last time: this press asks again
       if (failed) { failed = false; timed = findTimes(); }
-      sayAt(holders[index], FINDING, x, y, { clear: clearOf(at, box) });
+      sayAt(holders[index], FINDING, x, y, { clear: clearOf(at, box), busy: true });
       return false;
     }
     const click = clicks[at];
@@ -1427,6 +1427,7 @@ export async function showScanScore(container, {
   // Asked for even with nothing to play: the colours need the press times as much as a press does.
   const findTimes = () => clicksSoon({ heads, bridge, pairing, options: clickOptions && { ...clickOptions, heard: played } }).then((found) => {
     if (gone) return;
+    for (const holder of holders) settleSay(holder);
     judgeRings(found);
     if (!play) return;
     clicks = found;
@@ -1436,6 +1437,7 @@ export async function showScanScore(container, {
   }).catch(() => {
     // a page with grey rings on it, and a press that was waiting is told so, not left on 'Finding the notes…'
     if (gone) return;
+    for (const holder of holders) settleSay(holder);
     failed = true;
     if (early !== null && play) {
       const index = heads[early].page ?? 0;

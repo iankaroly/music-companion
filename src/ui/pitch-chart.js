@@ -1,5 +1,5 @@
 import { midiToName } from '../analysis/note-utils.js';
-import { findNoteAt, intonationHue, cursorReading } from './chart-utils.js';
+import { findNoteAt, intonationHue, cursorReading, axisNames } from './chart-utils.js';
 import { momentHue, noteHue, noteMark, notAnotherNote } from './page-verdicts.js';
 import { palette, onThemeChange } from './theme.js';
 
@@ -553,11 +553,7 @@ export function renderOverviewChart(canvas, {
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'right';
       const rowH = h / (yMax - yMin);
-      for (let m = Math.ceil(yMin); m <= Math.floor(yMax); m++) {
-        const pc = ((m % 12) + 12) % 12;
-        const natural = ![1, 3, 6, 8, 10].includes(pc);
-        const labeled = rowH >= 13 || (rowH >= 6.5 && natural) || pc === 0 || pc === 2 || pc === 7;
-        if (!labeled) continue;
+      for (const m of axisNames(yMin, yMax, rowH)) {
         ctx.fillStyle = C().muted;
         ctx.fillText(midiToName(m), PAD.left - LABEL_GAP, y(m));
       }

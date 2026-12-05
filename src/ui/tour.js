@@ -290,6 +290,7 @@ export function startTour(doc = document, { showTab, currentTab } = {}) {
     markTourSeen();
     doc.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', place);
+    reading.disconnect();
     root.remove();
     // Back to the tab the tour was started from: after the welcome screen that
     // is the tuner, and from Settings it is wherever you were. A new player
@@ -299,6 +300,9 @@ export function startTour(doc = document, { showTab, currentTab } = {}) {
   };
 
   const onKey = (e) => {
+    // A score open on the stand owns the keyboard: the tour is out of sight behind it (index.html, html[data-reading]
+    // #tour), so its Escape must close the part, not end a tour nobody can see.
+    if (doc.documentElement.dataset.reading !== undefined) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -323,6 +327,11 @@ export function startTour(doc = document, { showTab, currentTab } = {}) {
   skip.addEventListener('click', end);
   doc.addEventListener('keydown', onKey, true);
   window.addEventListener('resize', place);
+  // Back from a part: the card was measured before the reader took the screen, so place it again.
+  const reading = new MutationObserver(() => {
+    if (doc.documentElement.dataset.reading === undefined) requestAnimationFrame(() => requestAnimationFrame(place));
+  });
+  reading.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-reading'] });
 
   show(0);
   return { end, get step() { return at; } };

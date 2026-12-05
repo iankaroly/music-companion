@@ -40,7 +40,7 @@ import { syncTake } from '../analysis/scan-sync.js';
 import { clicksSoon } from './scan-times.js';
 import { warmAudio } from '../audio/context.js';
 import {
-  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, oncePerHead, sayAt,
+  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, oncePerHead, sayAt, settleSay,
 } from './note-press.js';
 import {
   headPressed, ringStamp, saysSo, sliceShowing, takesTheTap, turnFor,
@@ -6608,6 +6608,8 @@ async function layOutPaper() {
   paper?.destroy?.({ keepSpares: true });
   paper = await openPaper(payload, { spares: score.id });
   if (mine !== era) return null;
+  // the reading pill: a part opened mid-pass had no page (and was hidden) when watchReading asked; ask again now (review)
+  import('./score.js').then(({ readingOf }) => { if (score) paintReading(readingOf(score.id)); }).catch(() => {});
   view = null;
   bars = new Map();
   sheet.replaceChildren();
@@ -7421,12 +7423,41 @@ function buildScanPairing(raw) {
 // binding would be undefined while this file is still being evaluated. The
 // subscription is wanted the first time a reader opens and not before.
 let watchingLayouts = false;
+let watchingReading = false;
 function watchLayouts() {
   if (watchingLayouts) return;
   watchingLayouts = true;
   import('./score.js').then(({ onLayoutRead }) => onLayoutRead(layoutArrived)).catch(() => {
     watchingLayouts = false;
   });
+}
+
+// "READING PAGE 1 OF 2…" ON THE STAND. A scan opens before its pages are read (a strip-read import is 17-35 s at 4x CPU) and the
+// only sentence about it was on the Score tab, behind this screen, so the part looked finished while it was not. A small pill
+// at the top of the page, out of the way of the music and of the controls, for as long as the pass is on THIS score. It
+// replaces its own text and never moves, so no page shifts under a hand.
+function paintReading(state) {
+  let line = root?.querySelector(':scope > #reader-reading') ?? null;
+  const on = !!state && !state.done && !!root && !root.hidden && isPaper();
+  if (!on) { line?.remove(); return; }
+  if (!line) {
+    line = document.createElement('div');
+    line.id = 'reader-reading';
+    line.setAttribute('role', 'status');
+    root.append(line);
+  }
+  line.textContent = state.total > 1 ? `Reading page ${state.page} of ${state.total}…` : 'Reading the page…';
+}
+
+function watchReading() {
+  if (!watchingReading) {
+    watchingReading = true;
+    import('./score.js').then(({ onReadProgress }) => {
+      onReadProgress((id, state) => { if (score?.id === id) paintReading(state); });
+    }).catch(() => { watchingReading = false; });
+  }
+  // a part opened in the middle of the pass has missed the pages already begun
+  import('./score.js').then(({ readingOf }) => { if (score) paintReading(readingOf(score.id)); }).catch(() => {});
 }
 
 function layoutArrived(id, fresh) {
@@ -7551,6 +7582,8 @@ function clicksSoonOf(state) {
   const chosen = typeof take?.scanOptions === 'function' ? take.scanOptions(layout) : take?.scanOptions ?? null;
   const options = chosen ? { ...chosen, heard: state.played } : null;
   clicksSoon({ heads: state.heads, bridge: state.bridge, pairing: state.pairing, options }).then((clicks) => {
+    // "Finding the notes…" has its answer, unless a newer pairing has asked since (its own answer settles it; review)
+    if (scanPair === state || !scanPair) settleSay(root);
     if (scanPair !== state) return;
     state.clicks = clicks;
     // the rings' verdicts, from the same press times (note-verdict.js): one source of truth per note, as the review
@@ -7573,6 +7606,7 @@ function clicksSoonOf(state) {
   }).catch(() => {
     // the next press asks again (scan-times.js keeps no failed answer); the press that was waiting is told so
     state.clicksAsked = false;
+    if (scanPair === state || !scanPair) settleSay(root);
     if (scanPair !== state) return;
     const head = Number.isInteger(state.wanted) ? state.heads[state.wanted] : null;
     const place = head ? pageToScreen(head.page, head.x, head.y) : null;
@@ -7624,7 +7658,7 @@ function pressHead(at) {
     warmAudio();
     state.wanted = at;
     clicksSoonOf(state);
-    sayAt(root, FINDING, place.x, place.y, { clear: paperClear(state, head, place) });
+    sayAt(root, FINDING, place.x, place.y, { clear: paperClear(state, head, place), busy: true });
     return;
   }
   const click = state.clicks[at];
@@ -7903,6 +7937,7 @@ export async function openReader(row, {
   // A scan opened before it has been read refreshes itself when it is — see
   // layoutArrived.
   watchLayouts();
+  watchReading();
   // …and the record button starts saying whatever the recorder is doing, which
   // may be "already recording" if the take was started from the other door.
   watchTake();
@@ -8064,6 +8099,7 @@ export function close(opts = null) {
   root.classList.remove('taking');
   for (const pop of document.querySelectorAll('.pick-pop.pages')) pop.remove();
   if (!keepOpen) delete document.documentElement.dataset.reading;
+  paintReading(null);
   unfollow?.();
   unfollow = null;
   clearSounding();

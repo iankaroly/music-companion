@@ -1551,6 +1551,19 @@
       transition: opacity 200ms ease-out;
     }
     .note-say.gone { opacity: 0; }
+    /* "Finding the notes…": the app is working, not done. A spinner in the pill, the pill staying until the answer. */
+    .note-say.busy::before {
+      content: "";
+      display: inline-block;
+      vertical-align: -0.12em;
+      width: 0.75em;
+      height: 0.75em;
+      margin-right: 0.45em;
+      border-radius: 50%;
+      border: 2px solid var(--line-strong);
+      border-top-color: var(--primary);
+      animation: reader-opening-spin 0.9s linear infinite;
+    }
     /* A phone page has a line of music every ~41 px: a smaller pill finds a gap beside the pressed note more often
        (note-press.js pillPlace; wave 3 codefix review, 2218 at 390 px). */
     @media (max-width: 480px) { .note-say { font-size: 0.75rem; padding: 0.2rem 0.55rem; line-height: 1.25; } }
@@ -1583,6 +1596,7 @@
       .note-ping { animation: none; }
       .scan-note.pressed, .scan-quiet.pressed { animation: none; box-shadow: 0 0 0 3px var(--primary); }
       .note-say { transition: none; }
+      .note-say.busy::before { animation: none; }
     }
 
     .scan-pairing { display: block; color: var(--muted); font-size: 0.76rem; margin-top: 0.25rem; }
@@ -1726,6 +1740,49 @@
        business being on screen while they are up: an instruction you are
        plainly not following, sitting over the foot of the music. */
     #reader:not(.bare) #reader-hint { display: none; }
+    /* "Reading page 1 of 2…": said at the top of the page while the reading pass is on this part, so a scan that is
+       still being read does not look finished. One line, its text replaced in place, no pointer: nothing moves under a
+       hand. Gone with the controls, which sit where it does. */
+    #reader-reading {
+      position: fixed;
+      left: 50%;
+      transform: translateX(-50%);
+      top: calc(0.7rem + env(safe-area-inset-top, 0px));
+      z-index: 4;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      max-width: min(26rem, 92vw);
+      padding: 0.4rem 0.9rem;
+      border-radius: 999px;
+      background: rgb(var(--sf) / 0.85);
+      -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+      border: 1px solid var(--glass-line);
+      color: var(--muted);
+      font-family: var(--display);
+      font-size: 0.78rem;
+      pointer-events: none;
+      /* opacity only: pop-in's scale() would replace the translateX(-50%) centring (review) */
+      animation: reading-in 200ms ease-out;
+    }
+    @keyframes reading-in { from { opacity: 0; } }
+    #reader-reading::before {
+      content: "";
+      width: 0.8rem;
+      height: 0.8rem;
+      flex: none;
+      border-radius: 50%;
+      border: 2px solid var(--glass-line);
+      border-top-color: var(--primary);
+      animation: reader-opening-spin 0.9s linear infinite;
+    }
+    #reader:not(.bare) #reader-reading { display: none; }
+    #reader.night #reader-reading {
+      background: rgb(30 32 36 / 0.85);
+      border-color: rgb(255 255 255 / 0.10);
+      color: #8d919a;
+    }
+    @media (prefers-reduced-motion: reduce) { #reader-reading, #reader-reading::before { animation: none } }
     html[data-reading] body { overflow: hidden; }
     html[data-reading] nav[role="tablist"] { display: none; }
     /* Nothing is selectable while a part is on the stand. Anything.
@@ -4772,6 +4829,10 @@
        size down, and sits wherever place() in ui/tour.js measures room for
        it — never past an edge (edge:fit) and never over the hole. */
     #tour { position: fixed; inset: 0; z-index: 100; }
+    /* NOT OVER A SCORE. The tour points at the tab bar's controls; a part open on the stand (the reader hides the tabs)
+       has none of them, and a card that says "Tap to listen" over a freshly imported page covered the music (390 wide:
+       a third of the screen). It waits out of sight and is back, on the same stop, when the part is closed. */
+    html[data-reading] #tour { display: none; }
     #tour-hole {
       position: absolute;
       box-shadow: 0 0 0 200vmax rgb(var(--sh) / 0.55);
