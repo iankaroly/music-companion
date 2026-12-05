@@ -19,7 +19,10 @@ if (!argv.includes('--all')) rows = rows.filter((r) => r.verdict === 'match');
 // 10 c from the urmp F0 truth (older rows: the period and partial readings agree and both are 10 c off). The track is then
 // the likelier one to be wrong
 // (viola open C in urmp-44-4-va reads -19 c in the truth on 1 s notes and +3 c on others; an open string cannot move).
+// --truth-check <file> (tools/cents-truth-check.mjs): rule v2 instead, SwiftF0 + our label-span reading against the urmp truth
+const TC = arg('truth-check') ? new Map(JSON.parse(readFileSync(arg('truth-check'), 'utf8')).notes.map((n) => [`${n.item}|${n.id}`, n.verdict])) : null;
 export const disputed = (r) => {
+  if (TC) return TC.get(`${r.item}|${r.id}`) === 'disputed';
   // rows with a partial check (tools/short-notes-bench.mjs): 3+ partials agreeing within 3 c, more than 10 c from the truth
   if (r.partials !== undefined) return !!r.partials && r.partials.n >= 3 && r.partials.spread <= 3 && Math.abs(r.partials.c - r.truth) > 10;
   const P = r.m.label?.['per:heard']?.c; const H = r.m.label?.['harm:heard']?.c; return Number.isFinite(P) && Number.isFinite(H) && Math.abs(P - H) <= 3 && Math.abs(P - r.truth) > 10 && Math.abs(H - r.truth) > 10;

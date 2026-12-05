@@ -12,6 +12,7 @@
 //   label  the hand-made label span (urmp only; to see the measurement apart from the segmenter)
 // ABSOLUTE truth (urmp): the dataset's hand-corrected F0 track, median over the label span (cents-bench-math trackCents),
 // plus a LABEL CHECK: the same median over the middle half of the span only, and the F0 track's spread there.
+// --overtone: also the overtone joint fit (overtone-pitch.js overtoneCents) on noteCents' span, as rec.ot (+ the shifted copies).
 // --shift: the recording resampled by +25 and -25 c (cents-bench-math resample), the method run again on the same span
 // (moved to the new clock): error = change - shift. Today's shift error comes from the saved rows.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -23,6 +24,7 @@ import { performance } from 'node:perf_hooks';
 import { readWav, readF0 } from './cents-bench.mjs';
 import { trackCents, resample, ratioOf, printedCents, stretchOf, fitsWritten, longEnough } from './cents-bench-math.mjs';
 import { measureNoteCents, noteCents, METHODS, DEFAULT_METHOD, harmonicPitch, hzOf } from '../src/analysis/note-pitch.js';
+import { overtoneCents } from '../src/analysis/overtone-pitch.js';
 
 const HELD_OUT = /229[3-8]/;
 const SHIFT_METHODS = [DEFAULT_METHOD, 'per:heard', 'per:whole', 'harm:heard'];
@@ -40,7 +42,7 @@ function vibratoOf(samples, sr, notes) {
   return { rate: med(fits.map((f) => f.vibratoRate)), depth: med(fits.map((f) => f.vibratoDepth)), n: fits.length };
 }
 
-function runItem({ item: path, row, shift, methods, ncOpts = {} }) {
+function runItem({ item: path, row, shift, methods, ncOpts = {}, overtone = false }) {
   const item = JSON.parse(readFileSync(path, 'utf8'));
   if (item.split !== 'design' || HELD_OUT.test(item.id)) throw new Error(`${item.id}: not a design item`);
   const { samples, sr } = readWav(item.wav);
@@ -61,6 +63,9 @@ function runItem({ item: path, row, shift, methods, ncOpts = {} }) {
       heardMs: h ? h.dur : null, heardMidi: h?.midi ?? null, chord: !!h?.chord, over: h?.trk?.over ?? null, iqr: h?.trk?.iqr ?? null, conf: h?.trk?.conf ?? null, stretch: st[i],
       today: h ? printedCents(h, r.midi) : null, todayMid: h?.trk?.mid != null ? h.trk.mid - 100 * r.midi : null, todaySteady: h?.trk?.steady != null ? h.trk.steady - 100 * r.midi : null };
     rec.gate = !!h && h.verdict === 'match' && !h.chord && Number.isFinite(h.trk?.iqr) && h.trk.iqr < 40 && fitsWritten(st[i]) && longEnough(h.dur, r.midi) && (h.trk?.over ?? 0) <= 0.3 && (h.trk?.second ?? 0) <= 0.3;
+    // WHY today's gate refuses the note (every failing test; B: the wider union is taken reason by reason)
+    rec.why = !h ? ['unheard'] : [h.verdict !== 'match' && 'verdict', h.chord && 'chord', !(Number.isFinite(h.trk?.iqr) && h.trk.iqr < 40) && 'unsteady',
+      !fitsWritten(st[i]) && 'rhythm', !longEnough(h.dur, r.midi) && 'short', (h.trk?.over ?? 0) > 0.3 && 'spill', (h.trk?.second ?? 0) > 0.3 && 'second'].filter(Boolean);
     // the same, without the length floor: the notes today's gate drops only for being short
     rec.gateNoFloor = !!h && h.verdict === 'match' && !h.chord && Number.isFinite(h.trk?.iqr) && h.trk.iqr < 40 && fitsWritten(st[i]) && (h.trk?.over ?? 0) <= 0.3 && (h.trk?.second ?? 0) <= 0.3;
     if (f0) {
@@ -102,6 +107,19 @@ function runItem({ item: path, row, shift, methods, ncOpts = {} }) {
           if (x) rec.nc.shift[key] = x;
         }
       }
+      // --overtone: the overtone joint fit (src/analysis/overtone-pitch.js) on the same span, raw parts kept for a refit
+      if (overtone) {
+        const po = (x) => x && { c: x.cents, se: x.se, half: x.half, disagree: x.disagree, per: x.periods, hp: x.heardPeriods, n: x.partials, ne: x.nEff };
+        rec.ot = po(overtoneCents(samples, sr, { start: h.start, end: hEnd, nextStart: next, midi: r.midi, engineCents: printedCents(h, r.midi), periodCents: rec.nc?.c ?? null }));
+        if (shifted && rec.ot) {
+          rec.ot.shift = {};
+          for (const c of [25, -25]) {
+            const k = ratioOf(c); const key = c > 0 ? '+25' : '-25'; const s = r.at[key]?.off;
+            const x = po(overtoneCents(shifted[c], sr, { start: h.start / k, end: hEnd / k, nextStart: next !== null ? next / k : null, midi: r.midi, engineCents: s ? printedCents(s, r.midi) : null, periodCents: rec.nc?.shift?.[key]?.c ?? null }));
+            if (x) rec.ot.shift[key] = x;
+          }
+        }
+      }
     }
     rec.m = {};
     for (const [sk, sp] of Object.entries(spans)) {
@@ -137,7 +155,7 @@ async function main() {
     if (!sets.includes(it.set) || it.mix || (only && !it.id.includes(only))) continue;
     const path = join(bench, 'design', it.set, `${it.id}.json`);
     if (!existsSync(path)) continue;
-    jobs.push({ item: path, row: it, shift: argv.includes('--shift'), methods, ncOpts: JSON.parse(arg('nc-opts', '{}')) });
+    jobs.push({ item: path, row: it, shift: argv.includes('--shift'), methods, ncOpts: JSON.parse(arg('nc-opts', '{}')), overtone: argv.includes('--overtone') });
   }
   console.error(`${jobs.length} items`);
   const results = []; let next = 0; let done = 0;
