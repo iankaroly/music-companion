@@ -276,7 +276,7 @@ export const scanClicks = (take) => clicksOfPack(packClicks(take));
 
 
 // ---------------------------------------------------------------------------------------------------------------------
-// THE ALIGNER CHOICE ON A SCANNED PAGE (option `scan-aligner`, aligner-option.js; 'old', the default, is everything above).
+// THE ALIGNER CHOICE ON A SCANNED PAGE (option `scan-aligner`, aligner-option.js; 'old' is everything above; the default is 'hybrid').
 //
 // The page gives pitch order and printed columns, nothing else: a column of heads is one step of time, as above. What a
 // head may sound at, for an aligner that listens to the audio:

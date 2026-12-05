@@ -84,8 +84,8 @@ export function savePairing(id, storage = globalThis.localStorage) {
   return value;
 }
 
-// WHICH ALIGNER GIVES A SCANNED PAGE ITS PRESS TIMES (scan-clicks.js): the old estimate from the pairing alone ('old', the
-// default, unchanged), the hybrid that solves the notes the pairing did not hear cleanly from the audio ('hybrid'), or the
+// WHICH ALIGNER GIVES A SCANNED PAGE ITS PRESS TIMES (scan-clicks.js): the old estimate from the pairing alone ('old'), the
+// hybrid that solves the notes the pairing did not hear cleanly from the audio ('hybrid', the default since wave 4), or the
 // path with jumps run on the page's heads as the score ('jumps', 'jumps+attack'). Its own key: the notation choice above
 // does not move what a scanned page does.
 const SCAN = 'scan-aligner';
@@ -97,13 +97,21 @@ export const SCAN_ALIGNERS = Object.freeze({
   jumps: { aligner: 'jumps', names: 'heard' },
   'jumps+attack': { aligner: 'jumps', names: 'heard', jumps: { attack: true } },
 });
-const scanKnown = (id) => (Object.hasOwn(SCAN_ALIGNERS, id) ? id : 'old');
+// THE SCANNED-PAGE ALIGNER DEFAULT (wave 4 scan-aligner track): 'hybrid'. The rule, written before the tempo rows were read
+// (~/data/sync-bench/wave4/scan-aligner/REPORT.md): the route with the highest mean right note over 5 page kinds x 7 tempi
+// on design 2217-2222, ties within 0.5 to the hybrid, the shipped page reader deciding. App reader: old 58.7, hybrid 70.1,
+// jumps 68.4 (jumps loses to old on photo-soft at 5 of 7 tempi); the hybrid is above old in all 35 cells on both readers.
+// The strip reader's mean picks jumps (91.5 vs hybrid 87.8): look again when that reader ships. Costs: ~1.1 s of CPU per
+// minute of audio (a press before the times are in says 'Finding the notes…' for a few seconds), half as many solid rings.
+// A viewer who stored 'old' keeps it ('old' stays a known choice); anything unknown gets the default.
+export const DEFAULT_SCAN_ALIGNER = 'hybrid';
+const scanKnown = (id) => (id === 'old' || Object.hasOwn(SCAN_ALIGNERS, id) ? id : DEFAULT_SCAN_ALIGNER);
 
 export function loadScanAligner(storage = globalThis.localStorage) {
   try {
     return scanKnown(storage?.getItem(SCAN));
   } catch {
-    return 'old';
+    return DEFAULT_SCAN_ALIGNER;
   }
 }
 

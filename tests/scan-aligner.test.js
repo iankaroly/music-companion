@@ -5,7 +5,7 @@ import { packClicks, scanClicks, clicksOfPack, guessesInOrder } from '../src/ana
 import { jumpClicks } from '../src/analysis/jump-path.js';
 import { estimateOf } from '../src/analysis/scan-sync.js';
 import { pressSound } from '../src/analysis/note-verdict.js';
-import { loadScanAligner, saveScanAligner, scanClickOptionsFor, loadAligner } from '../src/analysis/aligner-option.js';
+import { DEFAULT_SCAN_ALIGNER, loadScanAligner, saveScanAligner, scanClickOptionsFor, loadAligner } from '../src/analysis/aligner-option.js';
 
 // THE SCAN ALIGNER OPTION (scan-clicks.js): a scanned page's press times from the audio, by the hybrid or by the path with
 // jumps run on the page's heads as the score. The tone and the forty notes are tests/jump-path.test.js's.
@@ -313,15 +313,23 @@ describe('the path with jumps takes other pitches a note may sound at (`alts`)',
 });
 
 describe('the scan aligner choice', () => {
-  it('is its own key, old by default and for anything unknown, and reads a take once', () => {
+  it('is its own key, the hybrid by default and for anything unknown, a stored old stays old, and reads a take once', () => {
     const store = new Map();
     const fake = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
-    expect(loadScanAligner(fake)).toBe('old');
+    expect(DEFAULT_SCAN_ALIGNER).toBe('hybrid');
+    expect(loadScanAligner(fake)).toBe('hybrid');
+    expect(loadScanAligner(null)).toBe('hybrid');
+    expect(loadScanAligner({ getItem: () => { throw new Error('no storage'); } })).toBe('hybrid');
     saveScanAligner('jumps+attack', fake);
     expect(loadScanAligner(fake)).toBe('jumps+attack');
     expect(loadAligner(fake)).toBe('old'); // the notation choice is not moved
     saveScanAligner('nonsense', fake);
+    expect(loadScanAligner(fake)).toBe('hybrid');
+    // a viewer who chose the old estimate before the flip keeps it: stored, read back, and no audio asked for
+    store.set('scan-aligner', 'old');
     expect(loadScanAligner(fake)).toBe('old');
+    expect(saveScanAligner('old', fake)).toBe('old');
+    expect(store.get('scan-aligner')).toBe('old');
     let reads = 0;
     const recording = { extract: () => { reads += 1; return new Float32Array(100); }, duration: 1, sampleRate: RATE };
     expect(scanClickOptionsFor(recording, 'old')).toBeNull();
@@ -330,6 +338,19 @@ describe('the scan aligner choice', () => {
     expect(scanClickOptionsFor(recording, 'jumps+attack')).toBe(a);
     expect(reads).toBe(1);
     expect(scanClickOptionsFor(recording, 'hybrid').aligner).toBe('hybrid');
+  });
+
+  it('with nothing stored a scanned take asks the hybrid for its press times, and with old stored it asks nothing', () => {
+    const store = new Map();
+    vi.stubGlobal('localStorage', { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) });
+    try {
+      const recording = { extract: () => new Float32Array(100), duration: 1, sampleRate: RATE };
+      expect(scanClickOptionsFor(recording)).toMatchObject({ aligner: 'hybrid', audio: { sampleRate: RATE } });
+      store.set('scan-aligner', 'old');
+      expect(scanClickOptionsFor({ ...recording })).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
