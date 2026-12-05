@@ -552,6 +552,29 @@ export function onLayoutRead(fn) {
   return () => layoutWatchers.delete(fn);
 }
 
+// HOW FAR THE READING PASS HAS GOT, for whoever is looking at that score: the reader, which used to say nothing while it was
+// open (a strip-read import is 17-35 s at 4x CPU, ui-checker 2026-12-05) because the only line was the Score tab's. One
+// subscription, fired as each page begins and once more, with `done`, when the pass ends however it ends. `readingOf` is
+// the answer for a reader that opens in the middle of it.
+const progressWatchers = new Set();
+const reading = new Map();
+
+export function onReadProgress(fn) {
+  progressWatchers.add(fn);
+  return () => progressWatchers.delete(fn);
+}
+
+export function readingOf(scoreId) {
+  return reading.get(scoreId) ?? null;
+}
+
+function readProgress(scoreId, state) {
+  if (state.done) reading.delete(scoreId); else reading.set(scoreId, state);
+  for (const fn of progressWatchers) {
+    try { fn(scoreId, state); } catch { /* a view that throws must not stop the reading */ }
+  }
+}
+
 function layoutRead(scoreId, layout) {
   for (const fn of layoutWatchers) {
     try { fn(scoreId, layout); } catch { /* a view that throws must not stop the reading */ }
@@ -561,8 +584,17 @@ function layoutRead(scoreId, layout) {
 async function measureNow(scoreId, note, standAside = null) {
   const payload = await loadScorePages(scoreId);
   if (!payload) return null;
+  try {
+    return await measureLoaded(scoreId, note, standAside, payload);
+  } finally {
+    readProgress(scoreId, { done: true });
+  }
+}
+
+async function measureLoaded(scoreId, note, standAside, payload) {
   const { layout, crops, sizes } = await readPages(payload, (page, total) => {
     status(`reading the pages… ${page + 1} of ${total}`);
+    readProgress(scoreId, { page: page + 1, total, done: false });
   }, (sofar) => {
     saveScoreLayout(scoreId, sofar.layout, sofar);
     layoutRead(scoreId, sofar.layout);
