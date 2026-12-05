@@ -84,9 +84,9 @@ export function savePairing(id, storage = globalThis.localStorage) {
   return value;
 }
 
-// WHICH ALIGNER GIVES A SCANNED PAGE ITS PRESS TIMES (scan-clicks.js): the old estimate from the pairing alone ('old', the
-// default, unchanged), the hybrid that solves the notes the pairing did not hear cleanly from the audio ('hybrid'), or the
-// path with jumps run on the page's heads as the score ('jumps', 'jumps+attack'). Its own key: the notation choice above
+// WHICH ALIGNER GIVES A SCANNED PAGE ITS PRESS TIMES (scan-clicks.js): the old estimate from the pairing alone ('old'), the
+// hybrid that solves the notes the pairing did not hear cleanly from the audio ('hybrid'), or the path with jumps run on
+// the page's heads as the score ('jumps', 'jumps+attack'); by default the one that suits the reader that read the pages (below). Its own key: the notation choice above
 // does not move what a scanned page does.
 const SCAN = 'scan-aligner';
 // The path with jumps asks a head whose name is an estimate (the app's reader: clef alone, no key) also at the pitch of the
@@ -97,20 +97,64 @@ export const SCAN_ALIGNERS = Object.freeze({
   jumps: { aligner: 'jumps', names: 'heard' },
   'jumps+attack': { aligner: 'jumps', names: 'heard', jumps: { attack: true } },
 });
-const scanKnown = (id) => (Object.hasOwn(SCAN_ALIGNERS, id) ? id : 'old');
+// THE SCANNED-PAGE ALIGNER DEFAULT FOLLOWS THE READER THAT READ THE PAGES (wave 4, lead's decision after the strip reader
+// became the default reader). The rule, written before the tempo rows were read (~/data/sync-bench/wave4/scan-aligner/
+// REPORT.md): the route with the highest mean right note (sure heads, within 100 ms) over 5 page kinds x 7 tempi on design
+// 2217-2222, ties within 0.5 to the hybrid, the reader that ships deciding. Both readers ship (strips by default, shapes where
+// the strip model cannot load: ui/strip-reader.js), so each reader's own row decides:
+//   pages read by the strip reader:  old 73.73, hybrid 87.78, jumps 91.47 -> 'jumps' (+3.7; above hybrid at every tempo,
+//                                    x0.5 88.6 vs 81.3; above old in all 35 cells)
+//   pages read by shapes alone:      old 58.66, hybrid 70.05, jumps 68.38 -> 'hybrid' (+1.7, almost all photo-soft, where
+//                                    jumps loses to old at 5 of 7 tempi; the hybrid is above old in all 35 cells)
+// A page carries which reader named it: the strip reader's merge leaves `names` on it (analysis/strip-merge.js), the app's
+// own reader does not, and a strip reader that fell back hands the page back untouched. The aligner runs once over all the
+// heads of a score (one path through every page: a repeat may jump back a page), so the choice is made per SCORE, by the
+// reader that read most of its heads; a tie goes to the hybrid (cheaper, and never below old on either reader).
+// Costs per minute of audio (wave 4, busy machine): hybrid 1.47 s, jumps 2.03 s of CPU (wave 3 quiet: 1.08 / 1.46); a press
+// before the times are in says 'Finding the notes…' for a few seconds; half as many solid rings as old.
+// A viewer who stored a choice keeps it, 'old' included ('old' stays a known choice); anything unknown, or a storage that
+// throws, gets the reader's default. DEFAULT_SCAN_ALIGNER is that default where nothing is known of the pages.
+export const SCAN_DEFAULT_BY_READER = Object.freeze({ strips: 'jumps', shapes: 'hybrid' });
+export const DEFAULT_SCAN_ALIGNER = 'hybrid';
 
-export function loadScanAligner(storage = globalThis.localStorage) {
+/** 'strips' where the strip reader named the page, 'shapes' where the app's own reader alone did, null for no page. */
+export function readerOfPage(page) {
+  if (!page) return null;
+  return page.names && typeof page.names === 'object' ? 'strips' : 'shapes';
+}
+
+const headCount = (page) => (page?.staves ?? []).reduce((n, staff) => n + (staff?.heads?.length ?? 0), 0);
+
+/** The scan aligner a score's pages get when nothing is stored: by the reader that read most of their heads. */
+export function scanDefaultFor(layout) {
+  const by = { strips: 0, shapes: 0 };
+  for (const page of Array.isArray(layout) ? layout : []) {
+    const reader = readerOfPage(page);
+    if (reader) by[reader] += headCount(page);
+  }
+  if (by.strips > by.shapes) return SCAN_DEFAULT_BY_READER.strips;
+  if (by.shapes > 0) return SCAN_DEFAULT_BY_READER.shapes;
+  return DEFAULT_SCAN_ALIGNER;
+}
+
+const scanStored = (id) => (id === 'old' || Object.hasOwn(SCAN_ALIGNERS, id) ? id : null);
+const scanKnown = (id) => scanStored(id) ?? DEFAULT_SCAN_ALIGNER;
+
+/** The stored choice, or (none, unknown, storage failing) the default for these pages (`layout`, one entry per page). */
+export function loadScanAligner(storage = globalThis.localStorage, layout = null) {
   try {
-    return scanKnown(storage?.getItem(SCAN));
+    return scanStored(storage?.getItem(SCAN)) ?? scanDefaultFor(layout);
   } catch {
-    return 'old';
+    return scanDefaultFor(layout);
   }
 }
 
+/** Stores a known choice and returns it; anything unknown clears the key (the pages' reader decides again) and returns null. */
 export function saveScanAligner(id, storage = globalThis.localStorage) {
-  const value = scanKnown(id);
+  const value = scanStored(id);
   try {
-    storage?.setItem(SCAN, value);
+    if (value) storage?.setItem(SCAN, value);
+    else storage?.removeItem?.(SCAN);
   } catch { /* survivable */ }
   return value;
 }
@@ -131,3 +175,7 @@ export function scanClickOptionsFor(recording, choice = loadScanAligner()) {
   extracted.set(recording, { id, options });
   return options;
 }
+
+/** scanClickOptionsFor with the choice for these pages: the stored one, else the default of the reader that read them. */
+export const scanClickOptionsForPages = (recording, layout, storage = globalThis.localStorage) =>
+  scanClickOptionsFor(recording, loadScanAligner(storage, layout));

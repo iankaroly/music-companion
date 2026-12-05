@@ -253,9 +253,11 @@ export function clicksOfPack({ heads, spans, passes, options }) {
     unclashed(rows.map((row, k) => (row && 'sure' in clicks[k] && row.estimated && !row.own && exact(heard[k], part[k]) ? heard[k] : null)), rows, sounds,
       (k) => ({ start: heard[k].start, estimated: !!baseline[k]?.estimated, own: true }));
   }
+  if (hybrid) beforeFirstFrame(heard, rows);
   keepOrder(rows, columns);
   if (hybrid && (options.keep ?? KEEP).split('+').includes('reach')) {
-    reachingOwn(rows.map((row, k) => (row && row.estimated && exact(heard[k], part[k]) ? heard[k] : null)), rows, sounds, options.reach);
+    reachingOwn(rows.map((row, k) => (row && row.estimated && Number.isFinite(heard[k]?.start) ? heard[k] : null)), rows, sounds, options.reach,
+      rows.map((row, k) => !!row && (exact(heard[k], part[k]) || (Number.isFinite(part[k].midi) ? false : 'estimated'))));
   }
   const times = new Map();
   for (const [k, row] of rows.entries()) {
@@ -275,7 +277,7 @@ export const scanClicks = (take) => clicksOfPack(packClicks(take));
 
 
 // ---------------------------------------------------------------------------------------------------------------------
-// THE ALIGNER CHOICE ON A SCANNED PAGE (option `scan-aligner`, aligner-option.js; 'old', the default, is everything above).
+// THE ALIGNER CHOICE ON A SCANNED PAGE (option `scan-aligner`, aligner-option.js; 'old' is everything above; the default is 'hybrid').
 //
 // The page gives pitch order and printed columns, nothing else: a column of heads is one step of time, as above. What a
 // head may sound at, for an aligner that listens to the audio:
@@ -456,12 +458,44 @@ function ownSoundReached(spans, rows, sounds, back, reach = REACH, side = 'both'
 // press goes to (unsure: a wrong note may say so, the cents are not judged). Moving the TIME there instead ('sound' above)
 // gave the same rings a verdict and cost real takes 4-6 points within 100 ms (the segmenter's starts are late), so here
 // nothing moves. Run after the order rule, on the final times.
-function reachingOwn(spans, rows, sounds, reach = REACH) {
+// …AND A HEAD WHOSE NAME THE READER ONLY ESTIMATED (`exactly[k]` 'estimated': no sure `midi`, the clef alone, a key not read)
+// that the pairing heard at another pitch is reached the same way where its paired sound is the NEXT sound to begin after
+// the press, so the press plays into nothing else first. Its ring can only say grey 'the name on the page is a guess'
+// (note-verdict.js judgeNote), never wrong or a colour. Before this only heads heard at their exact pitch were, and on the
+// app's reader (names from the clef alone: 7% of heads exact) a guess 0-93 ms before its own sound had no ring where
+// today's press, at the sound's start, had one: design e2e 2217-2222, app reader, of the rings the hybrid gave a time
+// 61.4% (vector) could be judged against 75.8% for today's press, and 798 of the 1024 without were pressed on the right
+// note (wave 4 scan-aligner REPORT). No time moves. NOT for a SURE name heard at another pitch (`exactly[k]` false): that is
+// a real disagreement, and judging the paired sound put a wrong / near / 8ve mark on 168 more heads read at their true
+// pitch on the strip reader's vector pages (130 -> 298; today's press 151). Without the next-to-begin test, or with a
+// reach of a whole frame, the rings reached were the true note less often (88% and 79% against 91%): not taken.
+// `exactly` absent (the path with jumps): exact heads only, as before.
+function reachingOwn(spans, rows, sounds, reach = REACH, exactly = null) {
   for (const [k, span] of spans.entries()) {
     const row = rows[k];
     if (!span || !row || !Number.isFinite(span.start)) continue;
     const t = row.start;
-    if (t < span.start - SAME_SOUND && span.start - t <= (reach ?? REACH)) row.toward = span.start;
+    if (!(t < span.start - SAME_SOUND && span.start - t <= (reach ?? REACH))) continue;
+    if (exactly && exactly[k] !== true && !(exactly[k] === 'estimated' && nextToBegin(sounds, t, span.start))) continue;
+    row.toward = span.start;
+  }
+}
+// no heard sound begins from the press up to `start` (and the sounds are known at all)
+const nextToBegin = (sounds, t, start) => sounds?.length > 0
+  && !sounds.some((n) => n.start >= t - SAME_SOUND && n.start < start - SAME_SOUND);
+
+// THE FIRST HALF FRAME OF THE TAKE. The frames are 186 ms long and the first one is centred at half that (REACH), so the
+// audio cannot put a note earlier than 93 ms: a take whose first note starts at once (a recording begun on the note, the
+// browser check's fast take at 0.1 s a note) had that note placed at 93 ms, in the silence after its own 90 ms sound,
+// and a press there played the next note (scan-review-check: 'a fast take: every ring answers', ring 0, failing under
+// the hybrid; the clean-tone unit test's one allowed ring). A guess at or before the first frame's centre whose paired
+// sound began earlier is that sound: its start, still a guess. Nowhere else does a time move. Real design takes start
+// later than this (0 heads changed, design e2e).
+function beforeFirstFrame(heard, rows) {
+  for (const [k, row] of rows.entries()) {
+    const span = heard[k];
+    if (!row?.estimated || !Number.isFinite(span?.start) || row.start > REACH + SAME_SOUND) continue;
+    if (span.start < row.start - SAME_SOUND) rows[k] = { ...row, start: span.start };
   }
 }
 

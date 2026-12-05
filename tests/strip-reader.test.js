@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { decode, lengthOf, notesOf, carryLines, repaired, placeSteps, accidentalsFit } from '../src/analysis/strip-tokens.js';
-import { straighten, refine, traceStaves, resize, placeOf, staffPath, openingStroke, HEIGHT, WIDTH, PX, LONG, SIDE, MARGIN } from '../src/analysis/strip-image.js';
+import { inBands, marksOf, isShapeError, FINDER_BAND, FINDER_MARGIN, straighten, refine, traceStaves, resize, placeOf, staffPath, openingStroke, HEIGHT, WIDTH, PX, LONG, SIDE, MARGIN } from '../src/analysis/strip-image.js';
 import { pairAlong, mergeStrips, isMusic, openingsHold } from '../src/analysis/strip-merge.js';
 import { loadReader, saveReader } from '../src/analysis/reader-option.js';
 import { notesInOrder } from '../src/analysis/scan-read.js';
@@ -10,12 +10,11 @@ const midi = (tokens, start) => notesOf(tokens, start).notes.map((n) => n.midi);
 const box = (map = {}) => ({ getItem: (k) => map[k] ?? null, setItem: (k, v) => { map[k] = v; } });
 
 describe('the option', () => {
-  it('is off unless it was chosen', () => {
-    expect(loadReader(box())).toBe('shapes');
-    expect(loadReader(box({ 'page-reader': 'nonsense' }))).toBe('shapes');
-    expect(loadReader({ getItem() { throw new Error('private'); } })).toBe('shapes');
-    const s = box(); saveReader('strips', s);
-    expect(loadReader(s)).toBe('strips');
+  it('can be chosen, and a choice is kept', () => {
+    const s = box(); saveReader('strips:app', s);
+    expect(loadReader(s)).toBe('strips:app');
+    saveReader('shapes', s);
+    expect(loadReader(s)).toBe('shapes');
   });
 });
 
@@ -385,5 +384,267 @@ describe('the tallest stroke at a line’s opening', () => {
     const lines = openingStroke(picture()); // staff lines alone are no stroke: each is a pixel or two tall
     expect(lines.top - lines.bottom).toBeLessThan(0.2);
     expect(openingStroke(new Uint8Array(HEIGHT * WIDTH).fill(250))).toBe(null); // nor is blank paper
+  });
+});
+
+describe('the default reader and its fallback', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
+
+  it('is the strip reader unless someone chose otherwise, and a stored shapes stays shapes', async () => {
+    const { DEFAULT_READER } = await import('../src/analysis/reader-option.js');
+    expect(DEFAULT_READER).toBe('strips');
+    expect(loadReader(box())).toBe('strips');
+    expect(loadReader(box({ 'page-reader': 'nonsense' }))).toBe('strips');
+    expect(loadReader(box({ 'page-reader': 'shapes' }))).toBe('shapes');
+    expect(loadReader({ getItem() { throw new Error('private'); } })).toBe('strips');
+    const s = box(); saveReader('shapes', s);
+    expect(loadReader(s)).toBe('shapes');
+    expect(loadReader(box({ 'page-reader': 'strips:app' }))).toBe('strips:app');
+  });
+
+  // a canvas and a page stand-in: nameStrips only reads pixels through getImageData and hands the page back on failure
+  const sheet = { width: 8, height: 8, getContext: () => ({ getImageData: () => ({ data: new Uint8ClampedArray(8 * 8 * 4) }) }) };
+  const page = { staves: [], strips: null, tag: 'the app read this' };
+  const worker = (behaviour) => class {
+    constructor() { this.terminate = vi.fn(); setTimeout(() => behaviour?.(this), 0); }
+    postMessage(m) { this.onmessage?.({ data: { id: m.id, ...this.answer?.(m) } }); }
+  };
+  const fresh = async (storage = box(), nav = {}) => {
+    vi.resetModules();
+    vi.stubGlobal('localStorage', storage);
+    vi.stubGlobal('navigator', nav);
+    vi.stubGlobal('location', { href: 'http://localhost/' });
+    return import('../src/ui/strip-reader.js');
+  };
+
+  it('gives the page back as the app read it when a model file is missing, and stops asking for the session', async () => {
+    const sr = await fresh();
+    let asked = 0;
+    vi.stubGlobal('Worker', class {
+      constructor() { this.terminate = vi.fn(); }
+      postMessage(m) { asked++; setTimeout(() => this.onmessage({ data: { id: m.id, error: 'no reader.onnx' } }), 0); }
+    });
+    const wanted = sr.stripsWanted();
+    expect(wanted).toEqual({ staves: 'both' });
+    expect(await sr.nameStrips(page, sheet, wanted)).toBe(page);
+    expect(sr.stripsState()).toEqual({ state: 'fallback', why: 'no reader.onnx' });
+    expect(sr.stripsWanted()).toBe(null);
+    expect(asked).toBe(1);
+  });
+
+  it('a failed fetch (offline first open) falls back now and tries again after the wait', async () => {
+    const sr = await fresh();
+    vi.stubGlobal('Worker', class {
+      constructor() { this.terminate = vi.fn(); }
+      postMessage(m) { setTimeout(() => this.onmessage({ data: { id: m.id, error: 'Failed to fetch' } }), 0); }
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await sr.nameStrips(page, sheet, sr.stripsWanted())).toBe(page);
+    expect(sr.stripsWanted()).toBe(null);
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 6 * 60 * 1000);
+    expect(sr.stripsWanted()).toEqual({ staves: 'both' });
+    vi.restoreAllMocks();
+  });
+
+  it('a worker that runs out of memory, or cannot start, falls back for the session', async () => {
+    let sr = await fresh();
+    vi.stubGlobal('Worker', class {
+      constructor() { this.terminate = vi.fn(); }
+      postMessage(m) { setTimeout(() => this.onmessage({ data: { id: m.id, error: 'RangeError: WebAssembly.Memory(): could not allocate memory' } }), 0); }
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await sr.nameStrips(page, sheet, sr.stripsWanted())).toBe(page);
+    expect(sr.stripsState().state).toBe('fallback');
+    expect(sr.stripsWanted()).toBe(null);
+    sr = await fresh();
+    vi.stubGlobal('Worker', class { constructor() { throw new Error('no workers here'); } });
+    expect(await sr.nameStrips(page, sheet, sr.stripsWanted())).toBe(page);
+    expect(sr.stripsState()).toEqual({ state: 'fallback', why: 'no worker' });
+    vi.restoreAllMocks();
+  });
+
+  it('does not even start the worker on a small phone, and shapes chosen means off', async () => {
+    let sr = await fresh(box(), { deviceMemory: 1 });
+    const made = vi.fn();
+    vi.stubGlobal('Worker', class { constructor() { made(); } });
+    expect(sr.lowMemory()).toBe(true);
+    expect(sr.stripsState()).toEqual({ state: 'fallback', why: 'low memory' });
+    expect(sr.stripsWanted()).toBe(null);
+    expect(await sr.nameStrips(page, sheet, { staves: 'both' })).toBe(page);
+    expect(made).not.toHaveBeenCalled();
+    expect(sr.lowMemory({ deviceMemory: 4 })).toBe(false);
+    expect(sr.lowMemory({})).toBe(false); // iOS says nothing
+    sr = await fresh(box({ 'page-reader': 'shapes' }));
+    expect(sr.stripsState()).toEqual({ state: 'off' });
+    expect(sr.stripsWanted()).toBe(null);
+  });
+
+  it('with the model answering, the names come through (the worker path is not broken by the fallback code)', async () => {
+    const sr = await fresh();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const asked = [];
+    vi.stubGlobal('Worker', class {
+      constructor() { this.terminate = vi.fn(); }
+      postMessage(m) { asked.push(m); setTimeout(() => this.onmessage({ data: { id: m.id, ...(m.stage === 'find' ? { found: [], ms: 1 } : { lines: [], ms: 7 }) } }), 0); }
+    });
+    const out = await sr.nameStrips(page, sheet, sr.stripsWanted());
+    expect(sr.stripsState().state).toBe('on');
+    expect(warn).not.toHaveBeenCalled(); // no failure was swallowed on the way
+    // the finder then the reader were asked, each with the page's picture, and the reader got what the finder found
+    expect(asked.map((m) => m.stage)).toEqual(['find', 'read']);
+    expect(asked[0].photo).toMatchObject({ w: 8, h: 8 });
+    expect(asked[1]).toMatchObject({ staves: 'both', page, found: [] });
+    // no line came back, so the merge hands the app's own page back, whole
+    expect(out).toBe(page);
+    expect(out.tag).toBe('the app read this');
+    warn.mockRestore();
+  });
+
+  it('two pages started at once are read one after the other: the first one finishing does not take the workers from the second', async () => {
+    vi.useFakeTimers();
+    const sr = await fresh();
+    const made = [];
+    vi.stubGlobal('Worker', class {
+      constructor() { this.terminate = vi.fn(); made.push(this); }
+      postMessage(m) {
+        // a worker that was put down answers nothing
+        setTimeout(() => { if (!this.terminate.mock.calls.length) this.onmessage({ data: { id: m.id, ...(m.stage === 'find' ? { found: [], ms: 1 } : { lines: [], ms: 1 }) } }); }, 500);
+      }
+    });
+    const wanted = sr.stripsWanted();
+    let a = 'waiting'; let b = 'waiting';
+    sr.nameStrips({ staves: [], tag: 'A' }, sheet, wanted).then((p) => { a = p; });
+    await vi.advanceTimersByTimeAsync(5);
+    sr.nameStrips({ staves: [], tag: 'B' }, sheet, wanted).then((p) => { b = p; });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(a).not.toBe('waiting');
+    expect(b).not.toBe('waiting');
+    expect(sr.stripsState().state).toBe('on'); // not given up
+    sr.releaseStrips();
+    vi.useRealTimers();
+  });
+
+  // THE MEMORY: the finder's worker is put down before the line reader works, and the reader's when the import is done
+  const trace = () => {
+    const made = [];
+    vi.stubGlobal('Worker', class {
+      constructor() { this.terminate = vi.fn(); this.seen = []; made.push(this); }
+      postMessage(m) {
+        this.seen.push(m.stage);
+        // what the finder's worker was doing when the line reader was asked: has it been terminated by then?
+        if (m.stage === 'read') this.finderDownByNow = made.filter((w) => w.seen.includes('find')).every((w) => w.terminate.mock.calls.length > 0);
+        setTimeout(() => this.onmessage({ data: { id: m.id, ...(m.stage === 'find' ? { found: [], ms: 1 } : { lines: [], ms: 1 }) } }), 0);
+      }
+    });
+    return made;
+  };
+  it('puts the staff finder down as soon as a page\'s staves are found, and the line reader when the page is read', async () => {
+    const sr = await fresh();
+    const made = trace();
+    const wanted = sr.stripsWanted();
+    await sr.nameStrips(page, sheet, wanted);
+    const finder = made.find((w) => w.seen.includes('find'));
+    const reader = made.find((w) => w.seen.includes('read'));
+    expect(finder).not.toBe(reader);
+    expect(finder.terminate).toHaveBeenCalled();
+    expect(reader.finderDownByNow).toBe(true);
+    expect(reader.terminate).toHaveBeenCalled(); // never two workers alive at once
+    await sr.nameStrips(page, sheet, wanted);
+    expect(made.filter((w) => w.seen.includes('read'))).toHaveLength(2); // a fresh one for each page
+    expect(made.filter((w) => w.seen.includes('find'))).toHaveLength(2);
+    expect(made.every((w) => w.terminate.mock.calls.length > 0)).toBe(true);
+    sr.releaseStrips();
+    sr.releaseStrips(); // harmless twice
+  });
+
+  it('strips:app has no finder at all', async () => {
+    const sr = await fresh(box({ 'page-reader': 'strips:app' }));
+    const made = trace();
+    await sr.nameStrips(page, sheet, sr.stripsWanted());
+    expect(made.flatMap((w) => w.seen)).toEqual(['read']);
+    sr.releaseStrips();
+  });
+
+  it('a second import starts from nothing: no worker is left over from the first', async () => {
+    const sr = await fresh();
+    const made = trace();
+    await sr.nameStrips(page, sheet, sr.stripsWanted());
+    sr.releaseStrips();
+    expect(made.every((w) => w.terminate.mock.calls.length > 0)).toBe(true);
+    await sr.nameStrips(page, sheet, sr.stripsWanted());
+    sr.releaseStrips();
+    expect(made.every((w) => w.terminate.mock.calls.length > 0)).toBe(true);
+  });
+});
+
+describe('when a page is written down while the pass reads', () => {
+  it('page 1 at once, then every third, never the last (the end writes it)', async () => {
+    const { saveAfterPage } = await import('../src/ui/paper.js');
+    const saved = (count) => [...Array(count).keys()].filter((i) => saveAfterPage(i, count)).map((i) => i + 1);
+    expect(saved(10)).toEqual([1, 3, 6, 9]);
+    expect(saved(2)).toEqual([1]);
+    expect(saved(1)).toEqual([]);
+    expect(saved(3)).toEqual([1]);
+  });
+});
+
+describe('the finder in bands', () => {
+  // a stand-in with a receptive field of 40 rows (less than FINDER_MARGIN), three planes, edge rows clamped as padding does
+  const rows = 256; const width = 8;
+  const input = Float32Array.from({ length: rows * width }, (_, i) => Math.sin(i * 0.37) + ((i / width) | 0) * 0.01);
+  const field = (src, h, y, x) => { let m = 0; for (let k = -20; k <= 20; k++) m += src[Math.min(h - 1, Math.max(0, y + k)) * width + x]; return m; };
+  const marks = (src, h) => { const o = new Float32Array(3 * h * width); for (let c = 0; c < 3; c++) for (let y = 0; y < h; y++) for (let x = 0; x < width; x++) o[(c * h + y) * width + x] = field(src, h, y, x) * (c + 1); return o; };
+  it('gives the marks of the whole picture, from rows with context, and never hands over more than a band and its margins', async () => {
+    const seen = [];
+    const out = await inBands(input, async (part, from, to) => { seen.push(to - from); return marks(part, to - from); }, rows, width, 64, 32);
+    const whole = marks(input, rows);
+    expect(out.length).toBe(whole.length);
+    // interior rows are the whole picture's marks exactly (a band's own edge is clamped where the picture's is not only
+    // beyond the margin, which is why the margin must exceed the receptive field)
+    let worst = 0; for (let i = 0; i < whole.length; i++) worst = Math.max(worst, Math.abs(out[i] - whole[i]));
+    expect(worst).toBeLessThan(1e-4);
+    expect(Math.max(...seen)).toBeLessThanOrEqual(64 + 2 * 32);
+    expect(seen.length).toBe(4);
+  });
+  it('keeps the band and the margin the finder was checked at', () => {
+    expect([FINDER_BAND, FINDER_MARGIN]).toEqual([128, 96]);
+  });
+});
+
+describe('the finder fallback', () => {
+  const rows = 256; const width = 8;
+  const input = new Float32Array(rows * width);
+  it('only a shape complaint retries on the whole picture; any other error goes up', async () => {
+    const whole = vi.fn(async () => 'whole');
+    const bands = async () => { throw new Error('Got invalid dimensions for input: picture'); };
+    expect(isShapeError(new Error('Got invalid dimensions'))).toBe(true);
+    expect(isShapeError(new Error('RangeError: could not allocate memory'))).toBe(false);
+    // marksOf uses the real band size; a runBand that throws on the first band is enough
+    expect(await marksOf(input, bands, whole)).toBe('whole');
+    whole.mockClear();
+    await expect(marksOf(input, async () => { throw new Error('std::bad_alloc: out of memory'); }, whole)).rejects.toThrow(/memory/);
+    expect(whole).not.toHaveBeenCalled();
+  });
+});
+
+describe('strip-reader-assets', () => {
+  it('a bad --weights, or a missing model file, leaves the folder as it was', async () => {
+    const { execFileSync, spawnSync } = await import('node:child_process');
+    const { mkdtempSync, writeFileSync, existsSync, readFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const into = mkdtempSync(join(tmpdir(), 'sr-into-')); const from = mkdtempSync(join(tmpdir(), 'sr-from-'));
+    writeFileSync(join(into, 'keep.txt'), 'kept');
+    const run = (...args) => spawnSync('node', ['tools/strip-reader-assets.mjs', '--from', from, '--into', into, ...args], { encoding: 'utf8' });
+    const bad = run('--weights', 'nonsense');
+    expect(bad.status).not.toBe(0);
+    expect(bad.stderr).toMatch(/one of/);
+    const missing = run(); // default weights, but no model files in `from`
+    expect(missing.status).not.toBe(0);
+    expect(missing.stderr).toMatch(/is missing/);
+    expect(existsSync(join(into, 'keep.txt'))).toBe(true);
+    expect(readFileSync(join(into, 'keep.txt'), 'utf8')).toBe('kept');
+    void execFileSync;
   });
 });

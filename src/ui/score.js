@@ -8,7 +8,7 @@
 // can see the whole take before it decides anything, which is why a false start
 // or a skipped repeat comes out right.
 
-import { clickOptionsFor, scanClickOptionsFor } from '../analysis/aligner-option.js';
+import { clickOptionsFor, scanClickOptionsForPages } from '../analysis/aligner-option.js';
 import { MARK, clearPageVerdicts } from './page-verdicts.js';
 import { scanShortLines } from './scan-summary.js';
 import { parseScore } from '../analysis/musicxml.js';
@@ -609,6 +609,10 @@ async function measureNow(scoreId, note, standAside = null) {
 // for it so that the page after the last page is the next piece.
 let programme = null;
 
+// The reader's question for a scan take's press options, asked with the pages it has at the time it asks (they are read while
+// it is open, and a page the strip reader named wants another aligner than one the app's own reader named).
+const scanOptionsOf = (recording) => (layout) => scanClickOptionsForPages(recording, layout);
+
 async function readPaperScore(row) {
   try {
     // The take on screen goes with it: on a scan the reader marks the notes it
@@ -616,7 +620,8 @@ async function readPaperScore(row) {
     await openReader(row, {
       // …judged as the review judges them (note-verdict.js), so it needs the readings and the A as well
       // …and, where a scan aligner is chosen (aligner-option.js `scan-aligner`), the take's audio for the press times
-      take: pending ? { notes: pending.notes, readings: pending.readings ?? null, a4: pending.a4 ?? 440, scanOptions: scanClickOptionsFor(pending.recording) } : null,
+      // (a function of the pages as the reader has them: the default aligner follows the reader that read them)
+      take: pending ? { notes: pending.notes, readings: pending.readings ?? null, a4: pending.a4 ?? 440, scanOptions: scanOptionsOf(pending.recording) } : null,
       setlist: programme,
       onSetlistMove: playFromSetlist,
     });
@@ -1314,8 +1319,9 @@ async function renderScanTab() {
       // what the rings are judged from (note-verdict.js): how steady and how alone each note was, and the A it was heard at
       readings: pending?.readings ?? null,
       a4: pending?.a4 ?? 440,
-      // the press times from the scan aligner chosen (aligner-option.js `scan-aligner`); null = the old estimate
-      clickOptions: scanClickOptionsFor(pending?.recording),
+      // the press times from the scan aligner chosen (aligner-option.js `scan-aligner`, by default the one that suits the
+      // reader that read these pages); null = the old estimate
+      clickOptions: scanClickOptionsForPages(pending?.recording, payload.layout),
     });
   } catch (err) {
     view = null;
