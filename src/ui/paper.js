@@ -1263,6 +1263,10 @@ function sliced() {
 // whole part read again.
 const SAVE_EVERY = 3;
 
+// The first page is written down and shown as soon as it is read, then every SAVE_EVERY pages: with the strip reader a
+// page takes seconds (tens on a slow phone), and waiting for the third would leave page 1 'not read yet' for minutes.
+export const saveAfterPage = (i, count) => i + 1 < count && (i === 0 || (i + 1) % SAVE_EVERY === 0);
+
 // Reading the shape of every page as it comes in: staves, bars, noteheads. It
 // happens once, at import, because it takes a second a page and because the
 // answer never changes — the photograph is the photograph.
@@ -1472,7 +1476,7 @@ export async function readPages(
     }
     // Written down as it goes, not at the end. A pass that gets three pages in
     // and is then interrupted has still made the next open three pages faster.
-    if ((i + 1) % SAVE_EVERY === 0 && i + 1 < pages.count) {
+    if (saveAfterPage(i, pages.count)) {
       // Never fatal: the reading is worth finishing whether or not the disk
       // took this instalment of it.
       await Promise.resolve(onMeasured?.({ layout, crops, sizes })).catch(() => {});

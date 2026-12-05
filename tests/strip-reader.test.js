@@ -491,3 +491,14 @@ describe('the default reader and its fallback', () => {
     expect(out).toBeDefined();
   });
 });
+
+describe('when a page is written down while the pass reads', () => {
+  it('page 1 at once, then every third, never the last (the end writes it)', async () => {
+    const { saveAfterPage } = await import('../src/ui/paper.js');
+    const saved = (count) => [...Array(count).keys()].filter((i) => saveAfterPage(i, count)).map((i) => i + 1);
+    expect(saved(10)).toEqual([1, 3, 6, 9]);
+    expect(saved(2)).toEqual([1]);
+    expect(saved(1)).toEqual([]);
+    expect(saved(3)).toEqual([1]);
+  });
+});
