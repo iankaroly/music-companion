@@ -5,6 +5,8 @@
 //
 //   --bench <dir>     default ~/data/sync-bench; items are <dir>/<design|exam>/<set>/<id>.json
 //   --split design|exam|all      (default design)     --set a,b,'mn-*'  (default every set)    --only <text in the id>,...
+//                     fresh = the SEALED set (~/data/sync-bench/fresh/SEAL.md): run by the lead once, totals only, like exam.
+//                     It is never part of `all`, it refuses --items, and no per-note row of it is written.
 //   --instrument cello,...       --group cello_heldout,...   (manifests may carry a `group`)
 //   --aligner old|hybrid|<any name clickTimesOf knows>|module:/abs/file.mjs   (default hybrid, the sync goal's current best)
 //                     a module exports default ({ samples, sampleRate, notes, heard, baseline, instrument, a4, options })
@@ -257,7 +259,8 @@ async function main() {
   const list = (n) => value(n)?.split(',');
   const bench = value('bench') ?? join(homedir(), 'data/sync-bench');
   const split = value('split') ?? 'design';
-  if (!['design', 'exam', 'all'].includes(split)) { console.error('--split must be design, exam or all'); process.exit(2); }
+  if (!['design', 'exam', 'fresh', 'all'].includes(split)) { console.error('--split must be design, exam, fresh or all'); process.exit(2); }
+  if (split === 'fresh' && has('items')) { console.error('--split fresh is sealed: totals only, no --items (~/data/sync-bench/fresh/SEAL.md)'); process.exit(2); }
   const only = value('control');
   if (only && !CONTROLS.includes(only)) { console.error(`--control must be one of ${CONTROLS.join(' ')}`); process.exit(2); }
   const items = [];

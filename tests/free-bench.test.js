@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { occurrencesOf, scoreItem, summarize, excerpt, head, realFast, problemsOf, lengthBin, strayBin } from '../tools/free-bench-score.mjs';
 import { predictInput, randomTruth, takeJob, wrongWavFor, workOf } from '../tools/free-bench.mjs';
+import { profileFor } from '../tools/click-accuracy.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { scrambleRhythm, removeRhythm, makeMistakes, planEdits, renderEdits, mapper, speedMap, warp, rng } from '../tools/bench-data/musicnet-stress.mjs';
 
 // n notes a beat apart, played half a second apart
@@ -105,11 +110,34 @@ describe('manifests', () => {
     expect(say({}, 1.2)).toMatch(/after the audio ends/);
     expect(say({ split: 'train' })).toMatch(/split is train/);
   });
+  it('the sealed fresh split is a split', () => expect(problemsOf({ ...good, split: 'fresh' }, 10)).toEqual([]));
   it('an excerpt keeps what was played in it and what was skipped inside it', () => {
     const truth = played(10).filter((t) => t.scoreId !== 'n2'); // n2 skipped; starts 1, 1.5, ...
     const cut = excerpt({ ...good, scoreNotes: score(10), truth }, 4); // keeps starts < 3.5
     expect(cut.scoreNotes.map((n) => n.id)).toEqual(['n0', 'n1', 'n2', 'n3', 'n4']);
     expect(cut.truth.every((t) => t.start < 3.5)).toBe(true);
+  });
+});
+
+describe('the sealed fresh split on the command line', () => {
+  const run = (args, bench) => { try { execFileSync(process.execPath, ['tools/free-bench.mjs', '--bench', bench, ...args], { stdio: 'pipe' }); return { code: 0, err: '' }; } catch (e) { return { code: e.status, err: String(e.stderr) }; } };
+  const bench = mkdtempSync(join(tmpdir(), 'fb-fresh-'));
+  mkdirSync(join(bench, 'fresh', 's'), { recursive: true });
+  writeFileSync(join(bench, 'fresh', 's', 'x.json'), JSON.stringify({ id: 'x', set: 's', split: 'fresh', instrument: 'voice', wav: join(bench, 'none.wav'), a4: 440, scoreNotes: score(3), truth: played(3), labelQuality: 'human', license: 'x', licenseUse: 'ok' }));
+  it('refuses --items (totals only)', () => { const r = run(['--split', 'fresh', '--items', '--control', 'oracle'], bench); expect(r.code).toBe(2); expect(r.err).toMatch(/sealed/); });
+  it('is never part of --split all', () => { const r = run(['--split', 'all', '--control', 'oracle'], bench); expect(r.code).toBe(2); expect(r.err).toMatch(/no items selected/); });
+  it('is read by --split fresh', () => { const r = run(['--split', 'fresh', '--control', 'oracle'], bench); expect(r.err).toMatch(/REFUSED .*x\.json: no file/); rmSync(bench, { recursive: true, force: true }); });
+});
+
+describe('instrument profile of a manifest', () => {
+  it('a family name picks that family, so a singer gets the voice profile', () => {
+    expect(profileFor('voice')).toBe('voice');
+    expect(profileFor('winds')).toBe('winds');
+  });
+  it('example words still pick their family', () => {
+    expect(profileFor('violin')).toBe('strings');
+    expect(profileFor('sax')).toBe('winds');
+    expect(profileFor('tuba')).toBe('brass');
   });
 });
 
