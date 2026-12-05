@@ -23,7 +23,10 @@ const SILENT_MS = 120000;
 const RETRY_MS = 5 * 60 * 1000;
 const LOW_MEMORY_GB = 2; // navigator.deviceMemory (Chrome and Android only; iOS Safari does not say, and is not guessed)
 
-let worker = null;
+// Two workers, because the memory of each is given back when it is terminated and not before: the staff FINDER is put
+// down as soon as a page's staves are found (about 0.35 GB), the line READER when the import is done (releaseStrips,
+// called by paper.js readPages) or, failing that, IDLE_MS after the last page. docs/strip-reader.md.
+const workers = { find: null, read: null };
 let idle = null;
 let silence = null;
 let broken = false;
@@ -32,6 +35,11 @@ let retryAt = 0;
 let ticket = 0;
 const waiting = new Map();
 
+function stopWorker(kind) {
+  workers[kind]?.terminate?.();
+  workers[kind] = null;
+}
+
 function giveUp(why, retry = false) {
   broken = true;
   brokenWhy = why;
@@ -39,8 +47,8 @@ function giveUp(why, retry = false) {
   clearTimeout(silence);
   for (const w of waiting.values()) w.reject(new Error(why));
   waiting.clear();
-  worker?.terminate?.();
-  worker = null;
+  stopWorker('find');
+  stopWorker('read');
 }
 
 // from the last word heard, not from the start: pages wait for each other, and a long page is not a dead worker
@@ -49,24 +57,44 @@ function listen() {
   if (waiting.size) silence = setTimeout(() => giveUp(`nothing heard for ${SILENT_MS / 1000} s`), SILENT_MS);
 }
 
-function stripWorker() {
-  if (worker || broken) return worker;
+function stripWorker(kind) {
+  if (workers[kind] || broken) return workers[kind];
   try {
-    worker = new Worker(new URL('../analysis/strip-worker.js', import.meta.url), { type: 'module' });
-    worker.onmessage = (e) => {
+    const w = new Worker(new URL('../analysis/strip-worker.js', import.meta.url), { type: 'module' });
+    w.onmessage = (e) => {
       const { id, error, busy, ...rest } = e.data ?? {};
-      const w = waiting.get(id);
-      if (w && !busy) waiting.delete(id);
+      const pending = waiting.get(id);
+      if (pending && !busy) waiting.delete(id);
       listen();
-      if (!w || busy) return;
-      if (error) w.reject(new Error(error)); else w.resolve(rest);
+      if (!pending || busy) return;
+      if (error) pending.reject(new Error(error)); else pending.resolve(rest);
     };
-    worker.onerror = (err) => giveUp(String(err?.message ?? 'worker failed'));
+    w.onerror = (err) => giveUp(String(err?.message ?? 'worker failed'));
+    workers[kind] = w;
   } catch {
     broken = true;
     brokenWhy = 'no worker';
   }
-  return worker;
+  return workers[kind];
+}
+
+function ask(kind, message) {
+  const w = stripWorker(kind);
+  if (!w) return Promise.reject(new Error('no worker'));
+  const id = ++ticket;
+  return new Promise((resolve, reject) => {
+    waiting.set(id, { resolve, reject });
+    listen();
+    w.postMessage({ id, stage: kind, ...message });
+  });
+}
+
+/** Give the memory back: both workers down (the import is done, or a test is over). */
+export function releaseStrips() {
+  clearTimeout(idle);
+  if (waiting.size) return;
+  stopWorker('find');
+  stopWorker('read');
 }
 
 export function lowMemory(nav = globalThis.navigator) {
@@ -92,7 +120,7 @@ export function stripsWanted() {
 export function forgetFallback() {
   broken = false; brokenWhy = null; retryAt = 0;
   clearTimeout(silence); clearTimeout(idle);
-  worker?.terminate?.(); worker = null;
+  stopWorker('find'); stopWorker('read');
   waiting.clear();
 }
 
@@ -103,21 +131,21 @@ export function forgetFallback() {
  */
 export async function nameStrips(page, sheet, wanted) {
   if (lowMemory()) return page;
-  const w = stripWorker();
-  if (!w) return page;
+  if (broken) return page;
   clearTimeout(idle);
   try {
     const image = sheet.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sheet.width, sheet.height);
     const photo = greyOf(image.data, sheet.width, sheet.height);
-    const id = ++ticket;
     const base = new URL(`${import.meta.env?.BASE_URL ?? '/'}strip-reader/`, globalThis.location.href).href;
-    const { lines, ms } = await new Promise((resolve, reject) => {
-      waiting.set(id, { resolve, reject });
-      listen();
-      w.postMessage({ id, base, photo, page, staves: wanted.staves });
-    });
+    let found = [];
+    let msFind = 0;
+    if (wanted.staves !== 'app') {
+      ({ found, ms: msFind } = await ask('find', { base, photo }));
+      stopWorker('find'); // its heap goes back before the line reader works
+    }
+    const { lines, ms } = await ask('read', { base, photo, page, found, staves: wanted.staves });
     const merged = mergeStrips(page, lines, photo.w, photo.h);
-    if (merged?.names) merged.names.ms = ms;
+    if (merged?.names) merged.names.ms = { find: msFind, read: ms };
     return merged;
   } catch (err) {
     console.warn('strip reader:', err?.message ?? err);
@@ -130,10 +158,10 @@ export async function nameStrips(page, sheet, wanted) {
     return page;
   } finally {
     clearTimeout(idle);
+    stopWorker('find'); // also when the finder failed or the page was skipped
     idle = setTimeout(() => {
       if (waiting.size) return;
-      worker?.terminate?.();
-      worker = null;
+      stopWorker('read');
     }, IDLE_MS);
   }
 }

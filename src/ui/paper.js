@@ -1487,6 +1487,7 @@ export async function readPages(
     if (standAside) await standAside();
   }
   release();
+  strips?.releaseStrips?.(); // the strip reader's workers (and their WASM heaps) go back with the import
   pages.destroy?.();
   // Three arrays, one per page, rather than properties hung off the layout: an
   // array with things attached to it loses them the moment it is stored, and

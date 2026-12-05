@@ -484,11 +484,63 @@ describe('the default reader and its fallback', () => {
     const sr = await fresh();
     vi.stubGlobal('Worker', class {
       constructor() { this.terminate = vi.fn(); }
-      postMessage(m) { setTimeout(() => this.onmessage({ data: { id: m.id, lines: [], ms: { load: 1, staves: 1, read: 1 } } }), 0); }
+      postMessage(m) { setTimeout(() => this.onmessage({ data: { id: m.id, ...(m.stage === 'find' ? { found: [], ms: 1 } : { lines: [], ms: 1 }) } }), 0); }
     });
     const out = await sr.nameStrips(page, sheet, sr.stripsWanted());
     expect(sr.stripsState().state).toBe('on');
     expect(out).toBeDefined();
+  });
+
+  // THE MEMORY: the finder's worker is put down before the line reader works, and the reader's when the import is done
+  const trace = () => {
+    const made = [];
+    vi.stubGlobal('Worker', class {
+      constructor() { this.terminate = vi.fn(); this.seen = []; made.push(this); }
+      postMessage(m) {
+        this.seen.push(m.stage);
+        // what the finder's worker was doing when the line reader was asked: has it been terminated by then?
+        if (m.stage === 'read') this.finderDownByNow = made.filter((w) => w.seen.includes('find')).every((w) => w.terminate.mock.calls.length > 0);
+        setTimeout(() => this.onmessage({ data: { id: m.id, ...(m.stage === 'find' ? { found: [], ms: 1 } : { lines: [], ms: 1 }) } }), 0);
+      }
+    });
+    return made;
+  };
+  it('puts the staff finder down as soon as a page\'s staves are found, and keeps the line reader for the next page', async () => {
+    const sr = await fresh();
+    const made = trace();
+    const wanted = sr.stripsWanted();
+    await sr.nameStrips(page, sheet, wanted);
+    const finder = made.find((w) => w.seen.includes('find'));
+    const reader = made.find((w) => w.seen.includes('read'));
+    expect(finder).not.toBe(reader);
+    expect(finder.terminate).toHaveBeenCalled();
+    expect(reader.finderDownByNow).toBe(true);
+    expect(reader.terminate).not.toHaveBeenCalled();
+    await sr.nameStrips(page, sheet, wanted);
+    expect(made.filter((w) => w.seen.includes('read'))).toHaveLength(1); // one reader for the whole import
+    expect(made.filter((w) => w.seen.includes('find'))).toHaveLength(2); // a fresh finder for each page
+    sr.releaseStrips();
+    expect(reader.terminate).toHaveBeenCalled();
+    sr.releaseStrips(); // harmless twice
+  });
+
+  it('strips:app has no finder at all', async () => {
+    const sr = await fresh(box({ 'page-reader': 'strips:app' }));
+    const made = trace();
+    await sr.nameStrips(page, sheet, sr.stripsWanted());
+    expect(made.flatMap((w) => w.seen)).toEqual(['read']);
+    sr.releaseStrips();
+  });
+
+  it('a second import starts from nothing: no worker is left over from the first', async () => {
+    const sr = await fresh();
+    const made = trace();
+    await sr.nameStrips(page, sheet, sr.stripsWanted());
+    sr.releaseStrips();
+    expect(made.every((w) => w.terminate.mock.calls.length > 0)).toBe(true);
+    await sr.nameStrips(page, sheet, sr.stripsWanted());
+    sr.releaseStrips();
+    expect(made.every((w) => w.terminate.mock.calls.length > 0)).toBe(true);
   });
 });
 

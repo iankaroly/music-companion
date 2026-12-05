@@ -11,9 +11,12 @@ import { HEIGHT, WIDTH, LONG, SIDE, finderPicture, traceStaves, refine, straight
 import { decode } from './strip-tokens.js';
 import { staffOfLine } from './strip-merge.js';
 
+// TWO KINDS OF WORKER, so that the memory each needs can be given back (the WASM heap never shrinks, a terminated worker
+// returns all of it): the staff FINDER ('find', about 0.35 GB at its input size, put down as soon as a page's staves are
+// found) and the line READER ('read', about 0.13 GB, put down when the import is done). ui/strip-reader.js starts them.
 let ready = null;
 
-async function load(base, { finder }, say) {
+async function load(base, kind, say) {
   if (!ready) {
     ready = (async () => {
       const get = async (name) => {
@@ -29,39 +32,43 @@ async function load(base, { finder }, say) {
       URL.revokeObjectURL(url);
       ort.env.wasm.numThreads = 1;
       ort.env.wasm.wasmPaths = base;
-      const vocabulary = await (await get('vocabulary.json')).json();
       const model = async (name) => ort.InferenceSession.create(new Uint8Array(await (await get(name)).arrayBuffer()), { executionProviders: ['wasm'] });
-      return { ort, tokens: ['<blank>', '<unknown>', ...[...vocabulary].filter((t) => t !== '<blank>' && t !== '<unknown>')], reader: await model('reader.onnx'), model, finder: null };
+      if (kind === 'find') return { ort, finder: await model('finder.onnx') };
+      const vocabulary = await (await get('vocabulary.json')).json();
+      return { ort, tokens: ['<blank>', '<unknown>', ...[...vocabulary].filter((t) => t !== '<blank>' && t !== '<unknown>')], reader: await model('reader.onnx') };
     })();
     ready.catch(() => { ready = null; });
   }
-  const kit = await ready;
-  if (finder && !kit.finder) kit.finder = await kit.model('finder.onnx');
-  return kit;
+  return ready;
 }
 
+// anything that goes wrong getting the runtime and the models is "no model": the page's reader falls back to the app's own
+const loadOrNoModel = (base, kind, say) => load(base, kind, say)
+  .catch((err) => { throw new Error(/^no |fetch|network|memory|alloc/i.test(String(err?.message)) ? String(err.message) : `no model (${err?.message ?? err})`); });
+
 // `say` tells the page that this is still working (ui/strip-reader.js gives up on silence)
-async function readStrips({ base, photo, page, staves: mode }, say) {
-  const t = { load: performance.now() };
-  // anything that goes wrong getting the runtime and the models is "no model": the page's reader falls back to the app's own
-  const kit = await load(base, { finder: mode !== 'app' }, say)
-    .catch((err) => { throw new Error(/^no |fetch|network|memory|alloc/i.test(String(err?.message)) ? String(err.message) : `no model (${err?.message ?? err})`); });
-  t.find = performance.now();
+async function findStaves({ base, photo }, say) {
+  const t = performance.now();
+  const kit = await loadOrNoModel(base, 'find', say);
   say();
   const found = [];
-  if (mode !== 'app') {
-    const { input, scale } = finderPicture(photo);
-    const out = await kit.finder.run({ picture: new kit.ort.Tensor('float32', input, [1, 1, LONG, SIDE]) });
-    for (const lines of traceStaves(out.out.data, scale)) found.push({ lines: refine(photo, lines), source: 'finder' });
-  }
+  const { input, scale } = finderPicture(photo);
+  const out = await kit.finder.run({ picture: new kit.ort.Tensor('float32', input, [1, 1, LONG, SIDE]) });
+  for (const lines of traceStaves(out.out.data, scale)) found.push({ lines: refine(photo, lines), source: 'finder' });
+  return { found, ms: performance.now() - t };
+}
+
+async function readLines({ base, photo, page, found: fromFinder, staves: mode }, say) {
+  const t0 = performance.now();
+  const kit = await loadOrNoModel(base, 'read', say);
+  say();
+  const found = [...(fromFinder ?? [])];
   if (mode !== 'finder') {
     const taken = new Set(found.map((f) => staffOfLine(page, f.lines, photo.w, photo.h)));
     (page?.staves ?? []).forEach((staff, i) => {
       if (!taken.has(i)) found.push({ lines: refine(photo, appStaff(photo, staff, page.strips)), source: 'app', app: i });
     });
   }
-  t.read = performance.now();
-  say();
   const lines = [];
   for (const f of found) {
     const { data } = straighten(photo, f.lines);
@@ -73,14 +80,14 @@ async function readStrips({ base, photo, page, staves: mode }, say) {
     lines.push({ ...f, tokens: d.tokens.map((n) => kit.tokens[n]), sure: d.sure, at: d.at, stroke: openingStroke(data, squeezeOf(staffPath(f.lines).along)) });
     say();
   }
-  t.end = performance.now();
-  return { lines, ms: { load: t.find - t.load, staves: t.read - t.find, read: t.end - t.read } };
+  return { lines, ms: performance.now() - t0 };
 }
 
 self.onmessage = async (e) => {
-  const { id, ...job } = e.data;
+  const { id, stage, ...job } = e.data;
   try {
-    self.postMessage({ id, ...(await readStrips(job, () => self.postMessage({ id, busy: true }))) });
+    const say = () => self.postMessage({ id, busy: true });
+    self.postMessage({ id, ...(await (stage === 'find' ? findStaves(job, say) : readLines(job, say))) });
   } catch (err) {
     self.postMessage({ id, error: String(err?.message ?? err) });
   }
