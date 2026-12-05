@@ -7546,7 +7546,9 @@ function drawGuesses(ctx, state, style) {
 function clicksSoonOf(state) {
   if (state.clicksAsked) return;
   state.clicksAsked = true;
-  const options = take?.scanOptions ? { ...take.scanOptions, heard: state.played } : null;
+  // score.js hands a function of the pages (the default aligner follows the reader that read them: aligner-option.js)
+  const chosen = typeof take?.scanOptions === 'function' ? take.scanOptions(layout) : take?.scanOptions ?? null;
+  const options = chosen ? { ...chosen, heard: state.played } : null;
   clicksSoon({ heads: state.heads, bridge: state.bridge, pairing: state.pairing, options }).then((clicks) => {
     if (scanPair !== state) return;
     state.clicks = clicks;

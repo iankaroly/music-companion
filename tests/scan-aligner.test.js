@@ -317,7 +317,7 @@ describe('the path with jumps takes other pitches a note may sound at (`alts`)',
 describe('the scan aligner choice', () => {
   it('is its own key, the hybrid by default and for anything unknown, a stored old stays old, and reads a take once', () => {
     const store = new Map();
-    const fake = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+    const fake = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
     expect(DEFAULT_SCAN_ALIGNER).toBe('hybrid');
     expect(loadScanAligner(fake)).toBe('hybrid');
     expect(loadScanAligner(null)).toBe('hybrid');
