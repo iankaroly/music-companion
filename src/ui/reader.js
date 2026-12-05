@@ -7554,7 +7554,7 @@ function clicksSoonOf(state) {
     state.verdicts = scanVerdicts({
       heads: state.heads, marks: state.pairing?.marks ?? [], clicks, played: state.played, readings: take?.readings ?? null,
       a4: take?.a4 ?? 440, family: instrument()?.id ?? null, octaveShift: state.pairing?.octaveShift ?? 0,
-      goodWithin: intonationBounds().good,
+      goodWithin: intonationBounds().good, tuning: take?.tuning ?? null,
     });
     state.turns = createPressTurns();
     dropDryInk();

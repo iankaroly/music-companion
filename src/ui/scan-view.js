@@ -931,7 +931,7 @@ function silentMarkers(layer, heads, indices) {
 // this file is read by node and that one is wound round the page. Without it
 // the page is a picture with rings on it, as it was.
 export async function showScanScore(container, {
-  payload, layout, notes, play = null, readings = null, a4 = 440, family = null, clickOptions = null,
+  payload, layout, notes, play = null, readings = null, a4 = 440, family = null, clickOptions = null, tuning = null,
 } = {}) {
   const played = notes ?? [];
   const heads = headsOf(layout);
@@ -1387,7 +1387,7 @@ export async function showScanScore(container, {
   function judgeRings(found) {
     verdicts = scanVerdicts({
       heads, marks: pairing.marks, clicks: found, played, readings, a4: reference,
-      family: family ?? instrument()?.id ?? null, octaveShift: pairing.octaveShift ?? 0, goodWithin: intonationBounds().good,
+      family: family ?? instrument()?.id ?? null, octaveShift: pairing.octaveShift ?? 0, goodWithin: intonationBounds().good, tuning,
     });
     for (const dot of nodes) {
       const v = verdicts.get(Number(dot.dataset.at));

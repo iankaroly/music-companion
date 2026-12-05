@@ -9,6 +9,7 @@
 // or a skipped repeat comes out right.
 
 import { clickOptionsFor, scanClickOptionsFor } from '../analysis/aligner-option.js';
+import { tuningFor } from '../analysis/tuning-option.js';
 import { MARK, clearPageVerdicts } from './page-verdicts.js';
 import { scanShortLines } from './scan-summary.js';
 import { parseScore } from '../analysis/musicxml.js';
@@ -616,7 +617,7 @@ async function readPaperScore(row) {
     await openReader(row, {
       // …judged as the review judges them (note-verdict.js), so it needs the readings and the A as well
       // …and, where a scan aligner is chosen (aligner-option.js `scan-aligner`), the take's audio for the press times
-      take: pending ? { notes: pending.notes, readings: pending.readings ?? null, a4: pending.a4 ?? 440, scanOptions: scanClickOptionsFor(pending.recording) } : null,
+      take: pending ? { notes: pending.notes, readings: pending.readings ?? null, a4: pending.a4 ?? 440, scanOptions: scanClickOptionsFor(pending.recording), tuning: tuningFor(pending.recording) } : null,
       setlist: programme,
       onSetlistMove: playFromSetlist,
     });
@@ -1316,6 +1317,7 @@ async function renderScanTab() {
       a4: pending?.a4 ?? 440,
       // the press times from the scan aligner chosen (aligner-option.js `scan-aligner`); null = the old estimate
       clickOptions: scanClickOptionsFor(pending?.recording),
+      tuning: tuningFor(pending?.recording),
     });
   } catch (err) {
     view = null;
@@ -1825,6 +1827,8 @@ async function renderScoreTabOnce() {
     onPickNote: (attempt, pick) => { closeQuestionOf(fixer); onPick?.(attempt.played, pick?.atTime ?? null, !!pick?.estimated); },
     // null unless the hybrid aligner is chosen (the `aligner` setting) and the take's audio can be read back
     clickOptions: clickOptionsFor(pending?.recording),
+    // the tuning rules chosen (tuning-option.js): null = today's gate
+    tuning: tuningFor(pending?.recording),
     pins,
     onFixNote: askToFix,
     // what the colours are judged from: the take's readings (how steady, how alone each note was), the A it was
@@ -1984,6 +1988,7 @@ export async function readCurrentScore() {
         nearMiss: current.readFromPages === true,
         // the review's own click route, so the reader judges each note on the sound the review's press plays
         clickOptions: clickOptionsFor(pending?.recording),
+        tuning: tuningFor(pending?.recording),
         // …and the notes the player set by hand on the review, so both screens colour a fixed note alike
         pins: pins.size ? pins : null,
       } : null,
