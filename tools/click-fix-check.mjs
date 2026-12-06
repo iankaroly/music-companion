@@ -13,6 +13,8 @@
 //
 //   npm run dev -- --port 5199      (another terminal)
 //   node tools/click-fix-check.mjs
+//   STOP=34 node tools/click-fix-check.mjs    the take stops after note 33: the path with jumps does not read it whole in one
+//                                              run, which is where a pin once moved nothing (w5-notdef review)
 
 import puppeteer from 'puppeteer-core';
 import { mkdirSync } from 'node:fs';
@@ -29,6 +31,7 @@ const SHELL = process.env.CHROME_SHELL
 
 const browser = await puppeteer.launch({ executablePath: SHELL, headless: true, args: ['--no-sandbox'], protocolTimeout: 240000 });
 const page = await browser.newPage();
+const STOP = Number(process.env.STOP) || Infinity;
 const THEME = process.env.THEME === 'dark' ? 'dark' : 'light';
 const WIDE = process.env.WIDTH ? Number(process.env.WIDTH) : 390;
 await page.setViewport({ width: WIDE, height: 844, deviceScaleFactor: 2, hasTouch: false });
@@ -73,7 +76,7 @@ await page.evaluate(async (theme) => {
   applyTheme(theme);
 }, THEME);
 
-const setup = await page.evaluate(async (text) => {
+const setup = await page.evaluate(async ({ text, stop }) => {
   const db = await import('/src/store/db.js');
   const { parseScore } = await import('/src/analysis/musicxml.js');
   const score = await import('/src/ui/score.js');
@@ -92,7 +95,7 @@ const setup = await page.evaluate(async (text) => {
   const lost = new Set([18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
   const played = [];
   parsed.forEach((n, i) => {
-    if (lost.has(i)) return;
+    if (lost.has(i) || i >= stop) return;
     played.push({ midi: n.midi, name: null, cents: ((i * 7) % 15) - 7, start: truth[i], end: truth[i] + 0.24 });
   });
   const rec = synthRecording([...played, { midi: parsed[22].midi, cents: 0, start: truth[18], end: truth[27] + 0.24 }]);
@@ -109,8 +112,9 @@ const setup = await page.evaluate(async (text) => {
   window.__truth = truth;
   window.__dur = rec.duration;
   window.__lost = [...lost];
+  window.__heard = parsed.map((n, i) => i).filter((i) => !lost.has(i) && i < stop);
   return { notes: parsed.length, ok: view?.ok, sample: Object.keys(parsed[0]) };
-}, xml);
+}, { text: xml, stop: STOP });
 await settle(800);
 console.log('setup', JSON.stringify(setup));
 
@@ -138,6 +142,8 @@ const before = await snapshot();
 const ids = await page.evaluate(() => window.__ids);
 const truth = await page.evaluate(() => window.__truth);
 const lostIdx = await page.evaluate(() => window.__lost);
+const heardIdx0 = await page.evaluate(() => window.__heard);
+const timedAt = (snap, i) => Number.isFinite(snap.clicks[ids[i]]?.start);
 const uncertainIdx = ids.map((id, i) => (before.clicks[id]?.uncertain ? i : -1)).filter((i) => i >= 0);
 check('the review draws and the page matched the notes', setup.ok === true, `${setup.notes} notes`);
 // Every note the audio gave up is marked. A few HEARD notes beside the gap are marked too: the tempo leans there,
@@ -148,6 +154,10 @@ check('every note with no sound of its own is marked (or, with no time at all, o
   `${before.unsure} dotted rings, uncertain indices ${uncertainIdx.join(',')}${refusedIdx.length ? `; no time, offered the fix: ${refusedIdx.join(',')}` : ''}`);
 check('heard notes away from the gap are not marked, and carry no ring',
   ids.every((id, i) => (i >= 12 && i <= 36) || (!before.clicks[id]?.uncertain && !before.clicks[id]?.pinned)));
+// ... and have a time at all: a note with no time has no flag, so the check above passed on nothing where the path with jumps
+// gave notes 25-47 no time (w5-notdef review: the take's recording ended in the held sound, take-fixture.js synthRecording)
+const untimed = heardIdx0.filter((i) => !lostIdx.includes(i) && !timedAt(before, i));
+check('every heard note outside the lost stretch has a time', untimed.length === 0, untimed.length ? `no time: ${untimed.join(',')}` : `${heardIdx0.length} heard notes`);
 await page.evaluate(() => document.querySelector('#score-stage')?.scrollIntoView({ block: 'start' }));
 await settle(300);
 await shot(`1-marked-${THEME}-${WIDE}`);
@@ -208,11 +218,14 @@ check('the pinned note lands where it was tapped (within two pixels of the strip
   `${after.clicks[pickId].start.toFixed(3)} vs truth ${truth[pick].toFixed(3)}`);
 check('it is now a set note, not a guess', after.clicks[pickId].pinned && !after.clicks[pickId].uncertain && after.set === 1);
 const moved = both.filter((i) => i !== pick && Math.abs(after.clicks[ids[i]].start - before.clicks[ids[i]].start) > 0.01).length;
-// the old estimate re-solves the line around a pin, so its neighbours move; the path with jumps (the app's notation default since
-// 2026-12-06, or a stored jumps choice) keeps every other note where it heard it, and says so ("The other notes stay where they were")
-const keeps = await page.evaluate(async () => (await import('/src/analysis/aligner-option.js')).loadAligner().startsWith('jumps'));
-check(keeps ? 'the other notes stay where they were (the path with jumps keeps what it heard)' : 'the notes around it moved with it',
-  keeps ? moved === 0 : moved >= 3, `${moved} of ${lostIdx.length - 1} neighbours moved`);
+// on every aligner choice (the old estimate and the path with jumps alike re-solve the guesses around a pin; w5-notdef review:
+// the path with jumps once kept them on their old grid in a take it did not read whole in one run)
+const aligner = await page.evaluate(async () => (await import('/src/analysis/aligner-option.js')).loadAligner());
+check(`the notes around it moved with it (${aligner})`, moved >= 3, `${moved} of ${lostIdx.length - 1} neighbours moved`);
+const timedOrder = ids.map((id, i) => ({ i, t: after.clicks[id]?.start })).filter((x) => Number.isFinite(x.t));
+const outOfOrder = timedOrder.filter((x, k) => k > 0 && x.t < timedOrder[k - 1].t - 1e-9).map((x) => x.i);
+check('the notes stay in order around the pin', outOfOrder.length === 0,
+  outOfOrder.length ? `before its predecessor: ${outOfOrder.join(',')}` : `${pick - 1}: ${after.clicks[ids[pick - 1]]?.start?.toFixed(3)}, pin ${after.clicks[pickId].start.toFixed(3)}, ${pick + 1}: ${after.clicks[ids[pick + 1]]?.start?.toFixed(3)}`);
 check('and the stretch is closer to the truth than before', sum(errAfter) < sum(errBefore),
   `summed error ${sum(errBefore).toFixed(2)}s -> ${sum(errAfter).toFixed(2)}s over ${both.length} of ${lostIdx.length} lost notes${both.length < lostIdx.length ? ` (no time before or after: ${lostIdx.filter((i) => !both.includes(i)).join(',')})` : ''}`);
 const startOf = (snap, id) => snap.clicks[id]?.start ?? null;

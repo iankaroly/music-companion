@@ -229,7 +229,11 @@ const TAIL = 0.75;
 
 export function synthRecording(notes, { sampleRate = DEFAULT_RATE, gain = 0.4, decay = 6, a4 = 440 } = {}) {
   const played = notes ?? [];
-  const duration = played.length ? played.at(-1).end + TAIL : TAIL;
+  // the LATEST end, not the last note's: a list that is not in time order (a held sound added after the others, as
+  // tools/click-fix-check.mjs does) was cut off at the end of its last entry, and every note after it was silence
+  // (w5-notdef review: the path with jumps rightly gave notes 25-47 no time, "though 28-47 were played")
+  const ends = played.map((n) => n?.end).filter(Number.isFinite);
+  const duration = (ends.length ? Math.max(...ends) : 0) + TAIL;
   const total = Math.ceil(duration * sampleRate);
   const buffer = new Float32Array(total);
 
