@@ -47,6 +47,8 @@ export const MATCH = Object.freeze({
   fragmentPick: false,                                // true / 'passes': the path with `fragment` is a second opinion, taken only
                                                       // where the path without it refused the take or needed more passes;
                                                       // 'margin': ... or was judged with a smaller margin over its rivals (keepScraps)
+  fragmentJump: null,                                 // OFF. Bits (25): what a jump costs the path WITH `fragment` when its sounds are
+                                                      // placed (`jump` there; the judge's `proofJump` stays): see scrapsPath (wave 5)
   clefs: Object.freeze(['bass', 'treble', 'tenor', 'alto']),
   // ONE PASS (`loops`, off unless asked): see judgeOnePass. A take the whole-take refusal turned away is judged on one pass.
   onePass: Object.freeze({
@@ -266,6 +268,20 @@ function fragmentWeights(notes, fragment) {
 // FITTED on design 2217, 2219, 2221 (e2e, plain / x0.5 / x0.75 / x1.5 / x2 / rubato / accel, shapes vector + photo and strips):
 // hybrid +28.1 against +20.7 (sum of row changes), no row worse than 0.3; told on 2218, 2220, 2222: +30.3 against +28.0,
 // jumps +30.1 / +28.5, press +50.2 / +31.7. Fewer passes left 2219 photo x0.5 at 63 (the scraps path: 79, as many passes).
+// THE SLOW TAKE'S PATH JUMPS LESS EASILY (option `fragmentJump`, wave 5 tempo). A take played slowly is heard as more sounds per
+// printed note: its notes come with scraps, and its own long notes are cut into pieces at a vibrato swing or a bow change. The
+// scraps path leaves a scrap out for a share of `insert`, but a stretch whose notes were misheard still costs a sound at a time,
+// and at half speed there are twice as many of them, while a jump costs the same 15 bits + log2(heads) at any tempo. So the slow
+// take's path jumped away from a stretch it had placed and came back (design 2219 x0.5, vector: [1,218] [254,292] [7,573]
+// [297,573] for [1,292] [7,573] [297,573]; 2217 x0.5: [3,1031] [1046,1119] for one pass), and the heads it skipped got no time.
+// With `fragmentJump` the scraps path places its sounds with this jump price instead. Only the placing: the judge's
+// `proofJump`, and so `bits`, `need` and the keep rule below, are exactly as before: the same path is kept, and only where it is
+// the scraps path may its passes change. (The one refusal that reads the placed path, `otherClef`, may in principle move with
+// them: checked with the refusal table, wave 5 tempo REPORT.)
+export function scrapsPath(options, o = { ...MATCH, ...options }) {
+  return { ...options, fragmentPick: false, ...(o.fragmentJump > 0 ? { jump: o.fragmentJump } : {}) };
+}
+
 export function keepScraps(plain, scraps, rule = 'passes') {
   if (!scraps?.accepted) return false;
   if (!plain?.accepted) return true;
@@ -297,7 +313,7 @@ function matchWhole(heads, played, options) {
     // matchWhole, not matchTake: the two whole-take paths are weighed here, and a loop (`loops`) is judged once, after both
     const plain = matchWhole(heads, played, { ...options, fragment: null, fragmentPick: false });
     if (!plain || (plain.accepted && plain.segs.length <= 1)) return plain; // one pass cannot be bettered: not asked twice
-    const scraps = matchWhole(heads, played, { ...options, fragmentPick: false });
+    const scraps = matchWhole(heads, played, scrapsPath(options, o));
     return keepScraps(plain, scraps, o.fragmentPick) ? { ...scraps, scraps: true } : plain;
   }
   const all = heads ?? [];
