@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { jumpClicks, unheard, redraws, ownRun, JUMP_DEFAULTS } from '../src/analysis/jump-path.js';
 import { clickTimesOf, clicksFromAlignment, lookFor, pressesOf } from '../src/analysis/scan-sync.js';
-import { loadAligner, saveAligner, clickOptionsFor } from '../src/analysis/aligner-option.js';
+import { loadAligner, saveAligner, clickOptionsFor, DEFAULT_ALIGNER } from '../src/analysis/aligner-option.js';
 
 // A bowed-like tone (tests/gap-path.test.js), one voice, each note held to the next one; `pause` = silence after it.
 const RATE = 22050;
@@ -497,13 +497,58 @@ describe('the option, in scan-sync.js and the app', () => {
     expect(of(undefined).map((c) => c.start)).toEqual(of({}).map((c) => c.start));
   });
 
-  it('is stored and handed on like the hybrid, and anything else stays old', () => {
+  it('is stored and handed on like the hybrid, and anything unknown gets the notation default, a stored old stays old', () => {
     const store = new Map();
     const fake = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
     saveAligner('jumps', fake);
     expect(loadAligner(fake)).toBe('jumps');
     saveAligner('nonsense', fake);
+    expect(loadAligner(fake)).toBe(DEFAULT_ALIGNER);
+    saveAligner('old', fake);
     expect(loadAligner(fake)).toBe('old');
     expect(clickOptionsFor({ extract: () => audio.samples, duration: 1, sampleRate: RATE }, 'jumps').aligner).toBe('jumps');
+  });
+});
+
+// w5-notdef review, problem 1: under the path with jumps a pin moved its guessed neighbours only where the path read the take whole
+// in one run (its baseline already held the pin). A take with a restart or an early stop took its starting times from estimateOf,
+// which never saw the pin: the guesses stayed on their old 0.3 s grid, the next one BEFORE the pin. The scenario of
+// tools/click-fix-check.mjs (a held sound swallowed notes 18-27, the tempo leans late there), with a take that stops after note 33.
+describe('a pin under the path with jumps, in a take that stops early', async () => {
+  const { parseScore } = await import('../src/analysis/musicxml.js');
+  const { synthRecording } = await import('../src/fixtures/take-fixture.js');
+  const { alignScore } = await import('../src/analysis/align-score.js');
+  const MELODY = [0, 2, 4, 5, 7, 5, 4, 2, 0, 4, 7, 9, 7, 4, 2, 0];
+  const step = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+  let bars = '';
+  for (let m = 0; m < 6; m++) {
+    bars += `<measure number="${m + 1}">`;
+    if (m === 0) bars += '<attributes><divisions>2</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>';
+    for (let k = 0; k < 8; k++) { const d = MELODY[(m * 8 + k) % 16]; bars += `<note><pitch><step>${step[d % 7]}</step><octave>${4 + (d >= 7 ? 1 : 0)}</octave></pitch><duration>1</duration><type>eighth</type></note>`; }
+    bars += '</measure>';
+  }
+  const parsed = parseScore(`<?xml version="1.0"?><score-partwise version="3.1"><part-list><score-part id="P1"><part-name>M</part-name></score-part></part-list><part id="P1">${bars}</part></score-partwise>`, { partIndex: 0 }).notes;
+  const truth = parsed.map((n, i) => 0.8 + i * 0.3 + (i >= 16 && i < 32 ? 0.45 * Math.sin((Math.PI * (i - 15)) / 17) : 0));
+  const lost = range(18, 28);
+  const played = parsed.map((n, i) => ({ midi: n.midi, start: truth[i], end: truth[i] + 0.24, i })).filter((p) => !lost.includes(p.i) && p.i < 34);
+  const rec = synthRecording([...played, { midi: parsed[22].midi, start: truth[18], end: truth[27] + 0.24 }].sort((a, b) => a.start - b.start));
+  const aligned = alignScore(played, parsed);
+  const ids = parsed.map((n) => n.id);
+  const options = { ...clickOptionsFor(rec, 'jumps+attack+repeats'), heard: [...played] };
+  const pick = 23;
+
+  it('setting one lost note moves the guesses beside it, in order, closer to the truth', () => {
+    const before = clicksFromAlignment(aligned.attempts, options);
+    const after = clicksFromAlignment(aligned.attempts, { ...options, pins: new Map([[ids[pick], truth[pick]]]) });
+    // the case this is about: the path did not read the take whole (the notes after the stop have no time)
+    expect(after.has(ids[40])).toBe(false);
+    expect(after.get(ids[pick])).toMatchObject({ start: truth[pick], pinned: true });
+    const both = lost.filter((i) => i !== pick && Number.isFinite(before.get(ids[i])?.start) && Number.isFinite(after.get(ids[i])?.start));
+    const moved = both.filter((i) => Math.abs(after.get(ids[i]).start - before.get(ids[i]).start) > 0.01);
+    expect(moved.length).toBeGreaterThanOrEqual(3);
+    const err = (m) => both.reduce((s, i) => s + Math.abs(m.get(ids[i]).start - truth[i]), 0);
+    expect(err(after)).toBeLessThan(err(before));
+    const timed = ids.map((id) => after.get(id)?.start).filter(Number.isFinite);
+    for (let k = 1; k < timed.length; k++) expect(timed[k]).toBeGreaterThanOrEqual(timed[k - 1]);
   });
 });

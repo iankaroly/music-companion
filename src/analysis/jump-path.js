@@ -500,7 +500,13 @@ function solveRun({ run, events, notes, heard, F, at, samples, sampleRate, basel
   ids.sort((a, b) => a - b);
   const part = ids.map((i) => notes[i]);
   const near = whole ? heard : heard.filter((n) => n.start >= run.from - o.lead && n.start < run.to + o.lead);
-  const pairs = baselineOf(near, part);
+  // A PIN MOVES ITS NEIGHBOURS HERE TOO. The note a player set by hand is handed to the estimate as a heard, exact time, so the
+  // guesses beside it are placed between it and the next trusted note (scan-sync.js estimateTimes, `pinned`). Without it only
+  // a take the path read whole in one run (whose baseline already holds the pin) moved them; one with a restart or an early
+  // stop kept the guesses on their old grid, one of them before the pin (w5-notdef review, tools/click-fix-check.mjs).
+  const inRun = (pin) => Number.isFinite(pin) && (whole || (pin >= run.from - o.lead && pin < run.to));
+  const pinsHere = ids.map((i) => (inRun(pins?.[i]) ? pins[i] : null));
+  const pairs = pinsHere.some((p) => p !== null) ? baselineOf(near, part, pinsHere) : baselineOf(near, part);
   const baseline = (whole ?? pairs).map((b) => ({ ...b }));
   // the moment the path gives each event of the run
   const when = new Map();
@@ -518,8 +524,8 @@ function solveRun({ run, events, notes, heard, F, at, samples, sampleRate, basel
   const e0 = stayed.length ? Math.min(...stayed) : Infinity; const e1 = stayed.length ? Math.max(...stayed) : -Infinity;
   ids.forEach((i, k) => {
     const t = when.get(eventOf.get(i));
-    const pin = pins?.[i];
-    if (Number.isFinite(pin) && (whole || (pin >= run.from - o.lead && pin < run.to))) { baseline[k] = { start: pin, estimated: false, hand: true }; return; }
+    const pin = pinsHere[k];
+    if (pin !== null) { baseline[k] = { start: pin, estimated: false, hand: true }; return; }
     const b = baseline[k];
     const e = eventOf.get(i);
     const off = Number.isFinite(b?.start) ? o.inRun && (b.start < lo || b.start > hi) : o.fillNull && said >= o.fillTold;
@@ -540,7 +546,8 @@ function solveRun({ run, events, notes, heard, F, at, samples, sampleRate, basel
 }
 
 // notes: [{ midi, onsetBeats, durBeats }]; heard: the segmenter's notes; baseline: one per note over the whole take;
-// baselineOf(heard, notes): the same estimate for a part of both. Returns { clicks: [{ start, times, ... }], stats }.
+// baselineOf(heard, notes, pins?): the same estimate for a part of both (pins: one per note, seconds or null, only where a note
+// was set by hand). Returns { clicks: [{ start, times, ... }], stats }.
 export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, baselineOf, pins = null, options = {}, evidence } = {}) {
   const o = { ...JUMP_DEFAULTS, ...options };
   const none = () => notes.map(() => ({ start: null, estimated: true, times: [] }));

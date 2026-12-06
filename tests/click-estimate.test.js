@@ -224,3 +224,35 @@ describe('estimateTimes: phantom times between neighbours, and local interpolati
     expect(Math.abs(estimateTimes({ positions: beats, times: steady })[20].start - 10)).toBeLessThan(1e-6);
   });
 });
+
+// w5-notdef review: the pin reaches the estimate the path with jumps starts from (estimateOf), and a guess past the last trusted
+// note, where that note is a pin, is not put before it.
+import { estimateOf } from '../src/analysis/scan-sync.js';
+describe('a pin in estimateOf and at the edge of estimateTimes', () => {
+  it('estimateOf places the guesses beside a pin between it and the next trusted note', () => {
+    const notes = Array.from({ length: 20 }, (_, i) => ({ midi: 55 + i, onsetBeats: i }));
+    const heard = notes.filter((_, i) => i < 6 || i > 13).map((n, k) => ({ midi: n.midi, start: 1 + notes.indexOf(n) * 0.5, end: 1.3 + notes.indexOf(n) * 0.5 }));
+    const plain = estimateOf(heard, notes);
+    expect(estimateOf(heard, notes, notes.map(() => null))).toEqual(plain);
+    const pins = notes.map((_, i) => (i === 9 ? plain[9].start + 0.6 : null));
+    const pinned = estimateOf(heard, notes, pins);
+    expect(pinned[9].start).toBeCloseTo(plain[9].start + 0.6, 9);
+    expect(pinned[9].estimated).toBe(false);
+    for (const i of [7, 8, 10, 11, 12, 13]) expect(pinned[i].start).toBeGreaterThan(plain[i].start + 0.01);
+    for (let i = 1; i < notes.length; i++) expect(pinned[i].start).toBeGreaterThanOrEqual(pinned[i - 1].start);
+    for (const i of [0, 3, 15, 19]) expect(pinned[i].start).toBe(plain[i].start);
+  });
+
+  it('a guess after the last trusted note, where that note is a pin, goes after the pin at the tempo of the line', () => {
+    const positions = Array.from({ length: 12 }, (_, i) => i);
+    const times = positions.map((i) => (i < 8 ? 1 + i * 0.5 : null));
+    times[9] = 6.5; // set by hand, 1 s later than the line says
+    const out = estimateTimes({ positions, times, options: { pinned: new Set([9]) } });
+    expect(out[9]).toMatchObject({ start: 6.5, pinned: true });
+    expect(out[10].start).toBeCloseTo(7, 6);
+    expect(out[11].start).toBeCloseTo(7.5, 6);
+    // and without a pin nothing changes: the line
+    const free = estimateTimes({ positions, times: positions.map((i) => (i < 8 ? 1 + i * 0.5 : null)) });
+    expect(free[10].start).toBeCloseTo(6, 6);
+  });
+});

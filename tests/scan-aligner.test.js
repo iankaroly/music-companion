@@ -5,7 +5,7 @@ import { packClicks, scanClicks, clicksOfPack, guessesInOrder } from '../src/ana
 import { jumpClicks } from '../src/analysis/jump-path.js';
 import { estimateOf } from '../src/analysis/scan-sync.js';
 import { pressSound } from '../src/analysis/note-verdict.js';
-import { DEFAULT_SCAN_ALIGNER, loadScanAligner, saveScanAligner, scanClickOptionsFor, loadAligner, SCAN_GAP_BY_PAIRING, SCAN_ALIGNERS } from '../src/analysis/aligner-option.js';
+import { DEFAULT_SCAN_ALIGNER, loadScanAligner, saveScanAligner, scanClickOptionsFor, loadAligner, DEFAULT_ALIGNER, SCAN_GAP_BY_PAIRING, SCAN_ALIGNERS } from '../src/analysis/aligner-option.js';
 
 // THE SCAN ALIGNER OPTION (scan-clicks.js): a scanned page's press times from the audio, by the hybrid or by the path with
 // jumps run on the page's heads as the score. The tone and the forty notes are tests/jump-path.test.js's.
@@ -325,7 +325,8 @@ describe('the scan aligner choice', () => {
     expect(loadScanAligner({ getItem: () => { throw new Error('no storage'); } })).toBe('hybrid');
     saveScanAligner('jumps+attack', fake);
     expect(loadScanAligner(fake)).toBe('jumps+attack');
-    expect(loadAligner(fake)).toBe('old'); // the notation choice is not moved
+    expect(loadAligner(fake)).toBe(DEFAULT_ALIGNER); // the notation choice is not moved
+    expect(store.has('aligner')).toBe(false);
     saveScanAligner('nonsense', fake);
     expect(loadScanAligner(fake)).toBe('hybrid');
     // a viewer who chose the old estimate before the flip keeps it: stored, read back, and no audio asked for

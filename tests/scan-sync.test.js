@@ -47,6 +47,16 @@ describe('the take fixture is still the page it says it is', () => {
     const peak = clip.samples.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
     expect(peak).toBeGreaterThan(0.05);
   });
+
+  // w5-notdef review, problem 2: a list that is not in time order (tools/click-fix-check.mjs adds its held sound last) was cut
+  // off at the end of its LAST entry, so every note played after that was silence and the path with jumps gave it no time.
+  it('a recording of notes given out of time order still reaches the latest one', () => {
+    const notes = [{ midi: 60, start: 0.5, end: 0.8 }, { midi: 64, start: 3, end: 3.3 }, { midi: 67, start: 1, end: 2 }];
+    const rec = synthRecording(notes);
+    expect(rec.duration).toBeGreaterThan(3.3);
+    const tail = rec.extract(3, 3.3);
+    expect(tail.reduce((m, v) => Math.max(m, Math.abs(v)), 0)).toBeGreaterThan(0.05);
+  });
 });
 
 describe('a notehead knows when it was played', () => {

@@ -35,7 +35,8 @@ const check = (name, pass, detail = '') => {
   results.push(pass);
   console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail ? `  - ${detail}` : ''}`);
 };
-// ALIGNERS=old,hybrid (default) runs the notation checks once per aligner; SHOT_ALIGNER=old (default) is the one the
+// ALIGNERS=old,hybrid (default list of this check, not the app's notation default, which is 'jumps+attack+repeats' since
+// 2026-12-06) runs the notation checks once per aligner, each one set in storage; SHOT_ALIGNER=old (default) is the one the
 // 1280 picture and the pill sweeps use. ALIGNERS=jumps SHOT_ALIGNER=jumps: the same checks and pictures on the path that
 // jumps (jump-path.js), which is an option of its own and not in the default run; ALIGNERS=jumps+attack the same path with
 // the attack (aligner-option.js ALIGNERS). Each run first checks that the page really ran the route asked for.
@@ -138,7 +139,7 @@ async function notation(width, height, aligner) {
     // which route the page ran: the options the setting hands it, and whether the path with jumps answered (`times`)
     const { clickOptionsFor } = await import('/src/analysis/aligner-option.js');
     const asked = clickOptionsFor(rec);
-    const route = { aligner: asked?.aligner ?? 'old', attack: !!asked?.jumps?.attack, times: [...view.clicks.values()].every((c) => Array.isArray(c.times)) };
+    const route = { aligner: asked?.aligner ?? 'old', attack: !!asked?.jumps?.attack, repeats: !!asked?.jumps?.repeats, times: [...view.clicks.values()].every((c) => Array.isArray(c.times)) };
     return { ok: view?.ok, rows, route, legend: document.querySelector('#score-legend')?.textContent ?? '' };
   }, { xml: XML, aligner, tuning: TUNING });
   return { page, got };
@@ -148,9 +149,9 @@ for (const aligner of ALIGNERS) {
   const { page, got } = await notation(390, 844, aligner);
   const hue = (c) => (Math.abs(c) < 8 ? 'good' : c > 0 ? 'sharp' : 'flat');
   // a choice the app does not know falls back to 'old' and every check below would pass on the wrong route
-  const route = { old: ['old', false], hybrid: ['hybrid', false], jumps: ['jumps', false], 'jumps+attack': ['jumps', true] }[aligner];
+  const route = { old: ['old', false], hybrid: ['hybrid', false], jumps: ['jumps', false], 'jumps+attack': ['jumps', true, false], 'jumps+attack+repeats': ['jumps', true, true] }[aligner];
   check(`notation (${aligner}): the page ran this aligner's own route`,
-    !!route && got.route.aligner === route[0] && got.route.attack === route[1] && got.route.times === (route[0] === 'jumps'),
+    !!route && got.route.aligner === route[0] && got.route.attack === route[1] && got.route.repeats === !!route[2] && got.route.times === (route[0] === 'jumps'),
     JSON.stringify(got.route));
   const coloured = got.rows.filter((r) => ['good', 'sharp', 'flat'].includes(r.kind));
   check(`notation (${aligner}): the page matched and notes are coloured`, got.ok && coloured.length >= 6,

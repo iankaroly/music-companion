@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { hybridClicks, frameEvidence, recordingTuning, GAP_DEFAULTS, GAP_PRESETS, bandHalf, medianBeat } from '../src/analysis/gap-path.js';
 import { clickTimesOf, clicksFromAlignment } from '../src/analysis/scan-sync.js';
-import { loadAligner, saveAligner, clickOptionsFor } from '../src/analysis/aligner-option.js';
+import { loadAligner, saveAligner, clickOptionsFor, DEFAULT_ALIGNER } from '../src/analysis/aligner-option.js';
 
 // A bowed-like tone: eight harmonics, a 20 ms attack, held until the next note starts.
 const RATE = 22050;
@@ -267,13 +267,15 @@ describe('the option, in scan-sync.js and the app', () => {
     expect(err(hybrid)).toBeLessThan(err(plain));
   });
 
-  it('the stored choice defaults to the old aligner and survives a storage that throws', () => {
+  it('the stored choice defaults to the notation default, a stored old still wins, and it survives a storage that throws', () => {
     const store = new Map();
     const fake = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
-    expect(loadAligner(fake)).toBe('old');
+    expect(loadAligner(fake)).toBe(DEFAULT_ALIGNER);
     saveAligner('hybrid', fake);
     expect(loadAligner(fake)).toBe('hybrid');
-    expect(loadAligner({ getItem() { throw new Error('blocked'); } })).toBe('old');
+    saveAligner('old', fake);
+    expect(loadAligner(fake)).toBe('old');
+    expect(loadAligner({ getItem() { throw new Error('blocked'); } })).toBe(DEFAULT_ALIGNER);
     expect(clickOptionsFor({ extract: () => AUDIO, duration: 1, sampleRate: RATE }, 'old')).toBeNull();
     expect(clickOptionsFor({ extract: () => AUDIO, duration: 1, sampleRate: RATE }, 'hybrid').aligner).toBe('hybrid');
     expect(clickOptionsFor(null, 'hybrid')).toBeNull();
