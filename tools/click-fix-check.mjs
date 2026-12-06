@@ -208,7 +208,11 @@ check('the pinned note lands where it was tapped (within two pixels of the strip
   `${after.clicks[pickId].start.toFixed(3)} vs truth ${truth[pick].toFixed(3)}`);
 check('it is now a set note, not a guess', after.clicks[pickId].pinned && !after.clicks[pickId].uncertain && after.set === 1);
 const moved = both.filter((i) => i !== pick && Math.abs(after.clicks[ids[i]].start - before.clicks[ids[i]].start) > 0.01).length;
-check('the notes around it moved with it', moved >= 3, `${moved} of ${lostIdx.length - 1} neighbours moved`);
+// the old estimate re-solves the line around a pin, so its neighbours move; the path with jumps (the app's notation default since
+// 2026-12-06, or a stored jumps choice) keeps every other note where it heard it, and says so ("The other notes stay where they were")
+const keeps = await page.evaluate(async () => (await import('/src/analysis/aligner-option.js')).loadAligner().startsWith('jumps'));
+check(keeps ? 'the other notes stay where they were (the path with jumps keeps what it heard)' : 'the notes around it moved with it',
+  keeps ? moved === 0 : moved >= 3, `${moved} of ${lostIdx.length - 1} neighbours moved`);
 check('and the stretch is closer to the truth than before', sum(errAfter) < sum(errBefore),
   `summed error ${sum(errBefore).toFixed(2)}s -> ${sum(errAfter).toFixed(2)}s over ${both.length} of ${lostIdx.length} lost notes${both.length < lostIdx.length ? ` (no time before or after: ${lostIdx.filter((i) => !both.includes(i)).join(',')})` : ''}`);
 const startOf = (snap, id) => snap.clicks[id]?.start ?? null;
