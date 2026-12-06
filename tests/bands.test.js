@@ -18,3 +18,50 @@ describe('how a page is cut for a wide screen', () => {
     }
   });
 });
+
+describe('one staff line at a time, the phone view', () => {
+  const crop = { x: 0, y: 0, w: 1, h: 1 };
+  const size = { w: 1544, h: 2094 };
+  const phone = 390 / 844;
+  const tight = (xs) => xs.map(([top, bottom]) => ({ top, bottom }));
+
+  it('cuts one band per system, which the ordinary cut for a phone does not', () => {
+    const plain = bandsOfPage({ staves, crop, size, target: phone });
+    const lines = bandsOfPage({ staves, crop, size, target: phone, lines: true });
+    expect(plain.length).toBeLessThan(3);
+    expect(lines).toHaveLength(staves.length);
+  });
+
+  it('each band holds its own system and no part of a neighbour', () => {
+    const bands = bandsOfPage({ staves, crop, size, target: phone, lines: true });
+    bands.forEach((b, i) => {
+      expect(b.y).toBeGreaterThanOrEqual(-1e-9);
+      expect(b.y + b.h).toBeLessThanOrEqual(1 + 1e-9);
+      expect(b.y).toBeLessThanOrEqual(staves[i].top + 1e-9);
+      expect(b.y + b.h).toBeGreaterThanOrEqual(staves[i].bottom - 1e-9);
+      // not into the music above or below (the neighbour's far edge is as far as a band may reach)
+      if (i > 0) expect(b.y).toBeGreaterThanOrEqual(Math.min(staves[i - 1].bottom, staves[i].top) - 1e-9);
+      if (i < staves.length - 1) expect(b.y + b.h).toBeLessThanOrEqual(Math.max(staves[i + 1].top, staves[i].bottom) + 1e-9);
+    });
+  });
+
+  it('is full width: the band is the whole width of the cropped page', () => {
+    for (const b of bandsOfPage({ staves, crop, size, target: phone, lines: true })) {
+      expect(b.w).toBeGreaterThanOrEqual(1 - 1e-9);
+    }
+  });
+
+  it('gives systems closer than 5% of the page their own band, which the even cut skips', () => {
+    const close = tight([[0.05, 0.1], [0.12, 0.17], [0.19, 0.24]]);
+    expect(bandsOfPage({ staves: close, crop, size, target: phone, lines: true })).toHaveLength(3);
+  });
+
+  it('a page with no staves found, or one, stays one band: the whole page', () => {
+    expect(bandsOfPage({ staves: [], crop, size, target: phone, lines: true })).toHaveLength(1);
+    expect(bandsOfPage({ staves: tight([[0.1, 0.2]]), crop, size, target: phone, lines: true })).toHaveLength(1);
+  });
+
+  it('the default is untouched: no `lines`, the same cut as before', () => {
+    expect(bandsOfPage({ staves, crop, size, target: 1280 / 900 })).toHaveLength(2);
+  });
+});

@@ -51,6 +51,20 @@ function bandCuts(staves, count) {
   return cuts;
 }
 
+// A cut in every gap between two systems: the band view, a system to a band. Unlike bandCuts there is no "ideal" place to
+// pick, so two systems close together (under 5% of the page) still get their own band.
+function everyGap(staves) {
+  const cuts = [];
+  for (let i = 1; i < staves.length; i++) {
+    cuts.push({
+      at: (staves[i - 1].bottom + staves[i].top) / 2,
+      above: staves[i - 1].bottom,
+      below: staves[i].top,
+    });
+  }
+  return cuts;
+}
+
 // The band, grown back into the paper until it is the shape of the screen.
 //
 // Sideways it may go as far as the edge of the photograph: that is white paper
@@ -86,7 +100,9 @@ export function fillScreen(band, room, crop, size, target) {
 //   size   — the photograph, in pixels
 //   target — the shape of the screen, width over height
 //   zoom   — the reading size, which buys more bands rather than bigger notes
-export function bandsOfPage({ staves = [], crop, size, target, zoom = 1 }) {
+//   lines  — one band per SYSTEM (the phone view: a staff line the width of the glass, the next one a turn away).
+//            A page with fewer than two staves found is one band, the whole page, whatever this says.
+export function bandsOfPage({ staves = [], crop, size, target, zoom = 1, lines: perLine = false }) {
   const out = [];
   {
     const shape = (crop.w * size.w) / (crop.h * size.h);
@@ -97,15 +113,20 @@ export function bandsOfPage({ staves = [], crop, size, target, zoom = 1 }) {
     // page at twice the size.
     const wanted = Math.round((target / shape) * zoom);
     const count = lines >= 2
-      ? Math.max(1, Math.min(MAX_BANDS, lines - 1, wanted))
+      ? (perLine ? lines : Math.max(1, Math.min(MAX_BANDS, lines - 1, wanted)))
       : 1;
-    const cuts = count > 1 ? bandCuts(staves, count) : [];
+    const cuts = count > 1 ? (perLine ? everyGap(staves) : bandCuts(staves, count)) : [];
     // The head of the paper, every cut, the foot of the paper.
     const head = { at: 0, above: -crop.y / crop.h, below: 0 };
     const foot = { at: 1, above: 1, below: (1 - crop.y) / crop.h };
     const edges = [head, ...cuts, foot];
     for (let i = 0; i + 1 < edges.length; i++) {
-      const band = { x: 0, y: edges[i].at, w: 1, h: edges[i + 1].at - edges[i].at };
+      let top = edges[i].at;
+      let bottom = edges[i + 1].at;
+      // A system whose box overlaps its neighbour's (low notes over the next line's slurs) is cut at the middle of the
+      // overlap; in the line view the band is that system's, so it is never shown with its own notes cut off.
+      if (perLine && staves[i]) { top = Math.min(top, staves[i].top); bottom = Math.max(bottom, staves[i].bottom); }
+      const band = { x: 0, y: top, w: 1, h: bottom - top };
       const room = { y0: edges[i].above, y1: edges[i + 1].below };
       out.push(fillScreen(band, room, crop, size, target));
     }

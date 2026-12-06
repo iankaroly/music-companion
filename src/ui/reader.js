@@ -123,6 +123,32 @@ function wantsSpread() {
   }
 }
 
+// ONE STAFF LINE AT A TIME, on a phone.
+//
+// A scan fitted to a 390 px screen is the whole page shrunk: about thirteen systems with a staff space of a few pixels, under
+// the size the reader can read and a finger can press (wave4 ui-polish item 5). Ian's choice (2026-12-06): after a scan is
+// read, a phone shows ONE system, the full width of the glass, and the existing turns (tap thirds, swipes, the next-page
+// button, the follow-along during playback and recording) move from system to system. The cut is the one the reader already
+// makes for a taller screen — a band of a page is a "page" here (slices) — only one band per system (bands.js `lines`).
+// Where the staves are not known (a page nobody has read) the page is one band, the whole page, as before.
+//
+// Auto: a phone (breakpoints as the stylesheet's: upright max-width 640px, on its side max-height 520px). 'on' / 'off' in storage is the player's own
+// choice from the menu or the bar and wins at every size. Not with two pages side by side.
+const LINES_KEY = 'readerLines';
+const PHONE_WIDE = 640;
+const PHONE_TALL = 520;
+
+function wantsLines() {
+  if (wantsSpread()) return false;
+  let saved = null;
+  try { saved = globalThis.localStorage?.getItem(LINES_KEY); } catch { /* auto */ }
+  if (saved === 'on') return true;
+  if (saved === 'off') return false;
+  // A phone held upright (the app's own max-width 640px), or on its side (its own max-height 520px).
+  const { innerWidth: w, innerHeight: h } = window;
+  return (h > w && w <= PHONE_WIDE) || (w > h && h <= PHONE_TALL);
+}
+
 // The pens. Four presets to reach for without thinking, and behind them a
 // brush you can mix: hue, saturation, brightness, transparency and a size.
 // Colours are stored on the stroke as a plain CSS colour, so a mark keeps the
@@ -453,6 +479,7 @@ let spread = false;
 // every turn, and a magnified page has nothing to turn halfway.
 const HALF_KEY = 'readerHalfTurns';
 let halfTurns = false;       // the setting
+let linesNow = false;        // the bands on screen are one system each (set by layOutPaper)
 let half = null;             // { from, to } while the top of `to` is over the top of `from`
 
 function wantsHalfTurns() {
@@ -461,7 +488,7 @@ function wantsHalfTurns() {
 
 // Whether the NEXT turn should be a half one.
 function halfPossible() {
-  return halfTurns && !spread && zoom === 1 && !tool && pageEls.length > 1;
+  return halfTurns && !spread && !linesNow && zoom === 1 && !tool && pageEls.length > 1;
 }
 
 // The half turn, finished: the page whose top you were shown is now the page.
@@ -3487,7 +3514,8 @@ export async function showPage(index) {
     }
   }
   const count = el('reader-count');
-  if (count) count.textContent = `p. ${pageIndex + 1} of ${pageEls.length}`;
+  // Line view: "line 3 of 12" (of every system in the part). Both say "of N" with N the screens there are, as ever.
+  if (count) count.textContent = linesNow ? `line ${pageIndex + 1} of ${pageEls.length}` : `p. ${pageIndex + 1} of ${pageEls.length}`;
   invalidateGeometry();     // different music, in different places
   refreshUpNext();
   placeHalfLine();
@@ -4728,6 +4756,13 @@ function buildMenu(sheet) {
     glyph: spread ? 'onePage' : 'spread',
     onPick: toggleSpread,
   });
+  if (isPaper() && layout?.some((page) => page?.staves?.length > 1)) {
+    menuRow(sheet, {
+      label: linesNow ? 'Show the whole page' : 'One staff line at a time',
+      glyph: linesNow ? 'onePage' : 'half',
+      onPick: toggleLines,
+    });
+  }
   menuRow(sheet, {
     label: halfTurns ? 'Whole-page turns' : 'Half-page turns',
     glyph: 'half',
@@ -5647,7 +5682,10 @@ function buildTopBar() {
     iconButton('reader-bookmarks', 'bookmark', 'Bookmarks', openBookmarks),
     // Only while the page is magnified — applyZoom shows and hides it.
     iconButton('reader-reset-zoom', 'fit', 'Back to the whole page', resetZoom),
+    // Scans only (refreshLinesButton): the whole page, or one staff line at a time.
+    iconButton('reader-lines', 'half', 'One staff line at a time', toggleLines),
   );
+  left.querySelector('#reader-lines').hidden = true;
   left.querySelector('#reader-reset-zoom').hidden = true;
 
   const tools = group('reader-bar-tools');
@@ -6500,6 +6538,32 @@ async function resize(factor) {
   showPage(bars.get(anchorBar)?.page ?? 0);
 }
 
+// One system at a time, or the whole page: the player's choice, remembered, and the same screenful stays on screen.
+async function toggleLines() {
+  if (!score || !isPaper()) return;
+  const was = slices[pageIndex];
+  const mid = was ? was.rect.y + was.rect.h / 2 : 0;
+  try { globalThis.localStorage?.setItem(LINES_KEY, linesNow ? 'off' : 'on'); } catch { /* fine */ }
+  drawn.clear();
+  forgetSharpened();
+  await render();
+  const same = (one) => one.page === was?.page && mid >= one.rect.y && mid <= one.rect.y + one.rect.h;
+  const at = slices.findIndex(same);
+  showPage(Math.max(0, at >= 0 ? at : slices.findIndex((one) => one.page === was?.page)));
+  refreshLinesButton();
+}
+
+// Whether the bar's button can mean anything: only on a scan, and it says what pressing it would do.
+function refreshLinesButton() {
+  const button = el('reader-lines');
+  if (!button) return;
+  button.hidden = !isPaper() || !layout?.some((page) => page?.staves?.length > 1);
+  const label = linesNow ? 'Show the whole page' : 'One staff line at a time';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  button.classList.toggle('is-on', linesNow);
+}
+
 // The lowest-numbered bar on the page being read.
 function firstBarOnPage() {
   let lowest = null;
@@ -6549,6 +6613,8 @@ async function render() {
   invalidateGeometry();     // new pages; every measurement of the old ones is void
   const out = score.kind === 'pages' ? await layOutPaper() : await engrave();
   invalidateGeometry();
+  if (!isPaper()) { linesNow = false; root?.classList.remove('lines'); }
+  refreshLinesButton();
   return out;
 }
 
@@ -6561,6 +6627,7 @@ async function render() {
 // that argument. Here it is only asked, page by page, of the paper in hand.
 async function bandPages(target) {
   const out = [];
+  const perLine = wantsLines();
   // A PDF nobody has read yet has no staves, so every page is one band whatever
   // its crop turns out to be — and asking for the true crop would render every
   // page before the first one appears. The guess is the whole page; the first
@@ -6575,6 +6642,7 @@ async function bandPages(target) {
       size: await paper.sizeOf(p),
       target,
       zoom: readingZoom(),
+      lines: perLine,
     });
     for (const rect of rects) out.push({ page: p, rect });
   }
@@ -6615,7 +6683,10 @@ async function layOutPaper() {
   sheet.replaceChildren();
   pageEls = [];
   const across = window.innerWidth / (spread ? 2 : 1);
+  linesNow = wantsLines();
   slices = await bandPages(across / window.innerHeight);
+  if (linesNow && !slices.some((one) => one.rect.h < 0.9)) linesNow = false;   // nothing was cut: the page is whole
+  root?.classList.toggle('lines', linesNow);
   rememberMeasurements(payload);
   for (let i = 0; i < slices.length; i++) {
     const node = document.createElement('div');
@@ -8058,6 +8129,9 @@ export function readerState() {
     zoom,
     panX,
     panY,
+    // One staff line to a band (the phone view), and the band on screen, in the page's own 0-1 terms (tools/reader-lines-check.mjs).
+    lines: linesNow,
+    band: slices[pageIndex]?.rect ?? null,
     // What the reader says about each note (note-verdict.js kinds, by score note id on notation and by head on paper),
     // so a check can hold it beside the review's (tools/tuning-display-check.mjs).
     verdicts: Object.fromEntries([...((isPaper() ? scanPair?.verdicts : view?.verdicts) ?? new Map())]
