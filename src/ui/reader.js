@@ -149,6 +149,70 @@ function wantsLines() {
   return (h > w && w <= PHONE_WIDE) || (w > h && h <= PHONE_TALL);
 }
 
+// Half a line (Ian 2026-12-06): held upright a phone shows each system in two halves, cut at the barline nearest the middle, each
+// the full width of the glass (about 1.8x the notes). On its side a half is used only where it is meaningfully bigger than the
+// whole system there (bands.js HALVES_GAIN, measured as staff-space px in the report). A system with no barline stays whole.
+function halvesMode() {
+  try { if (globalThis.localStorage?.getItem('readerHalves') === 'off') return false; } catch { /* auto */ }
+  return window.innerHeight > window.innerWidth ? true : 'if-bigger';
+}
+
+// THE NEXT SCREEN, DIMMED, BELOW THE BAND. A half-line band is a third of the glass; the rest was grey. The next band (the other
+// half of this line, or the first half of the next one) is drawn under it at the same scale at about a third of its strength,
+// so the line you are playing runs on into the line you are about to play. It is a picture only: no rings, no taps (the sheet
+// takes none), and only when there is room for at least 40% of a band below this one.
+const PEEK_GAP = 10;
+let peekToken = 0;
+async function showPeek(index) {
+  const node = pageEls[index];
+  if (!node || !isPaper()) return;
+  const mine = era;
+  const token = ++peekToken;
+  const old = node.querySelector('.line-peek');
+  const next = slices[index + 1];
+  const main = node.querySelector('canvas');
+  if (!linesNow || !next || !paper || !main || zoom !== 1 || spread) { old?.remove(); return; }
+  const box = main.getBoundingClientRect();
+  const around = node.getBoundingClientRect();
+  const room = window.innerHeight - box.bottom - PEEK_GAP;
+  if (box.width < 1 || box.height < 1 || room < box.height * 0.4) { old?.remove(); return; }
+  const wrap = old ?? document.createElement('div');
+  if (!old) {
+    wrap.className = 'line-peek';
+    wrap.setAttribute('aria-hidden', 'true');
+    wrap.append(document.createElement('canvas'));
+    node.append(wrap);
+  }
+  const place = () => {
+    Object.assign(wrap.style, {
+      left: `${box.left - around.left}px`,
+      top: `${box.bottom - around.top + PEEK_GAP}px`,
+      width: `${box.width}px`,
+      height: `${Math.min(room, box.height)}px`,
+    });
+  };
+  place();
+  wrap.dataset.of = String(index + 1);
+  try {
+    await paper.drawBand(next.page, wrap.firstChild, next.rect, box.width, window.innerHeight * 2, 0.75);
+  } catch { wrap.remove(); return; }
+  if (mine !== era || token !== peekToken || pageIndex !== index) { if (token === peekToken) wrap.remove(); }
+}
+
+// "line 3 of 12 · 1st half": the system among all the systems of the part, and which half of it is on the glass.
+function lineCounter(index) {
+  const first = (j) => j === 0 || slices[j].page !== slices[j - 1].page || slices[j].system !== slices[j - 1].system
+    || slices[j].system === null;
+  let at = 0;
+  let total = 0;
+  for (let j = 0; j < slices.length; j++) {
+    if (first(j)) total += 1;
+    if (j <= index) at = total;
+  }
+  const part = slices[index]?.part;
+  return `line ${at} of ${total}${part === 0 ? ' \u00b7 1st half' : part === 1 ? ' \u00b7 2nd half' : ''}`;
+}
+
 // The pens. Four presets to reach for without thinking, and behind them a
 // brush you can mix: hue, saturation, brightness, transparency and a size.
 // Colours are stored on the stroke as a plain CSS colour, so a mark keeps the
@@ -1004,6 +1068,8 @@ function pageToScreen(p, x, y) {
     // a band belongs to that band, not to nothing.
     const air = rect.h * 0.04;
     if (y < rect.y - air || y > rect.y + rect.h + air) continue;
+    // Half a line: the other half of the system is not on this screen.
+    if (rect.own && (x < rect.x - 0.002 || x > rect.x + rect.w + 0.002)) continue;
     return {
       x: box.left + ((x - rect.x) / rect.w) * box.width,
       y: box.top + ((y - rect.y) / rect.h) * box.height,
@@ -3515,7 +3581,7 @@ export async function showPage(index) {
   }
   const count = el('reader-count');
   // Line view: "line 3 of 12" (of every system in the part). Both say "of N" with N the screens there are, as ever.
-  if (count) count.textContent = linesNow ? `line ${pageIndex + 1} of ${pageEls.length}` : `p. ${pageIndex + 1} of ${pageEls.length}`;
+  if (count) count.textContent = linesNow ? lineCounter(pageIndex) : `p. ${pageIndex + 1} of ${pageEls.length}`;
   invalidateGeometry();     // different music, in different places
   refreshUpNext();
   placeHalfLine();
@@ -3528,7 +3594,7 @@ export async function showPage(index) {
   // Nothing waits on this except the mark in the corner, and a turn that has
   // been superseded asks for nothing at all — ten taps are one render of the
   // page you stopped on, not ten renders of the nine you went past.
-  if (shown.every((i) => drawn.has(i))) { keepNeighboursReady(shown); return; }
+  if (shown.every((i) => drawn.has(i))) { keepNeighboursReady(shown); showPeek(pageIndex).catch(() => {}); return; }
   const slow = setTimeout(() => {
     if (token === turnToken) root?.classList.add('waiting');
   }, SAY_TURNING);
@@ -3554,6 +3620,7 @@ export async function showPage(index) {
     clearTimeout(slow);
     if (token === turnToken) root?.classList.remove('waiting');
   }
+  if (token === turnToken) showPeek(pageIndex).catch(() => {});
   if (token !== turnToken) return;
   placeHalfLine();   // the page has its picture now, and with it its size
   keepNeighboursReady(shown);
@@ -6547,7 +6614,7 @@ async function toggleLines() {
   drawn.clear();
   forgetSharpened();
   await render();
-  const same = (one) => one.page === was?.page && mid >= one.rect.y && mid <= one.rect.y + one.rect.h;
+  const same = (one) => one.page === was?.page && mid >= one.rect.y && mid <= one.rect.y + one.rect.h && one.part !== 1;
   const at = slices.findIndex(same);
   showPage(Math.max(0, at >= 0 ? at : slices.findIndex((one) => one.page === was?.page)));
   refreshLinesButton();
@@ -6643,8 +6710,9 @@ async function bandPages(target) {
       target,
       zoom: readingZoom(),
       lines: perLine,
+      halves: perLine ? halvesMode() : false,
     });
-    for (const rect of rects) out.push({ page: p, rect });
+    for (const rect of rects) out.push({ page: p, rect, system: rect.system ?? null, part: rect.part ?? null });
   }
   return out;
 }
@@ -6685,7 +6753,7 @@ async function layOutPaper() {
   const across = window.innerWidth / (spread ? 2 : 1);
   linesNow = wantsLines();
   slices = await bandPages(across / window.innerHeight);
-  if (linesNow && !slices.some((one) => one.rect.h < 0.9)) linesNow = false;   // nothing was cut: the page is whole
+  if (linesNow && !slices.some((one) => one.rect.h < 0.9 || one.part !== null)) linesNow = false;   // nothing was cut: the page is whole
   root?.classList.toggle('lines', linesNow);
   rememberMeasurements(payload);
   for (let i = 0; i < slices.length; i++) {
@@ -6715,6 +6783,7 @@ async function layOutPaper() {
   // before making a new one, so a rotation does not leave two.
   if (take?.notes?.length && layout) followTake();
   await drawPaperPage(pageIndex);
+  showPeek(pageIndex).catch(() => {});
   return null;
 }
 
@@ -8132,6 +8201,7 @@ export function readerState() {
     // One staff line to a band (the phone view), and the band on screen, in the page's own 0-1 terms (tools/reader-lines-check.mjs).
     lines: linesNow,
     band: slices[pageIndex]?.rect ?? null,
+    part: slices[pageIndex]?.part ?? null,
     // What the reader says about each note (note-verdict.js kinds, by score note id on notation and by head on paper),
     // so a check can hold it beside the review's (tools/tuning-display-check.mjs).
     verdicts: Object.fromEntries([...((isPaper() ? scanPair?.verdicts : view?.verdicts) ?? new Map())]

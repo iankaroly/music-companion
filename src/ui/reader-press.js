@@ -30,8 +30,10 @@ export const takesTheTap = (hit) => !!hit?.timed;
 export const saysSo = (hit) => !!hit && !hit.timed && !hit.exact;
 
 /** The screenful a place on the paper is shown on. A page may be cut into several. */
-export function sliceShowing(slices, { page, y }) {
-  const on = slices.findIndex((s) => s?.page === page && y >= s.rect.y && y <= s.rect.y + s.rect.h);
+export function sliceShowing(slices, { page, y, x }) {
+  // A half-line band (rect.own = the stretch of the system it answers for) is the one whose stretch holds the note.
+  const mine = (s) => !s.rect.own || !Number.isFinite(x) || (x >= s.rect.own[0] && x < s.rect.own[1]) || (s.rect.own[1] >= 1 && x >= s.rect.own[0]);
+  const on = slices.findIndex((s) => s?.page === page && y >= s.rect.y && y <= s.rect.y + s.rect.h && mine(s));
   return on >= 0 ? on : slices.findIndex((s) => s?.page === page);
 }
 

@@ -1868,6 +1868,9 @@
       place-items: center;
     }
     .reader-paper canvas { display: block; border-radius: 2px; }
+    /* The next screen of the staff-line view, dimmed under the band (reader.js showPeek). A picture; it takes no touch. */
+    .reader-paper .line-peek { position: absolute; overflow: hidden; opacity: .3; pointer-events: none; border-radius: 2px; }
+    .reader-paper .line-peek canvas { display: block; }
     /* Reading in the dark: the paper goes black and the notes go white, and the
        ink layer is left alone so a red circle stays a red circle. */
     #reader.night #reader-sheet { filter: invert(1) hue-rotate(180deg); }

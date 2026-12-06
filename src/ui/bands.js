@@ -65,6 +65,33 @@ function everyGap(staves) {
   return cuts;
 }
 
+// HALF A LINE (Ian's choice 2026-12-06, portrait phones). A system is no wider than the page, so on a 390 px screen a whole
+// system is width-limited and its notes are small. Cut at the barline nearest the middle of the music, each half is shown
+// at the full width of the glass: about 1.8x the size. Returns { cut, left, right } in cropped-page terms, or null when the
+// system has no barline to cut at (none found, or only the ends: one bar) and stays whole.
+const EDGE_SPACES = 2.5;       // the music's own edge, as bar-map.js counts it
+const STEM_SPACES = 1;         // a barline this near a notehead's centre is its stem, not a barline
+const OVERLAP_SPACES = 0.8;    // how far each half shows past the cut, so the barline and its neighbours are not at the glass edge
+export function halfCut(stave) {
+  if (!stave) return null;
+  const space = stave.space ?? 0.01;
+  const pad = space * EDGE_SPACES;
+  const xs = (stave.heads ?? []).map((head) => head.x).filter((x) => Number.isFinite(x));
+  const bars = [...(stave.bars ?? [])].filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
+  const known = xs.length ? xs : bars;
+  if (!known.length) return null;
+  const from = Math.max(0, Math.min(...known) - pad);
+  const to = Math.min(1, Math.max(...known) + pad);
+  // A barline stands between notes. A "bar" within a staff space of a notehead's centre is that note's stem, which the page
+  // reader sometimes takes for one: cutting there would slice a note in two.
+  const inner = bars.filter((x) => x > from + pad && x < to - pad && xs.every((hx) => Math.abs(hx - x) >= space * STEM_SPACES));
+  if (!inner.length) return null;
+  const mid = (from + to) / 2;
+  const cut = inner.reduce((best, x) => (Math.abs(x - mid) < Math.abs(best - mid) ? x : best), inner[0]);
+  const over = space * OVERLAP_SPACES;
+  return { cut, from, to, left: [from, Math.min(1, cut + over)], right: [Math.max(0, cut - over), to] };
+}
+
 // The band, grown back into the paper until it is the shape of the screen.
 //
 // Sideways it may go as far as the edge of the photograph: that is white paper
@@ -102,7 +129,13 @@ export function fillScreen(band, room, crop, size, target) {
 //   zoom   — the reading size, which buys more bands rather than bigger notes
 //   lines  — one band per SYSTEM (the phone view: a staff line the width of the glass, the next one a turn away).
 //            A page with fewer than two staves found is one band, the whole page, whatever this says.
-export function bandsOfPage({ staves = [], crop, size, target, zoom = 1, lines: perLine = false }) {
+//   halves — with `lines`: cut each system at the barline nearest its middle, a half to a band, each at the full width of the
+//            glass. true = always (portrait phone); 'if-bigger' = only where the half would be at least HALVES_GAIN times
+//            the whole system's size on this screen (a phone on its side). A system with no barline stays one band.
+//            Each band then carries `system` (its line on the page) and `part` (0 = first half, 1 = second, null = whole)
+//            and, for a half, `own` = [x0, x1], the part of the system it answers for (a note at the cut belongs to one).
+export const HALVES_GAIN = 1.3;
+export function bandsOfPage({ staves = [], crop, size, target, zoom = 1, lines: perLine = false, halves = false }) {
   const out = [];
   {
     const shape = (crop.w * size.w) / (crop.h * size.h);
@@ -128,6 +161,30 @@ export function bandsOfPage({ staves = [], crop, size, target, zoom = 1, lines: 
       if (perLine && staves[i]) { top = Math.min(top, staves[i].top); bottom = Math.max(bottom, staves[i].bottom); }
       const band = { x: 0, y: top, w: 1, h: bottom - top };
       const room = { y0: edges[i].above, y1: edges[i + 1].below };
+      const cut = perLine && halves && lines >= 2 ? halfCut(staves[i]) : null;
+      if (perLine) {
+        // screen px per source px of the whole system / of one half (the band is as tall in both; width or height limits)
+        const bandH = band.h * crop.h * size.h;
+        const fitOf = (w) => Math.min(target / w, 1 / bandH);
+        const wholeFit = fitOf(crop.w * size.w);
+        const halfW = cut ? Math.max(cut.left[1] - cut.left[0], cut.right[1] - cut.right[0]) * crop.w * size.w : 0;
+        const gain = cut ? fitOf(halfW) / wholeFit : 1;
+        if (cut && (halves === true || gain >= HALVES_GAIN)) {
+          [cut.left, cut.right].forEach(([x0, x1], part) => {
+            // Vertically as far as the screen's shape asks (into the gaps only, as ever); sideways exactly the half, never
+            // widened into the other one.
+            const grown = fillScreen({ ...band, x: x0, w: x1 - x0 }, room, crop, size, target);
+            const rect = { x: x0, y: grown.y, w: x1 - x0, h: grown.h };
+            Object.assign(rect, { system: i, part, own: part === 0 ? [0, cut.cut] : [cut.cut, 1], gain });
+            out.push(rect);
+          });
+          continue;
+        }
+        const rect = fillScreen(band, room, crop, size, target);
+        Object.assign(rect, { system: i, part: null });
+        out.push(rect);
+        continue;
+      }
       out.push(fillScreen(band, room, crop, size, target));
     }
   }

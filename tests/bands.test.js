@@ -65,3 +65,69 @@ describe('one staff line at a time, the phone view', () => {
     expect(bandsOfPage({ staves, crop, size, target: 1280 / 900 })).toHaveLength(2);
   });
 });
+
+describe('half a line, the portrait phone view', () => {
+  const crop = { x: 0, y: 0, w: 1, h: 1 };
+  const size = { w: 1544, h: 2094 };
+  const phone = 390 / 844;
+  const heads = (xs) => xs.map((x) => ({ x }));
+  const system = (top, bottom, bars, xs = [0.2, 0.35, 0.42, 0.58, 0.68, 0.78]) => ({ top, bottom, space: 0.014, bars, heads: heads(xs) });
+  const page = [system(0.1, 0.2, [0.5]), system(0.25, 0.35, [0.45, 0.62]), system(0.4, 0.5, []), system(0.55, 0.65, [0.99])];
+  const halved = (opts = {}) => bandsOfPage({ staves: page, crop, size, target: phone, lines: true, halves: true, ...opts });
+
+  it('cuts a system with a barline into two bands, the cut at the barline nearest the middle', () => {
+    const b = halved();
+    expect(b.filter((r) => r.system === 0).map((r) => r.part)).toEqual([0, 1]);
+    const [l, r] = b.filter((x) => x.system === 1);
+    // music 0.2-0.8 (+pad): middle ~0.5; 0.45 is nearer than 0.62
+    expect(l.own[1]).toBeCloseTo(0.45, 6);
+    expect(r.own[0]).toBeCloseTo(0.45, 6);
+  });
+
+  it('each half is about half the width, never the other half widened in; both cover the system top to bottom', () => {
+    for (const r of halved().filter((x) => x.part !== null)) {
+      expect(r.w).toBeLessThan(0.7);
+      expect(r.w).toBeGreaterThan(0.25);
+    }
+    const [l, r] = halved().filter((x) => x.system === 0);
+    expect(l.x).toBeLessThan(r.x);
+    expect(l.x + l.w).toBeGreaterThan(r.x);   // a little overlap at the barline
+    expect(l.x + l.w).toBeLessThan(0.55);
+    expect(l.y).toBeLessThanOrEqual(0.1 + 1e-9);
+    expect(l.y + l.h).toBeGreaterThanOrEqual(0.2 - 1e-9);
+  });
+
+  it('a system with no barline, or only one at the end, stays one whole band', () => {
+    const b = halved();
+    for (const i of [2, 3]) {
+      const mine = b.filter((x) => x.system === i);
+      expect(mine).toHaveLength(1);
+      expect(mine[0].part).toBeNull();
+      expect(mine[0].w).toBeGreaterThanOrEqual(1 - 1e-9);
+    }
+  });
+
+  it('a "barline" on a notehead (its stem) is not a place to cut', () => {
+    const stems = [system(0.1, 0.2, [0.505], [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]), system(0.3, 0.4, [0.505], [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8])];
+    const b = bandsOfPage({ staves: stems, crop, size, target: phone, lines: true, halves: true });
+    expect(b.every((r) => r.part === null)).toBe(true);
+  });
+
+  it('without halves the bands are the whole systems, as before', () => {
+    const b = bandsOfPage({ staves: page, crop, size, target: phone, lines: true });
+    expect(b).toHaveLength(4);
+    expect(b.every((r) => r.part === null)).toBe(true);
+  });
+
+  it("'if-bigger' halves only where the half is at least 1.3x the whole system on this screen", () => {
+    const wide = 844 / 390;   // landscape
+    // tall-ish systems on a wide screen: the whole system is height-limited, so a half is no bigger: stays whole
+    const tallStaves = [system(0.1, 0.45, [0.5]), system(0.55, 0.9, [0.5])];
+    const whole = bandsOfPage({ staves: tallStaves, crop, size: { w: 1544, h: 1544 }, target: wide, lines: true, halves: 'if-bigger' });
+    expect(whole.every((r) => r.part === null)).toBe(true);
+    // short systems: the whole is width-limited, the half is much bigger
+    const shortStaves = [system(0.1, 0.16, [0.5]), system(0.3, 0.36, [0.5])];
+    const cut = bandsOfPage({ staves: shortStaves, crop, size, target: wide, lines: true, halves: 'if-bigger' });
+    expect(cut.some((r) => r.part === 1)).toBe(true);
+  });
+});
