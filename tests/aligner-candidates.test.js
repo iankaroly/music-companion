@@ -66,7 +66,8 @@ beforeEach(() => { calls.jumps.length = 0; calls.hybrid.length = 0; calls.replac
 describe('the aligner setting: every candidate is a choice the app can make', () => {
   it('the default is one constant, a known candidate, and what a viewer who never chose gets', () => {
     expect(Object.keys(ALIGNERS)).toEqual(['old', 'hybrid', 'jumps', 'jumps+attack', 'jumps+attack+repeats']);
-    expect(['old', 'jumps', 'jumps+attack']).toContain(DEFAULT_ALIGNER);
+    expect(Object.keys(ALIGNERS)).toContain(DEFAULT_ALIGNER);
+    expect(DEFAULT_ALIGNER).toBe('jumps+attack+repeats');
     expect(loadAligner(storage(null))).toBe(DEFAULT_ALIGNER);
     expect(loadAligner(storage('no such aligner'))).toBe(DEFAULT_ALIGNER);
     expect(loadAligner({ getItem: () => { throw new Error('blocked'); } })).toBe(DEFAULT_ALIGNER);

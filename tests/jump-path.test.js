@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { jumpClicks, unheard, redraws, ownRun, JUMP_DEFAULTS } from '../src/analysis/jump-path.js';
 import { clickTimesOf, clicksFromAlignment, lookFor, pressesOf } from '../src/analysis/scan-sync.js';
-import { loadAligner, saveAligner, clickOptionsFor } from '../src/analysis/aligner-option.js';
+import { loadAligner, saveAligner, clickOptionsFor, DEFAULT_ALIGNER } from '../src/analysis/aligner-option.js';
 
 // A bowed-like tone (tests/gap-path.test.js), one voice, each note held to the next one; `pause` = silence after it.
 const RATE = 22050;
@@ -497,12 +497,14 @@ describe('the option, in scan-sync.js and the app', () => {
     expect(of(undefined).map((c) => c.start)).toEqual(of({}).map((c) => c.start));
   });
 
-  it('is stored and handed on like the hybrid, and anything else stays old', () => {
+  it('is stored and handed on like the hybrid, and anything unknown gets the notation default, a stored old stays old', () => {
     const store = new Map();
     const fake = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
     saveAligner('jumps', fake);
     expect(loadAligner(fake)).toBe('jumps');
     saveAligner('nonsense', fake);
+    expect(loadAligner(fake)).toBe(DEFAULT_ALIGNER);
+    saveAligner('old', fake);
     expect(loadAligner(fake)).toBe('old');
     expect(clickOptionsFor({ extract: () => audio.samples, duration: 1, sampleRate: RATE }, 'jumps').aligner).toBe('jumps');
   });

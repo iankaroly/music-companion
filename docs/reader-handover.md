@@ -6762,8 +6762,9 @@ in the app's scanned-page route.
 ## HYBRID ALIGNER (src/analysis/gap-path.js) — confident notes kept, every gap solved from the audio
 
 Behind an option (`aligner: 'hybrid'` on `clickTimesOf` / `clicksFromAlignment`, stored choice in
-`aligner-option.js`, `--aligner hybrid` on `npm run sync:click`); the old estimate is the default and is
-byte-for-byte unchanged (`--aligner` absent reproduces every recording's numbers). Anchors are baseline times the
+`aligner-option.js`, `--aligner hybrid` on `npm run sync:click`); the old estimate was the default then and is
+byte-for-byte unchanged (`--aligner` absent reproduces every recording's numbers). SINCE 2026-12-06 the app's notation
+default is `jumps+attack+repeats` (`DEFAULT_ALIGNER`); a stored `old` still wins; the bench's `--aligner` default is unchanged. Anchors are baseline times the
 estimate KEPT whose pitch the frames also see RISE at the stamp (`confirmRise`); every gap between two anchors, and
 the two open ends, is a dynamic-programming path over 186 ms frames of per-pitch harmonic evidence with a start
 bonus at the rise, a duration prior from the score's beats and a ghost option. Quick (90 s) CLICK@100 / @250, old ->

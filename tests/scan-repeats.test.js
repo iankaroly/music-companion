@@ -49,7 +49,7 @@ const withoutRepeats = (o) => ({
 });
 
 describe('repeats are on in the scan routes (SCAN_REPEATS), off in the notation route', () => {
-  it('every scan choice carries `repeats` to its aligner; the notation choices and default do not', () => {
+  it('every scan choice carries `repeats` to its aligner; the notation choices other than the default do not, and the notation default (jumps+attack+repeats) now does', () => {
     expect(SCAN_REPEATS).toBe(true);
     expect(scanClickOptionsFor(recording(), 'hybrid', 'path').hybrid).toMatchObject({ repeats: true });
     expect(scanClickOptionsFor(recording(), 'jumps', 'path').jumps).toMatchObject({ repeats: true });
@@ -57,9 +57,10 @@ describe('repeats are on in the scan routes (SCAN_REPEATS), off in the notation 
     // with the slow-take pairing the band is added and repeats stay
     expect(scanClickOptionsFor(recording(), 'hybrid', 'path+scraps').hybrid).toMatchObject({ repeats: true, bandBeats: 8 });
     expect(scanClickOptionsFor(recording(), 'jumps', 'path+scraps').jumps).toMatchObject({ repeats: true, gap: { bandBeats: 8 } });
-    // notation: unchanged, the default off ('old'), 'jumps+attack' without repeats, 'jumps+attack+repeats' a choice
-    expect(DEFAULT_ALIGNER).toBe('old');
-    expect(clickOptionsFor(recording())).toBeNull();
+    // notation: 'old' asks for nothing, 'hybrid' and 'jumps+attack' carry no repeats; the default is 'jumps+attack+repeats', which does
+    expect(DEFAULT_ALIGNER).toBe('jumps+attack+repeats');
+    expect(clickOptionsFor(recording(), 'old')).toBeNull();
+    expect(clickOptionsFor(recording()).jumps).toEqual({ attack: true, repeats: true });
     expect(clickOptionsFor(recording(), 'jumps+attack').jumps).toEqual({ attack: true });
     expect(clickOptionsFor(recording(), 'hybrid').hybrid).toBeUndefined();
     expect(ALIGNERS['jumps+attack+repeats'].jumps.repeats).toBe(true);

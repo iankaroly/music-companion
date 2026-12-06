@@ -758,7 +758,7 @@ export function clickTimesOfPasses({ bridge, heads, pairing, options } = {}) {
   return out;
 }
 
-// OPTION `aligner: 'hybrid'` (default: the old estimate, unchanged). With the take's audio and the score's notes
+// OPTION `aligner: 'hybrid'` (this function's default: the old estimate, unchanged; the app's own notation default is chosen in aligner-option.js). With the take's audio and the score's notes
 // ({ midi, onsetBeats, durBeats } per head, in the order of `heads`) the notes the baseline did NOT hear cleanly
 // are placed by a frame-level path between the ones it did (gap-path.js). Same shape out, same order.
 function refinedByAudio(clicks, options) {
