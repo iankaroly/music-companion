@@ -17,6 +17,7 @@
 import { readableImage, readableImageSmall, sizeOfImage } from './straighten.js';
 import { why } from './why.js';
 import { unshadow } from '../analysis/unshadow.js';
+import { loadReader } from '../analysis/reader-option.js';
 
 // THE PAGE, BRIGHTENED FOR LOOKING AT — and only for looking at.
 //
@@ -1262,6 +1263,10 @@ function sliced() {
 // whole part read again.
 const SAVE_EVERY = 3;
 
+// The first page is written down and shown as soon as it is read, then every SAVE_EVERY pages: with the strip reader a
+// page takes seconds (tens on a slow phone), and waiting for the third would leave page 1 'not read yet' for minutes.
+export const saveAfterPage = (i, count) => i + 1 < count && (i === 0 || (i + 1) % SAVE_EVERY === 0);
+
 // Reading the shape of every page as it comes in: staves, bars, noteheads. It
 // happens once, at import, because it takes a second a page and because the
 // answer never changes — the photograph is the photograph.
@@ -1352,6 +1357,8 @@ export async function readPages(
 ) {
   const pages = await openPaper(payload);
   const { readPageGently } = await import('../analysis/scan-read.js');
+  const strips = loadReader() === 'shapes' ? null : await import('./strip-reader.js').catch(() => null);
+  const stripsFrom = strips?.stripsWanted() ?? null;
   const layout = [];
   // Measured here because this is the one pass that already looks at every
   // page. Doing it here means the reader never has to, and opening a long part
@@ -1447,6 +1454,14 @@ export async function readPages(
           .reduce((n, st) => n + (st.heads?.length ?? 0), 0);
         if (closer && heads(closer) >= heads(found)) found = closer;
       }
+      // THE STRIP READER, only where it has been asked for (analysis/reader-option.js; default off, and then nothing
+      // below is even downloaded). It names the heads just found, and adds staves this reader lost. See
+      // docs/strip-reader.md.
+      if (stripsFrom) {
+        if (standAside) await standAside();
+        await pages.draw(i, sheet, strips.STRIP_WIDE / dpr, 9000 / dpr, null, { plain: true });
+        found = await strips.nameStrips(found, sheet, stripsFrom);
+      }
     } catch {
       found = null;   // an unreadable page is not a reason to lose the score
     }
@@ -1461,7 +1476,7 @@ export async function readPages(
     }
     // Written down as it goes, not at the end. A pass that gets three pages in
     // and is then interrupted has still made the next open three pages faster.
-    if ((i + 1) % SAVE_EVERY === 0 && i + 1 < pages.count) {
+    if (saveAfterPage(i, pages.count)) {
       // Never fatal: the reading is worth finishing whether or not the disk
       // took this instalment of it.
       await Promise.resolve(onMeasured?.({ layout, crops, sizes })).catch(() => {});
@@ -1472,6 +1487,7 @@ export async function readPages(
     if (standAside) await standAside();
   }
   release();
+  strips?.releaseStrips?.(); // the strip reader's workers (and their WASM heaps) go back with the import
   pages.destroy?.();
   // Three arrays, one per page, rather than properties hung off the layout: an
   // array with things attached to it loses them the moment it is stored, and

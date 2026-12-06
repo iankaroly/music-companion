@@ -1,0 +1,704 @@
+// WHERE A PRESS ON A PRINTED NOTE GOES, for every notehead the page reader found.
+//
+// scan-sync.js already has both halves and nothing joined them for a page: `syncTake` says when a head sounded
+// (strictly: null for a head nobody is known to have played) and `clickTimesOf` says, as a labelled estimate, where
+// the notes either side put a head the audio merged or missed. This is the join, in the shape a press needs: one
+// entry per head, `{ start, estimated }` or null, and NULL IS AN ANSWER — "not found in this take" — which the page
+// says out loud rather than jumping somewhere near.
+//
+// BOUNDED THE WAY THE NOTATION ROUTE IS (scan-sync.js:clicksFromAlignment): nothing before the first head that was
+// heard or after the last, because out there the take had not begun or had ended.
+//
+// AND A PASSAGE NOBODY PLAYED IS NOT SPREAD OVER THE TAKE. A player who skips two systems leaves forty heads between
+// two notes that are a quarter of a second apart, and an interpolation puts all forty inside that quarter second. The
+// tell is the pace: seconds per printed column in the gap against the take's own. A fast run the audio merged keeps
+// the pace and keeps its estimates; a skip does not, and its heads get null. It only ever withholds a time.
+//
+// WHERE THE TWO DISAGREE, AN EXACT PITCH KEEPS ITS OWN SOUND. clickTimesOf demotes a heard note that sits off the line
+// its neighbours make, and on notation that line is the score's beats. Here it is printed COLUMNS, and one phantom head
+// in a row moves everything after it by a step: a take played exactly as printed had its first twelve notes (2217)
+// sent one note early by it. So a head whose sound agreed with its pitch exactly keeps that sound and is marked as a
+// guess, because the line still disagrees.
+//
+// …AND THEN THE TIMES ARE PUT BACK IN ORDER. Half the heads keeping their sound while the rest follow the line sent a
+// walk along a row backwards: 415 (vector) and 431 (photo) backward steps over the six design movements, where
+// clickTimesOf alone makes 71 and 66 (5 in all are left, at solid heads). The heads that were heard are in order already (the aligner walks forward), so a
+// guess outside the sounds either side of it goes between them by columns, and no guess is earlier than the one before.
+//
+// MEASURED, share of sure printed heads right on the design movements (Suite 3, 2217-2222, the two refusals of pairNotes
+// taken off because they refuse every one of these takes; a withheld time counts as wrong), clickTimesOf -> exact pitch
+// -> in order as well: vector 58.9 -> 60.2 -> 59.9, photo 53.4 -> 54.3 -> 55.1 (2986 and 2980 heads). Chosen by looking
+// at these numbers; no unseen split was run. Letting EVERY heard head keep its sound was worse, 57.0 and 51.5.
+//
+// A HEAD PLAYED TWICE. Where the pairing followed a repeat or a restart (`passes`, scan-view.js:pairByPath) the passes are
+// written out one after the other in the order they were played, every rule above runs over that longer line, and a head
+// gets every one of its times (`times`, in the order played). `start` is the first time through, as a press on notation is
+// (jump-path.js), also where only a later one has a sound of its own (clickTimesOfPasses in scan-sync.js prefers that one).
+//
+// SO A TIME HERE IS NOT A PROMISE. A head shown solid is right 73% of the time on real takes; a dotted one (a guess:
+// demoted, or never heard) LESS THAN HALF the time, 49.0% vector and 43.5% photo.
+
+import { clickTimesOf, estimateOf } from './scan-sync.js';
+import { jumpClicks } from './jump-path.js';
+import { estimateOffset } from './align-score.js';
+
+// Printed columns as steps of time: a page gives no durations that can be trusted, so heads stacked in one column
+// are one moment and each new column is one step. The same rule tools/e2e-click.mjs measured with.
+export function columnsOf(heads) {
+  const at = [];
+  let k = -1;
+  let first = null;
+  for (const h of heads ?? []) {
+    if (!first || first.pass !== h.pass || first.page !== h.page || first.staff !== h.staff
+      || Math.abs(first.x - h.x) > (h.space ?? 0.01) * 0.45 * (h.aspect ?? 1)) {
+      k += 1;
+      first = h;
+    }
+    at.push(k);
+  }
+  return at;
+}
+
+const SKIP_COLUMNS = 4;   // a gap shorter than this says nothing about pace: one late onset moves it
+const SKIP_PACE = 1 / 3;  // of the take's own seconds per column; three times the player's own speed is not playing
+
+const middle = (xs) => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length ? s[s.length >> 1] : null;
+};
+
+// Indices of heads that sit in a stretch too short, in seconds, for anybody to have played it.
+function skippedHeads(columns, heard) {
+  const anchors = [];
+  for (const [i, t] of heard.entries()) if (t !== null) anchors.push(i);
+  const gaps = [];
+  const steps = [];
+  for (let k = 1; k < anchors.length; k += 1) {
+    const [a, b] = [anchors[k - 1], anchors[k]];
+    const across = columns[b] - columns[a];
+    const took = heard[b] - heard[a];
+    if (across === 1 && took > 0) steps.push(took);
+    if (b - a > 1) gaps.push({ a, b, across, took });
+  }
+  const pace = middle(steps);
+  const out = new Set();
+  if (pace === null) return out;
+  for (const { a, b, across, took } of gaps) {
+    if (across < SKIP_COLUMNS || took >= across * pace * SKIP_PACE) continue;
+    for (let i = a + 1; i < b; i += 1) out.add(i);
+  }
+  return out;
+}
+
+// The sound agreed with the head's pitch to the semitone. A head priced through its clef alone carries 'unpriced'
+// whatever the aligner made of it (scan-view.js:alignByPitch), so that one is asked again here.
+function exact(span, head) {
+  if (span?.matchVerdict) return span.matchVerdict === 'match'; // the path says it itself, in the clef it read the head in
+  if (span?.verdict === 'match') return true;
+  return span?.verdict === 'unpriced' && Number.isFinite(head?.matchMidi) && span.midi === head.matchMidi;
+}
+
+// Which of the anchors stand in one forward order: the longest run of them whose times never go back.
+function inOneOrder(anchors, timeAt) {
+  const tails = [];
+  const before = new Map();
+  for (const k of anchors) {
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (timeAt(tails[m]) <= timeAt(k)) lo = m + 1; else hi = m;
+    }
+    before.set(k, lo ? tails[lo - 1] : null);
+    tails[lo] = k;
+  }
+  const out = new Set();
+  for (let k = tails.at(-1) ?? null; k !== null; k = before.get(k)) out.add(k);
+  return out;
+}
+
+// Puts the guesses back in order round the heads that were heard. A solid time is never moved.
+function keepOrder(rows, columns) {
+  const anchors = [...inOneOrder(
+    rows.flatMap((r, k) => (r && (r.own || !r.estimated) ? [k] : [])),
+    (k) => rows[k].start,
+  )].sort((a, b) => a - b);
+  const standing = new Set(anchors);
+  let passed = -1;      // the last anchor at or before this head
+  let soFar = -Infinity;
+  for (const [k, row] of rows.entries()) {
+    if (standing.has(k)) { passed += 1; soFar = Math.max(soFar, row.start); continue; }
+    if (!row?.estimated) continue;
+    const a = anchors[passed];
+    const b = anchors[passed + 1];
+    const from = a === undefined ? -Infinity : rows[a].start;
+    const to = b === undefined ? Infinity : rows[b].start;
+    if (row.start < from || row.start > to) {
+      if (a === undefined) row.start = to;
+      else if (b === undefined) row.start = from;
+      else {
+        const across = columns[b] - columns[a];
+        row.start = from + (across > 0 ? (columns[k] - columns[a]) / across : 0) * (to - from);
+      }
+    }
+    row.start = Math.max(soFar, row.start);
+    soFar = row.start;
+  }
+}
+
+/**
+ * The question as plain data: what a worker can be handed, and what tells two askings of the same take apart.
+ * @param {object[]} heads  headsOf(layout)
+ * @param {object} bridge   syncTake(...)
+ * @param {object} [pairing] pairNotes(...), asked only for its `passes`
+ */
+export function packClicks({ heads, bridge, pairing, options } = {}) {
+  const aligned = ALIGNERS.includes(options?.aligner) && options.audio?.samples;
+  // with an aligner that listens, each pass also carries the pitch the pairing took each of its heads for (`midis`,
+  // scan-match.js: another clef than the page's where the sound said so); the old estimate does not use it
+  const passes = bridge?.placed && pairing?.passes?.length
+    ? pairing.passes.map(({ from, to, midis }) => ({
+      from, to, ...(aligned && Array.isArray(midis) ? { midis: midis.map((m) => (Number.isFinite(m) ? m : null)) } : {}),
+    }))
+    : null;
+  return {
+    heads: (heads ?? []).map(({ page, staff, x, space, aspect, matchMidi, midi }) => ({
+      page, staff, x, space, aspect, matchMidi, ...(aligned ? { midi: Number.isFinite(midi) ? midi : null } : {}),
+    })),
+    spans: bridge?.placed
+      ? bridge.spans.map((s) => ({
+        headIndex: s.headIndex, start: s.start, verdict: s.verdict ?? null, midi: s.played?.midi ?? null,
+        ...(passes ? { pass: s.pass ?? 0, matchVerdict: s.matchVerdict ?? null } : {}),
+      }))
+      : [],
+    ...(passes ? { passes } : {}),
+    // OPTION (scan-aligner, aligner-option.js): the take's audio and what was heard go along. Without it the pack is as it was.
+    ...(aligned ? {
+      options: {
+        ...options,
+        heard: (options.heard ?? []).filter((n) => Number.isFinite(n?.midi) && Number.isFinite(n?.start))
+          .map(({ midi, start, end }) => ({ midi, start, end: end ?? start })),
+        placed: !!bridge?.placed,
+        shift: pairing?.octaveShift ?? 0,
+      },
+    } : {}),
+  };
+}
+
+// The heads in the order they were played: `{ at, pass }`. One pass from the first head heard to the last where the
+// pairing has no passes.
+function unrolled({ spans, passes }) {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const s of spans) {
+    lo = Math.min(lo, s.headIndex);
+    hi = Math.max(hi, s.headIndex);
+  }
+  const list = [];
+  for (const [pass, { from, to }] of (passes ?? [{ from: lo, to: hi }]).entries()) {
+    for (let at = from; at <= to; at += 1) list.push({ at, pass });
+  }
+  return list;
+}
+
+/** @returns {Array<{start:number, estimated:boolean, times?:Array<{start:number, estimated:boolean}>}|null>} one per head; `times` where there are several */
+export function clicksOfPack({ heads, spans, passes, options }) {
+  if (options?.aligner === 'jumps' && options.audio?.samples) return jumpsOfPack({ heads, spans, passes, options });
+  const out = heads.map(() => null);
+  if (!spans.length) return out;
+  const key = (pass, at) => `${passes ? pass ?? 0 : 0}|${at}`;
+  // The first time each head sounded in a pass: the spans are in playing order.
+  const first = new Map();
+  for (const s of spans) if (!first.has(key(s.pass, s.headIndex))) first.set(key(s.pass, s.headIndex), s);
+  const list = unrolled({ spans, passes });
+  const part = list.map(({ at, pass }) => ({ ...heads[at], pass })); // a head played twice is two of these
+  const columns = columnsOf(part);
+  const heard = list.map(({ at, pass }) => first.get(key(pass, at)) ?? null);
+  const skipped = skippedHeads(columns, heard.map((s) => s?.start ?? null));
+  const at = new Map(part.map((head, k) => [head, k]));
+  const timeOf = (head) => {
+    const s = heard[at.get(head)];
+    return s && s.matchVerdict ? { ...s, verdict: s.matchVerdict } : s;
+  };
+  const hybrid = options?.aligner === 'hybrid' && !!options.audio?.samples;
+  const baseline = hybrid ? clickTimesOf({ bridge: { timeOf }, heads: part, positions: columns }) : null;
+  const clicks = hybrid
+    ? hybridOf({ timeOf, part, columns, options, taken: list.map(({ at, pass }) => takenAt(passes, pass, at)), old: baseline })
+    : clickTimesOf({ bridge: { timeOf }, heads: part, positions: columns });
+  const sounds = hybrid ? soundsOf(options.heard) : null;
+  const rows = clicks.map((click, k) => {
+    if (!Number.isFinite(click?.start) || skipped.has(k)) return null;
+    if (hybrid) {
+      const kept = keptSound({ click, span: heard[k], head: part[k], base: baseline[k], sounds, keep: options.keep ?? KEEP });
+      if (kept) return { start: kept.start, estimated: kept.estimated, own: true };
+    }
+    // NOT UNDER THE HYBRID (`own`, default off there): it re-places a heard note on purpose where the audio does not confirm
+    // the sound's start, and giving the sound back undid it (design e2e, 2217+2220 vector: right note 80.0 with, 85.9 without)
+    const own = (options?.own ?? !hybrid) && !!click.estimated && exact(heard[k], part[k]);
+    return { start: own ? heard[k].start : click.start, estimated: !!click.estimated, own };
+  });
+  if (hybrid && (options.keep ?? KEEP).split('+').includes('repeat')) {
+    repeatsKept(rows.map((row, k) => (row && exact(heard[k], part[k]) ? heard[k] : null)), rows, sounds, (k) => 'sure' in clicks[k] && rows[k].estimated && !rows[k].own,
+      (k) => ({ start: heard[k].start, estimated: !!baseline[k]?.estimated, own: true }));
+  }
+  if (hybrid && (options.keep ?? KEEP).split('+').includes('sound')) {
+    ownSoundReached(rows.map((row, k) => (row && 'sure' in clicks[k] && row.estimated && !row.own && exact(heard[k], part[k]) ? heard[k] : null)), rows, sounds,
+      (k) => ({ start: heard[k].start, estimated: !!baseline[k]?.estimated, own: true }), options.reach);
+  }
+  if (hybrid && (options.keep ?? KEEP).split('+').includes('late')) {
+    ownSoundReached(rows.map((row, k) => (row && 'sure' in clicks[k] && row.estimated && !row.own && exact(heard[k], part[k]) ? heard[k] : null)), rows, sounds,
+      (k) => ({ start: heard[k].start, estimated: !!baseline[k]?.estimated, own: true }), options.reach, 'late');
+  }
+  if (hybrid && (options.keep ?? KEEP).split('+').includes('clash')) {
+    unclashed(rows.map((row, k) => (row && 'sure' in clicks[k] && row.estimated && !row.own && exact(heard[k], part[k]) ? heard[k] : null)), rows, sounds,
+      (k) => ({ start: heard[k].start, estimated: !!baseline[k]?.estimated, own: true }));
+  }
+  if (hybrid) beforeFirstFrame(heard, rows);
+  keepOrder(rows, columns);
+  if (hybrid && (options.keep ?? KEEP).split('+').includes('reach')) {
+    reachingOwn(rows.map((row, k) => (row && row.estimated && Number.isFinite(heard[k]?.start) ? heard[k] : null)), rows, sounds, options.reach,
+      rows.map((row, k) => !!row && (exact(heard[k], part[k]) || (Number.isFinite(part[k].midi) ? false : 'estimated'))));
+  }
+  const times = new Map();
+  for (const [k, row] of rows.entries()) {
+    if (!row) continue;
+    const h = list[k].at;
+    if (!times.has(h)) times.set(h, []);
+    times.get(h).push({ start: row.start, estimated: row.estimated, ...(Number.isFinite(row.toward) ? { toward: row.toward } : {}) });
+  }
+  for (const [h, all] of times) {
+    out[h] = { ...all[0], ...(all.length > 1 ? { times: all } : {}) };
+  }
+  return out;
+}
+
+/** The answer, here and now. A page asks through ui/scan-times.js, which does not hold up the hand. */
+export const scanClicks = (take) => clicksOfPack(packClicks(take));
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// THE ALIGNER CHOICE ON A SCANNED PAGE (option `scan-aligner`, aligner-option.js; 'old' is everything above; the default is 'hybrid').
+//
+// The page gives pitch order and printed columns, nothing else: a column of heads is one step of time, as above. What a
+// head may sound at, for an aligner that listens to the audio:
+//   - a SURE name (`midi`: clef, the page's agreed key and the bar's accidentals all read) is that pitch;
+//   - an ESTIMATED one (`matchMidi` without `midi`: the clef alone, no key) is that pitch, or with names 'wild' that pitch or a
+//     semitone either side of it (an unread key signature moves a degree by a semitone; the path takes the best of the three,
+//     as it takes the best of a chord's pitches). names 'sure' leaves estimated heads out of the score. names 'heard' (the
+//     app's choice, aligner-option.js) asks an estimated head also at the pitch of the sound the pairing put on it, where that
+//     is a semitone or two away, and at the page's own name where the pairing took the head for another.
+//   - where the path pairing placed the take, a head is asked first at the pitch the pairing TOOK it for (its `midis`: the
+//     staff read in another clef where the sound said so), as clickTimesOfPasses does; `taken: false` turns that off.
+// MEASURED (design e2e 2217-2222, pairing path, right note of sure heads, vector / photo): app reader: today's press 72.9 /
+// 69.7, hybrid 85.0 / 82.0, jumps 80.4 / 78.5, jumps 'heard' 83.7 / 78.8; strip reader: press 77.0 / 77.7, hybrid 90.4 /
+// 91.3, jumps 91.6 / 92.3. Before the pairing's pitches were used, the app reader's 2219 photo was 54.4 under jumps.
+// A head with no pitch at all is not in the score: it gets no time from the audio.
+// SOLID AND DOTTED UNDER THE OPTION (design e2e, app reader vector, sure heads given a time; tools/e2e-click.mjs prints it):
+// today's press marks 1369 solid, right 85.8%, and 1587 dotted, right 64.7%; the hybrid 678 solid, right 94.7%, and 2278
+// dotted, right 84.5%; jumps 696 / 94.5% and 2267 / 82.4%. A solid time is always a heard sound's start, so only a solid
+// head's ring can take a colour (note-verdict.js pressSound): under either option half as many rings can, and those are
+// right more often. (The 73% above was measured on an older bench; here today's solid heads are right 85.8%.)
+const ALIGNERS = ['hybrid', 'jumps'];
+
+// The pitch the pairing took the head at `at` for in pass `pass` (scan-match.js `midis`), or null.
+function takenAt(passes, pass, at) {
+  const p = passes?.[pass ?? 0];
+  const m = p?.midis?.[at - p.from];
+  return Number.isFinite(m) ? m : null;
+}
+
+// The pitch a head is asked at, or null; and its other pitches for 'wild'. `taken`: the pitch the pairing took it for,
+// which wins over the page's own name where there is one (the path read that staff in another clef because the sound said
+// so); names 'sure' still asks only heads whose name was read.
+function pitchOfHead(head, names, shift, taken = null) {
+  if (Number.isFinite(head.midi)) return { midi: (Number.isFinite(taken) ? taken : head.midi) - shift, alts: null };
+  if (names === 'sure') return null;
+  const read = Number.isFinite(taken) ? taken : head.matchMidi;
+  if (!Number.isFinite(read)) return null;
+  const midi = read - shift;
+  return { midi, alts: names === 'wild' ? [midi - 1, midi + 1] : null };
+}
+
+// The printed columns of a list of heads as score notes { midi, onsetBeats, durBeats } (one column = one beat).
+function notesOf(list, columns) {
+  return list.map((e, k) => {
+    let next = k + 1;
+    while (next < list.length && columns[next] === columns[k]) next += 1;
+    return { midi: e.midi, onsetBeats: columns[k], durBeats: next < list.length ? columns[next] - columns[k] : 1, ...(e.alts ? { alts: e.alts } : {}) };
+  });
+}
+
+// 'hybrid': the same line as the old estimate, and the notes it did not hear cleanly placed from the audio frame by frame
+// (gap-path.js), on the heads that have a pitch; a head with none keeps the old estimate.
+function hybridOf({ timeOf, part, columns, options, taken, old: given }) {
+  const old = [...(given ?? clickTimesOf({ bridge: { timeOf }, heads: part, positions: columns }))];
+  const shift = options.shift ?? 0;
+  const usable = [];
+  part.forEach((head, k) => {
+    const p = pitchOfHead(head, options.names === 'sure' ? 'sure' : 'clef', shift, options.taken === false ? null : taken[k]);
+    if (p) usable.push({ k, midi: p.midi });
+  });
+  if (usable.length < 2) return old;
+  const positions = usable.map(({ k }) => columns[k]);
+  const notes = notesOf(usable, positions);
+  const evidence = options.evidenceOf?.([...new Set(notes.map((n) => n.midi))].sort((a, b) => a - b));
+  const solved = clickTimesOf({
+    bridge: { timeOf }, heads: usable.map(({ k }) => part[k]), positions,
+    options: { aligner: 'hybrid', audio: options.audio, notes, hybrid: options.hybrid, ...(evidence ? { evidence } : {}) },
+  });
+  usable.forEach(({ k }, j) => { old[k] = solved[j]; });
+  return old;
+}
+
+// WHERE THE HYBRID AND THE PAIRING DISAGREE ABOUT A HEAD THE PAIRING HEARD AT ITS EXACT PITCH (`keep`; scan-times REPORT,
+// fixer's section). The gap path re-solves every head whose sound it could not confirm from the frames, and a note repeated
+// at one pitch shows no rise at 186 ms: on a clean take of five B3s in a row it put four of them ~90 ms early, inside the B3
+// before, as guesses, so the press played the wrong sound and the ring had no verdict (tools/scan-review-check.mjs with
+// SCAN_ALIGNER=hybrid or jumps: 4 checks failed). The rules, each on a head the pairing heard at its exact pitch and the
+// audio moved (a guess); combined with '+', 'none' is the hybrid as it was:
+//   'repeat' (default) A repeated note the segmenter heard as separate sounds (repeatsKept below): the pairing's sound.
+//            Design e2e 2217-2222, both readers, five page kinds: no sure head changes right or wrong against 'none'.
+//   'reach'  (default) THE RINGS. A guess just BEFORE its own sound, within half a frame, keeps its time and tells the ring
+//            the sound it plays into (`toward`, reachingOwn below). The review of 9694fc9 showed 'repeat' fixed one
+//            instance only: on clean tones at 0.1-0.4 s a note, 1-6 of 24 rings had no verdict (today's press 0). On REAL
+//            takes it is the bigger fault: of the rings on sure heads (design e2e, app reader vector, tools/e2e-click.mjs
+//            "rings") today's press gives 75.8% a sound to be judged on, the hybrid 45.9%; with 'reach' 61.4%, and those
+//            sounds are the true note 85.2% of the time (today's press 78.4%). Right note and within 100 ms do not move (no
+//            time moves); strips vector 48.8 -> 66.6%. Jumps: 45.2 -> 51.2%.
+//   'sound'  the same guesses MOVED to the sound's start (either side): as many rings judged, within 100 ms 73.7 -> 69.1
+//            (app reader vector; strips 82.1 -> 76.7): the segmenter's starts are late. Not the default.
+//   'late'   the far side of 'sound': a guess past the END of its own short sound, in silence, within the reach of its
+//            start, goes to that start. It clears the last ring of the 0.1 s take and of the browser check's fast take (the
+//            first note, 93 ms late, in the gap after its 90 ms sound). NOT THE DEFAULT: on real takes it cost right note on
+//            12 per-take sets of 60 (-0.2 to -0.5; 2220 strips vector 74.4 -> 73.9) and gained on one (+0.2): a short sound
+//            followed by silence is mostly a blip before the note, which begins where the audio said (as 'clash').
+//            Without the silence test the same sets.
+//   'near'   the audio's time inside its own sound and within NEAR of its start: the press goes to the sound's start,
+//            solid. Measured: 60% more solid heads (app reader vector 678 -> 1081), each right a little less often
+//            (94.7 -> 93.8%), the dotted ones less (84.5 -> 82.5%), within 100 ms 73.7 -> 72.5. Not the default.
+//   'agree'  ... anywhere inside its own sound: right note 85.0 -> 80.8 (app reader vector): the second of a repeated note the
+//            segmenter MERGED sits inside the first one's sound, and the audio had it right. Dead end.
+//   'next'   the audio's time inside the sound just before or after its own at the same pitch: today's press. -0.2 to -0.9.
+//   'clash'  ... where another head's press is in that sound too (unclashed below): -0.4 to -0.7; all 28 changed heads on
+//            vector+raster were right before and wrong after (sounds under 0.1 s: the segmenter had split one note). Dead end.
+const KEEP = 'repeat+reach';
+const SAME_SOUND = 1e-3;
+const NEAR = 0.05;
+function soundsOf(heard) {
+  return (heard ?? []).filter((n) => Number.isFinite(n?.start) && Number.isFinite(n?.end)).sort((a, b) => a.start - b.start);
+}
+function keptSound({ click, span, head, base, sounds, keep }) {
+  if (!keep || keep === 'none' || !click?.estimated || !span || !Number.isFinite(span.start) || !exact(span, head)) return null;
+  if (!('sure' in click)) return null; // placed by the line, not from the audio: the old rules hold
+  const rules = new Set(keep.split('+'));
+  const own = sounds.find((n) => Math.abs(n.start - span.start) < SAME_SOUND);
+  const end = own ? Math.max(own.end, span.start + SAME_SOUND) : span.start + SAME_SOUND;
+  const t = click.start;
+  const both = { start: span.start, estimated: false, own: true, rule: 'agree' };
+  if (rules.has('agree') && t >= span.start - SAME_SOUND && t < end) return both;
+  if (rules.has('near') && Math.abs(t - span.start) <= NEAR && t < end) return both;
+  const k = own ? sounds.indexOf(own) : -1;
+  const inside = (n) => n && n !== own && t >= n.start - SAME_SOUND && t < n.end;
+  const next = [sounds[k - 1], sounds[k + 1]].filter((n) => k >= 0 && n && n.midi === own.midi);
+  if (rules.has('next') && next.some(inside)) return { start: span.start, estimated: !!base?.estimated, own: true, rule: 'today' };
+  return null;
+}
+
+// 'repeat': A NOTE REPEATED AT ONE PITCH, HEARD AS SEPARATE SOUNDS. Two heads one after the other that the pairing heard,
+// each at its exact pitch, on two heard sounds of that pitch one after the other, each at least MIN_SOUND long; the first
+// head's press is in its sound (from NEAR before its start: the attack snap moves it a little); the second's is a guess from the audio that falls inside the FIRST sound. The
+// frames cannot see where a repeated pitch starts again (no rise), the segmenter could (it heard two sounds), so the second
+// head keeps its own sound. Forward, so a run of them goes back one after the other. Not a rule on fragments: a sound under
+// MIN_SOUND is where the segmenter split one note, and there the audio's time was the right one (design e2e, the 'clash'
+// rule that had no length or neighbour test lost 28 sure heads on 2217-2222 vector+raster and gained none).
+// `spans[k]`: the pairing's exact sound of row k or null; `guess(k)`: row k is a time from the audio that may go back.
+const MIN_SOUND = 0.1;
+function repeatsKept(spans, rows, sounds, guess, back) {
+  const soundAt = (span) => (span ? sounds.findIndex((n) => Math.abs(n.start - span.start) < SAME_SOUND) : -1);
+  for (let k = 1; k < rows.length; k += 1) {
+    if (!rows[k] || !rows[k - 1] || !guess(k)) continue;
+    const i = soundAt(spans[k]);
+    const j = soundAt(spans[k - 1]);
+    if (i < 1 || j !== i - 1) continue;
+    const [a, b] = [sounds[j], sounds[i]];
+    if (a.midi !== b.midi || a.end - a.start < MIN_SOUND || b.end - b.start < MIN_SOUND || a.end > b.start + SAME_SOUND) continue;
+    if (!(rows[k - 1].start >= a.start - NEAR && rows[k - 1].start < a.end && rows[k - 1].start <= rows[k].start)) continue;
+    // …or a little INTO its own sound: the repeats option (gap-path.js `repeats`, on in every scan route since wave 4) puts a
+    // repeated note on its re-attack, a few ms after the segmenter's start of the same sound (the trace's window is two
+    // periods long: 8 ms on the browser check's B3s). Two readings of one re-attack that agree are not a guess; before this
+    // the rule missed them, so a repeat the segmenter heard as its own sound was pressed as a guess and its ring said
+    // 'place a guess' instead of judging the note (scan-review-check: 'not judged, and why', ring 11, after 6649944).
+    if (rows[k].start >= a.start - SAME_SOUND && rows[k].start < b.start + NEAR) rows[k] = back(k);
+  }
+}
+
+// 'sound': A GUESS FROM THE AUDIO JUST OUTSIDE THE HEAD'S OWN SOUND. The gap path places a note on 186 ms frames, so the
+// most its time can be out is half a frame (attack-snap.js BOUNDS, the same reach): a time that close to the sound the
+// pairing heard this head at, at its exact pitch, but outside it, is that sound placed off by the frame and not another
+// note. It goes to the sound's start (today's press for it). Without this a press on a clean take played silence or the
+// tail of the note before (the review of 9694fc9: tools/zz-rev-repeat at 0.08-0.4 s a note, 1-14 of 24 rings with no
+// verdict, against 0 for today's press; heads that were not repeats 4-9 ms early in the gap before their sound, repeats
+// shorter than MIN_SOUND inside the sound before). A guess INSIDE its own sound is left where the audio put it ('agree'
+// above, a dead end), and so is one further off than the frame could be out.
+// `spans[k]`: the pairing's exact sound of row k where row k is a guess from the audio, else null.
+// 'late' is the same rule on the far side only: a guess past the END of its own sound and within the reach of its start
+// (a sound shorter than the reach), which a press would miss altogether.
+const REACH = 0.186 / 2;
+function ownSoundReached(spans, rows, sounds, back, reach = REACH, side = 'both') {
+  for (const [k, span] of spans.entries()) {
+    if (!span || !rows[k] || !Number.isFinite(span.start)) continue;
+    const own = sounds.find((n) => Math.abs(n.start - span.start) < SAME_SOUND);
+    const end = own ? Math.max(own.end, span.start + SAME_SOUND) : span.start + SAME_SOUND;
+    const t = rows[k].start;
+    if (t >= span.start - SAME_SOUND && t < end) continue;
+    // 'late': past the end of its own sound and in SILENCE, where a press plays nothing until the next note begins
+    if (side === 'late' && (t < end || sounds.some((n) => t >= n.start - SAME_SOUND && t < n.end))) continue;
+    if (Math.abs(t - span.start) <= (reach ?? REACH)) rows[k] = back(k);
+  }
+}
+
+// 'reach' THE TIME STAYS, THE RING IS TOLD WHICH SOUND THE PRESS ARRIVES AT. A guess from the audio a little BEFORE the
+// sound the pairing heard its head at (exact pitch), by no more than the frame could be out, plays that sound within the
+// reach: its row carries `toward` = that sound's start, and note-verdict.js pressSound takes the paired sound as the one the
+// press goes to (unsure: a wrong note may say so, the cents are not judged). Moving the TIME there instead ('sound' above)
+// gave the same rings a verdict and cost real takes 4-6 points within 100 ms (the segmenter's starts are late), so here
+// nothing moves. Run after the order rule, on the final times.
+// …AND A HEAD WHOSE NAME THE READER ONLY ESTIMATED (`exactly[k]` 'estimated': no sure `midi`, the clef alone, a key not read)
+// that the pairing heard at another pitch is reached the same way where its paired sound is the NEXT sound to begin after
+// the press, so the press plays into nothing else first. Its ring can only say grey 'the name on the page is a guess'
+// (note-verdict.js judgeNote), never wrong or a colour. Before this only heads heard at their exact pitch were, and on the
+// app's reader (names from the clef alone: 7% of heads exact) a guess 0-93 ms before its own sound had no ring where
+// today's press, at the sound's start, had one: design e2e 2217-2222, app reader, of the rings the hybrid gave a time
+// 61.4% (vector) could be judged against 75.8% for today's press, and 798 of the 1024 without were pressed on the right
+// note (wave 4 scan-aligner REPORT). No time moves. NOT for a SURE name heard at another pitch (`exactly[k]` false): that is
+// a real disagreement, and judging the paired sound put a wrong / near / 8ve mark on 168 more heads read at their true
+// pitch on the strip reader's vector pages (130 -> 298; today's press 151). Without the next-to-begin test, or with a
+// reach of a whole frame, the rings reached were the true note less often (88% and 79% against 91%): not taken.
+// `exactly` absent (the path with jumps): exact heads only, as before.
+function reachingOwn(spans, rows, sounds, reach = REACH, exactly = null) {
+  for (const [k, span] of spans.entries()) {
+    const row = rows[k];
+    if (!span || !row || !Number.isFinite(span.start)) continue;
+    const t = row.start;
+    if (!(t < span.start - SAME_SOUND && span.start - t <= (reach ?? REACH))) continue;
+    if (exactly && exactly[k] !== true && !(exactly[k] === 'estimated' && nextToBegin(sounds, t, span.start))) continue;
+    row.toward = span.start;
+  }
+}
+// no heard sound begins from the press up to `start` (and the sounds are known at all)
+const nextToBegin = (sounds, t, start) => sounds?.length > 0
+  && !sounds.some((n) => n.start >= t - SAME_SOUND && n.start < start - SAME_SOUND);
+
+// THE FIRST HALF FRAME OF THE TAKE. The frames are 186 ms long and the first one is centred at half that (REACH), so the
+// audio cannot put a note earlier than 93 ms: a take whose first note starts at once (a recording begun on the note, the
+// browser check's fast take at 0.1 s a note) had that note placed at 93 ms, in the silence after its own 90 ms sound,
+// and a press there played the next note (scan-review-check: 'a fast take: every ring answers', ring 0, failing under
+// the hybrid; the clean-tone unit test's one allowed ring). A guess at or before the first frame's centre whose paired
+// sound began earlier is that sound: its start, still a guess. Nowhere else does a time move. Real design takes start
+// later than this (0 heads changed, design e2e).
+// THE PATH WITH JUMPS TOO (jumpsOfPack, wave 4 scanfix): it became the default on pages the strip reader read (16a9194),
+// its frames are the gap path's, and the browser check's fast take lost ring 0 the same way (0.093 s, after its 0.09 s
+// sound). Heads with one time only; a head played more than once keeps its times.
+function beforeFirstFrame(heard, rows) {
+  for (const [k, row] of rows.entries()) {
+    const span = heard[k];
+    if (!row?.estimated || !Number.isFinite(span?.start) || row.start > REACH + SAME_SOUND) continue;
+    if (span.start < row.start - SAME_SOUND) rows[k] = { ...row, start: span.start };
+  }
+}
+
+// 'clash': TWO HEADS ON ONE SOUND. A guess the audio put inside the sound just before (or after) the one the pairing heard
+// its head at, at the same pitch, where another head's press already sits in that sound, goes back to the pairing's sound.
+// The four B3s above: each re-solved head sat in the sound of the head before it. A head the gap path moved off a slip of
+// the pairing in a run of one pitch lands in a sound nobody else holds, and keeps the audio's time. Forward through the
+// rows for the sound before, backward for the sound after, so a run of them is put back one after the other.
+// `spans[k]`: the pairing's exact sound of row k where row k is a guess that may go back, else null.
+function unclashed(spans, rows, sounds, back) {
+  const holds = (n, j) => rows[j] && rows[j].start >= n.start - SAME_SOUND && rows[j].start < n.end;
+  const soundAt = (span) => sounds.findIndex((n) => Math.abs(n.start - span.start) < SAME_SOUND);
+  const pass = (order, step) => {
+    for (const k of order) {
+      const span = spans[k];
+      if (!span || !rows[k]) continue;
+      const i = soundAt(span);
+      const n = sounds[i + step];
+      if (i < 0 || !n || n.midi !== sounds[i].midi) continue;
+      if (!(rows[k].start >= n.start - SAME_SOUND && rows[k].start < n.end)) continue;
+      if (rows.some((_, j) => j !== k && holds(n, j))) { rows[k] = back(k); spans[k] = null; }
+    }
+  };
+  const ks = rows.map((_, k) => k);
+  pass(ks, -1);
+  pass(ks.reverse(), 1);
+}
+
+// THE ORDER RULE OF THE PRESS (keepOrder above), as far as a path that may go back allows it: a GUESS between two solid
+// heads of one staff that are themselves in order (no jump between them) is kept between them, and the guesses there do
+// not go back from one to the next. Solid times and heads played more than once are never moved; where the solid
+// neighbours go back (the path jumped there) nothing is touched. Without it the path's guesses went back along a row 0-4
+// times a take (app reader; the review of 9afcd14).
+export function guessesInOrder(out, heads) {
+  const cols = columnsOf(heads);
+  const single = (i) => out[i] && !out[i].times;
+  const sameStaff = (a, b) => heads[a].page === heads[b].page && heads[a].staff === heads[b].staff;
+  let p = null; // the last solid single head on this staff
+  for (let i = 0; i < heads.length; i += 1) {
+    if (p !== null && !sameStaff(p, i)) p = null;
+    if (!single(i)) { if (out[i]) p = null; continue; }
+    if (out[i].estimated) continue;
+    if (p !== null && out[p].start <= out[i].start) {
+      let soFar = out[p].start;
+      const [from, to] = [out[p].start, out[i].start];
+      const across = cols[i] - cols[p];
+      for (let k = p + 1; k < i; k += 1) {
+        if (!single(k)) continue;
+        const r = out[k];
+        if (r.start < from || r.start > to) r.start = from + (across > 0 ? (cols[k] - cols[p]) / across : 0) * (to - from);
+        r.start = Math.max(soFar, r.start);
+        soFar = r.start;
+      }
+    }
+    p = i;
+  }
+}
+
+// 'jumps': one path through the WHOLE page (jump-path.js), in printed order, which may begin and stop anywhere, go back
+// and skip: the page's other movements and phantom heads are notes nobody played, a repeat is a jump back. It gives a head
+// every time it was played (`times`, earliest first: the press goes to the first) and null to a head it does not believe
+// was played. WHO MAY REFUSE THE TAKE (`refuse`):
+//   'both'   (default) the pairing must have placed the take (pairNotes, 'old' or 'path') AND the path must believe it;
+//   'jumps'  the path's belief alone (a take the pairing refused is still asked);
+//   'either' the path's answer where it believes the take, else the old answer above where the pairing placed it.
+function jumpsOfPack(pack) {
+  const { heads, options } = pack;
+  const nothing = () => heads.map(() => null);
+  const refuse = options.refuse ?? 'both';
+  const placed = options.placed && pack.spans.length > 0;
+  const fallback = () => (refuse === 'either' && placed ? clicksOfPack({ ...pack, options: null }) : nothing());
+  if (refuse === 'both' && !placed) return nothing();
+  const shift = options.shift ?? 0;
+  // the pitch the pairing took each head for, first pass that reached it (where the pairing placed the take)
+  const taken = new Map();
+  if (placed && options.taken !== false) {
+    (pack.passes ?? []).forEach((p, pass) => {
+      for (let at = p.from; at <= p.to; at += 1) {
+        const m = takenAt(pack.passes, pass, at);
+        if (m !== null && !taken.has(at)) taken.set(at, m);
+      }
+    });
+  }
+  // names 'heard': an estimated head is also asked at the pitch of the sound the pairing put on it, where that is a
+  // semitone or two from its estimated name (an accidental or a key the reader did not read), and at the page's own name
+  // where the pairing took it for another; nothing for a head with a sure name, nor for one the pairing did not reach
+  const near = new Map();
+  if (options.names === 'heard' && placed) {
+    for (const s of pack.spans) {
+      if (!Number.isFinite(s.midi)) continue;
+      if (!near.has(s.headIndex)) near.set(s.headIndex, new Set());
+      near.get(s.headIndex).add(s.midi);
+    }
+  }
+  const list = [];
+  heads.forEach((head, i) => {
+    const p = pitchOfHead(head, options.names === 'heard' ? 'clef' : options.names ?? 'clef', shift, taken.get(i) ?? null);
+    if (!p) return;
+    if (options.names === 'heard' && !Number.isFinite(head.midi)) {
+      const alts = new Set();
+      for (const m of near.get(i) ?? []) if (m !== p.midi && Math.abs(m - p.midi) <= 2) alts.add(m);
+      if (Number.isFinite(head.matchMidi) && head.matchMidi - shift !== p.midi) alts.add(head.matchMidi - shift);
+      if (alts.size) p.alts = [...alts];
+    }
+    list.push({ i, ...p });
+  });
+  const heard = options.heard ?? [];
+  if (list.length < 2 || heard.length < 2) return fallback();
+  const columns = columnsOf(list.map(({ i }) => heads[i]));
+  let notes = notesOf(list, columns);
+  // a part written for another transposition (as the notation route does it): the path listens for what was played
+  const { offset } = estimateOffset(heard, notes, { nearMiss: true });
+  if (offset) notes = notes.map((n) => ({ ...n, midi: n.midi + offset, ...(n.alts ? { alts: n.alts.map((m) => m + offset) } : {}) }));
+  // what the press would say without the audio, where the pairing placed the take: the path's baseline for a whole take
+  // (where it did not: the estimate of the notation route, the take paired with these notes alone; with no baseline a take
+  // the path believes whole had no anchor and every head came back null)
+  const old = placed ? clicksOfPack({ ...pack, options: null }) : null;
+  const baseline = old
+    ? list.map(({ i }) => (old[i] ? { start: old[i].start, estimated: old[i].estimated } : { start: null, estimated: true }))
+    : estimateOf(heard, notes).map(({ start, estimated }) => ({ start: Number.isFinite(start) ? start : null, estimated }));
+  const pitches = [...new Set(notes.flatMap((n) => [n.midi, ...(n.alts ?? [])]))].sort((a, b) => a - b);
+  const evidence = options.evidenceOf?.(pitches);
+  const { clicks, stats } = jumpClicks({
+    samples: options.audio.samples, sampleRate: options.audio.sampleRate, notes, heard,
+    baseline, baselineOf: estimateOf, options: options.jumps, ...(evidence ? { evidence } : {}),
+  });
+  options.onStats?.({ ...stats, offset });
+  if (!clicks.some((c) => Number.isFinite(c.start))) return fallback();
+  const out = nothing();
+  // the hybrid's rules (KEEP above) on the path's guesses: 'repeat' (the default) below, 'next' / 'near' here, 'clash' after
+  const rules = (options.keep ?? KEEP).split('+').filter((r) => r === 'next' || r === 'near');
+  const keep = rules.length && placed ? soundsOf(options.heard) : null;
+  const spansOf = new Map();
+  if (keep) for (const s of pack.spans) if (exact(s, heads[s.headIndex])) (spansOf.get(s.headIndex) ?? spansOf.set(s.headIndex, []).get(s.headIndex)).push(s);
+  const kept = (i, t) => {
+    if (!t.estimated || !keep) return t;
+    for (const span of spansOf.get(i) ?? []) {
+      const back = keptSound({ click: { start: t.start, estimated: true, sure: null }, span, head: heads[i], base: null, sounds: keep, keep: rules.join('+') });
+      if (back) return { start: back.start, estimated: back.rule === 'agree' ? false : !(old?.[i] && !old[i].estimated && Math.abs(old[i].start - span.start) < SAME_SOUND) };
+    }
+    return t;
+  };
+  list.forEach(({ i }, k) => {
+    const c = clicks[k];
+    if (!Number.isFinite(c.start)) return;
+    const all = (c.playings?.length ? c.playings : [{ start: c.start, estimated: !!c.estimated }]).map((t) => kept(i, t));
+    out[i] = { start: all[0].start, estimated: all[0].estimated, ...(all.length > 1 ? { times: all } : {}) };
+  });
+  if (placed && (options.keep ?? KEEP).split('+').includes('repeat')) {
+    const firstSpan = (i) => pack.spans.find((sp) => sp.headIndex === i && exact(sp, heads[i])) ?? null;
+    const one = out.map((c) => (c && !c.times ? c : null));
+    repeatsKept(one.map((c, i) => (c ? firstSpan(i) : null)), one, soundsOf(options.heard), (i) => one[i].estimated, (i) => {
+      const span = firstSpan(i);
+      return { start: span.start, estimated: !(old?.[i] && !old[i].estimated && Math.abs(old[i].start - span.start) < SAME_SOUND) };
+    });
+    one.forEach((c, i) => { if (c) out[i] = c; });
+  }
+  if (placed && (options.keep ?? KEEP).split('+').includes('sound')) {
+    const firstSpan = (i) => pack.spans.find((sp) => sp.headIndex === i && exact(sp, heads[i])) ?? null;
+    const one = out.map((c) => (c && !c.times ? c : null));
+    ownSoundReached(one.map((c, i) => (c?.estimated ? firstSpan(i) : null)), one, soundsOf(options.heard), (i) => {
+      const span = firstSpan(i);
+      return { start: span.start, estimated: !(old?.[i] && !old[i].estimated && Math.abs(old[i].start - span.start) < SAME_SOUND) };
+    }, options.reach);
+    one.forEach((c, i) => { if (c) out[i] = c; });
+  }
+  if (placed && (options.keep ?? KEEP).split('+').includes('late')) {
+    const firstSpan = (i) => pack.spans.find((sp) => sp.headIndex === i && exact(sp, heads[i])) ?? null;
+    const one = out.map((c) => (c && !c.times ? c : null));
+    ownSoundReached(one.map((c, i) => (c?.estimated ? firstSpan(i) : null)), one, soundsOf(options.heard), (i) => {
+      const span = firstSpan(i);
+      return { start: span.start, estimated: !(old?.[i] && !old[i].estimated && Math.abs(old[i].start - span.start) < SAME_SOUND) };
+    }, options.reach, 'late');
+    one.forEach((c, i) => { if (c) out[i] = c; });
+  }
+  if (placed && (options.keep ?? KEEP).split('+').includes('clash')) {
+    const one = out.map((c) => (c && !c.times ? c : null));
+    const firstSpan = (i) => (spansOf.get(i) ?? pack.spans.filter((s) => s.headIndex === i && exact(s, heads[i])))[0] ?? null;
+    unclashed(one.map((c, i) => (c?.estimated ? firstSpan(i) : null)), one, soundsOf(options.heard), (i) => {
+      const span = firstSpan(i);
+      return { start: span.start, estimated: !(old?.[i] && !old[i].estimated && Math.abs(old[i].start - span.start) < SAME_SOUND) };
+    });
+    one.forEach((c, i) => { if (c) out[i] = c; });
+  }
+  // the first half frame of the take, as under the hybrid (beforeFirstFrame): the path's frames are the same 186 ms
+  if (placed) {
+    const firstSpan = (i) => pack.spans.find((sp) => sp.headIndex === i) ?? null;
+    const one = out.map((c) => (c && !c.times ? c : null));
+    beforeFirstFrame(one.map((c, i) => (c ? firstSpan(i) : null)), one);
+    one.forEach((c, i) => { if (c) out[i] = c; });
+  }
+  if (options.order !== false) guessesInOrder(out, heads);
+  if (placed && (options.keep ?? KEEP).split('+').includes('reach')) {
+    const firstSpan = (i) => pack.spans.find((sp) => sp.headIndex === i && exact(sp, heads[i])) ?? null;
+    reachingOwn(out.map((c, i) => (c?.estimated && !c.times ? firstSpan(i) : null)), out, null, options.reach);
+  }
+  return out;
+}

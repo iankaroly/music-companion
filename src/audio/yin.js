@@ -3,7 +3,8 @@
 // candidate clears the threshold — silence, noise, or out-of-range input.
 export function yin(buffer, sampleRate, options = {}) {
   // Default range covers the full piano: A0 (27.5 Hz) to C8 (4186 Hz).
-  const { threshold = 0.1, minFreq = 26, maxFreq = 4500, nearBest = 0.03 } = options;
+  const { threshold = 0.1, minFreq = 26, maxFreq = 4500, nearBest = 0.03,
+    subRepairMargin = 0.2, subRepairCap = 0.4, subRepairReach = 0.04 } = options;
 
   const n = buffer.length;
   const w = Math.floor(n / 2); // integration window
@@ -68,6 +69,28 @@ export function yin(buffer, sampleRate, options = {}) {
           break;
         }
       }
+    }
+  }
+
+  // Step 4b: PREFER THE SHORTER PERIOD when it is nearly as good.
+  // On a bowed string the first dip below threshold is often NOT at the note's
+  // own period: the dip at 2T..5T is a touch deeper (ring-over of lower notes,
+  // bow noise, weak-fundamental timbre), so the rule above names f/k, 12, 19,
+  // 24 or 28 semitones down. If cmnd has a local minimum at tau/k (k = 5..2,
+  // within `subRepairReach` of that lag), no deeper than `subRepairCap` and no
+  // more than `subRepairMargin` above the chosen dip, the shorter period wins.
+  // It uses no label, score or tempo. subRepairMargin < 0 switches it off.
+  if (subRepairMargin >= 0) {
+    for (let k = 5; k >= 2; k--) {
+      const center = tau / k;
+      if (center < minLag + 2) continue;
+      const reach = Math.max(2, Math.round(center * subRepairReach));
+      let bl = -1, bv = 9;
+      for (let l = Math.round(center) - reach; l <= Math.round(center) + reach; l++) {
+        if (l < minLag + 1 || l >= maxLag) continue;
+        if (cmnd[l] <= cmnd[l - 1] && cmnd[l] <= cmnd[l + 1] && cmnd[l] < bv) { bv = cmnd[l]; bl = l; }
+      }
+      if (bl > 0 && bv <= subRepairCap && bv <= cmnd[tau] + subRepairMargin) { tau = bl; break; }
     }
   }
 

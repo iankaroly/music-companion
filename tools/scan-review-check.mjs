@@ -34,6 +34,25 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 
+// THE SCAN ALIGNER (aligner-option.js `scan-aligner`): `SCAN_ALIGNER=hybrid node tools/scan-review-check.mjs` runs the
+// whole check with the option on. The take is a tone made from its own notes (it was silence, which an aligner that listens
+// cannot be checked on) and the review is handed the recording, as main.js hands it. Unset: the app's default.
+if (process.env.SCAN_ALIGNER) await page.evaluateOnNewDocument((v) => localStorage.setItem('scan-aligner', v), process.env.SCAN_ALIGNER);
+// …and every question the press times are asked (ui/scan-times.js, a worker per take) is written down: which aligner it
+// asked and whether the audio went with it. The last check below holds every take with a pairing to the option.
+await page.evaluateOnNewDocument(() => {
+  const W = window.Worker;
+  window.__asked = [];
+  window.Worker = class extends W {
+    postMessage(m, ...rest) {
+      if (Array.isArray(m?.heads) && Array.isArray(m?.spans) && m.spans.length) {
+        window.__asked.push({ aligner: m.options?.aligner ?? 'old', samples: m.options?.audio?.samples?.length ?? 0 });
+      }
+      return super.postMessage(m, ...rest);
+    }
+  };
+});
+
 const results = [];
 const check = (name, pass, detail = '') => {
   results.push({ name, pass, detail });
@@ -70,12 +89,36 @@ const built = await page.evaluate(async ({ b64 }) => {
   }));
   const { saveRecording, setRecordingScore } = await import('/src/store/db.js');
   const seconds = Math.ceil(notes.at(-1).end) + 1;
+  // four harmonics a note, a 10 ms attack and a decay: something a listening aligner can hear (the review check of 9afcd14)
+  const toneOf = (list, secs) => {
+    const a = new Float32Array(44100 * secs);
+    for (const n of list) {
+      const f = n.frequency ?? 440 * 2 ** ((n.midi - 69) / 12);
+      const s0 = Math.floor(n.start * 44100); const s1 = Math.min(a.length, Math.floor(n.end * 44100));
+      for (let i = s0; i < s1; i++) {
+        const t = (i - s0) / 44100; let v = 0;
+        for (let h = 1; h <= 4; h++) v += Math.sin(2 * Math.PI * f * h * i / 44100) / h;
+        a[i] += 0.2 * Math.min(1, t / 0.01) * Math.exp(-t * 2) * v;
+      }
+    }
+    return a;
+  };
   const recId = await saveRecording({
     date: Date.now(), duration: seconds, sampleRate: 44100,
-    audio: new Float32Array(44100 * seconds), notes, readings, a4: 440,
+    audio: toneOf(notes, seconds), notes, readings, a4: 440,
   });
   await setRecordingScore(recId, scoreId);
   window.__written = written;
+  // EVERY TAKE BELOW IS HANDED ITS RECORDING TOO, a tone of its own notes, as main.js hands the review the recorder: with
+  // the scan aligner on, a take without audio falls back to the old press, and the coloured rings, the cents, the
+  // semitone question, the refusal and the cover page were checked on the old press under every choice (the review of
+  // 9694fc9: one request of five asked the option).
+  window.__recordingOf = async (list) => {
+    const { Recorder } = await import('/src/audio/recording.js');
+    const rec = new Recorder(44100);
+    rec.push(toneOf(list, Math.ceil(Math.max(...list.map((n) => n.end))) + 1));
+    return rec;
+  };
   return { scoreId, recId, notes: notes.length };
 }, { b64: font });
 
@@ -110,7 +153,7 @@ const review = await page.evaluate(async ({ scoreId, recId }) => {
   renderFreeReview(document, data.notes, rec, {
     readings: data.readings, a4: data.a4, recordingId: recId,
   });
-  await annotateTake(data.notes, { readings: data.readings, a4: data.a4, recordingId: recId });
+  await annotateTake(data.notes, { readings: data.readings, a4: data.a4, recordingId: recId, recording: rec });
   // The real flow: TAP the tab and let the app render it, exactly as a player
   // does. Calling renderScoreTab by hand here would hide whether the app's own
   // wiring reaches it — and the pages are read at this moment, which takes a
@@ -137,6 +180,13 @@ const review = await page.evaluate(async ({ scoreId, recId }) => {
   // passed this check for the wrong reason in both directions.
   const readerEl = document.querySelector('#reader');
   const readerOpen = !!readerEl && !readerEl.hidden;
+  // A ring's colour is the verdict on the sound a PRESS plays (note-verdict.js), and the press times come from a
+  // worker a moment after the rings are drawn (scan-times.js): waited for, up to five seconds.
+  for (let i = 0; i < 50; i += 1) {
+    const all = [...document.querySelectorAll('#score-stage .scan-note')];
+    if (all.length && all.every((n) => n.dataset.tone)) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
   const notes = [...document.querySelectorAll('#score-stage .scan-note')];
   const onShownPage = notes.filter((n) => !n.closest('.scan-page')?.hidden);
   const dock = document.querySelector('#score-dock');
@@ -145,13 +195,14 @@ const review = await page.evaluate(async ({ scoreId, recId }) => {
     pagesShown: document.querySelectorAll('#score-stage .scan-page').length,
     canvasWide: document.querySelector('#score-stage .scan-page canvas')?.width ?? 0,
     notes: notes.length,
-    // A note has to be big enough to press with a finger.
+    // A ring has to be big enough to see.
     // …on the page being SHOWN. The review turns pages now rather than
     // stacking them (scan-view.js), and a mark on a page nobody is looking at
     // has no box at all — measuring it says 0 and means nothing.
     smallest: onShownPage.length
       ? Math.round(Math.min(...onShownPage.map((n) => n.getBoundingClientRect().width))) : 0,
     tones: [...new Set(notes.map((n) => n.dataset.tone))].sort(),
+    untoned: notes.map((n, i) => (n.dataset.tone ? null : i)).filter((i) => i !== null),
     dockHas: dock ? [...dock.children].map((c) => c.id) : [],
     summary: document.querySelector('#score-tab-summary')?.textContent ?? '',
 
@@ -181,12 +232,17 @@ check('recording against a scan does NOT throw you into the full-screen reader',
 check('the photograph is in the review, drawn from the real pages',
   review.pagesShown >= 1 && review.canvasWide > 300,
   `${review.pagesShown} pages shown, canvas ${review.canvasWide}px`);
-check('every note played is a live control on the page',
-  review.notes === 50, `${review.notes} clickable notes for 50 played`);
-check('and each is big enough for a finger', review.smallest >= 22,
+check('every note played has its ring on the page',
+  review.notes === 50, `${review.notes} rings for 50 played`);
+// The ring is a mark; the finger-sized target is the page's own hit test (note-press.js), measured in
+// `npm run sync:e2e -- --shipped`.
+check('and each is big enough to see', review.smallest >= 11,
   `smallest ${review.smallest}px`);
-check('they are coloured by how the note landed',
-  review.tones.length > 1, `tones: ${review.tones.join(', ')}`);
+// THE TAKE HERE IS 0.18 s A NOTE IN THE BASS CLEF, one reading each: under the cents bench's gate (note-verdict.js)
+// none of it can be read to the cent (80 periods of C3 is 612 ms), so every ring answers and every one is grey. The
+// colours themselves are checked on a take of long, steady notes further down ("a take that can be judged").
+check('every ring answers once the press times are in, and none of this short take is judged to the cent',
+  review.tones.length === 1 && review.tones[0] === 'grey', `tones: ${review.tones.join(', ') || 'none'}${review.untoned.length ? `; no tone on rings ${review.untoned.join(',')}` : ''}`);
 check('the transport and the zoomed graph are under it',
   review.dockHas.includes('playback-controls') && review.dockHas.includes('note-zoom'),
   `dock: ${review.dockHas.join(', ')}`);
@@ -399,35 +455,31 @@ if (barsOn) {
 const random = await page.evaluate(async () => {
   const notes = window.__takeNotes ?? [];
   const rings = [...document.querySelectorAll('#score-stage .scan-note')];
-  // The app's own rule, imported rather than copied: `intonationHue` reads the
-  // tolerance the player set, so a threshold typed in here would be a second
-  // idea of "in tune" that drifts the moment somebody changes it.
-  const { intonationHue } = await import('/src/ui/chart-utils.js');
+  const { midiToName } = await import('/src/analysis/note-utils.js');
   const rows = [];
   for (const i of [3, 11, 23, 40]) {
     const ring = rings[i];
-    const want = Math.round(notes[i]?.cents ?? 0);
     rows.push({
       i,
       title: ring?.title ?? '',
       label: ring?.getAttribute('aria-label') ?? '',
       tone: ring?.dataset.tone ?? '',
-      wantCents: `${want > 0 ? '+' : ''}${want}¢`,
-      wantTone: intonationHue(want),
+      // the take is played from the written pitches, so the printed name is the played one
+      wantName: Number.isFinite(notes[i]?.midi) ? midiToName(notes[i].midi) : '?',
     });
   }
   return { rings: rings.length, rows };
 });
-const readsRight = random.rows.filter((r) => r.title === r.wantCents);
-const colouredRight = random.rows.filter((r) => r.tone === r.wantTone);
-check('a note picked out of the middle of the take shows its own reading',
-  readsRight.length === random.rows.length,
-  random.rows.map((r) => `${r.i}→"${r.title}" (want ${r.wantCents})`).join(' | '));
-check('sharp or flat is said in colour too, not only in numbers',
-  colouredRight.length === random.rows.length,
-  random.rows.map((r) => `${r.i}→${r.tone || '""'} (want ${r.wantTone})`).join(' | '));
+// A RING CARRIES ITS OWN PRINTED NOTE, and says why it is not judged. It used to carry the played note's distance from
+// its nearest semitone (`+12¢`), which is not a reading of the printed note (cents bench, src-cases A).
+check('a note picked out of the middle of the take shows its own printed name',
+  random.rows.every((r) => r.title.startsWith(`${r.wantName} ·`)),
+  random.rows.map((r) => `${r.i}→"${r.title}" (want ${r.wantName})`).join(' | '));
+check('…and says it is not judged, and why, in grey',
+  random.rows.every((r) => r.tone === 'grey' && /not judged: too short to read/.test(r.title)),
+  random.rows.map((r) => `${r.i}→${r.tone || '""'}`).join(' | '));
 check('and the ring says it out loud for a screen reader',
-  random.rows.every((r) => /cents/.test(r.label)),
+  random.rows.every((r) => r.label.includes(r.wantName) && /not judged/.test(r.label)),
   random.rows.map((r) => `"${r.label}"`).join(' | '));
 
 // --- a take across the page break, and one longer than the part -------------
@@ -460,7 +512,7 @@ const across = await page.evaluate(async () => {
       time: n.start, frequency: n.frequency, confidence: 0.95, rms: 0.05,
       midi: n.midi, cents: n.cents,
     })),
-    a4: 440,
+    a4: 440, recording: await window.__recordingOf(notes),
   });
   await renderScoreTab();
   await new Promise((r) => setTimeout(r, 900));
@@ -475,7 +527,87 @@ check('a take of the whole part is marked on both its pages',
   across.pages.length === 2 && across.rings > 0,
   `${across.rings} rings for ${across.played} notes, on pages ${across.pages.join(', ')}`);
 
-const spread = await page.evaluate(async ({ scoreId }) => {
+// --- a FAST take: every ring still answers ------------------------------------
+//
+// The first take is at 0.2 s a note. At ten notes a second, a press the scan aligner puts a few tens of ms before its own
+// sound (the frames are 186 ms) found no sound and its ring had no verdict at all (the review of 9694fc9, on a clean tone).
+// The same fifty notes at 0.1 s: every ring has to answer, whatever it says.
+const fast = await page.evaluate(async () => {
+  const { annotateTake, renderScoreTab, clearSheet } = await import('/src/ui/score.js');
+  const { takeFromWritten } = await import('/src/fixtures/engraved-page.js');
+  clearSheet();
+  const written = window.__written ?? [];
+  const notes = takeFromWritten(written, { from: 0, count: 50, spacing: 0.1, sounding: 0.09, lead: 0 });
+  await annotateTake(notes, {
+    readings: notes.map((n) => ({ time: n.start, frequency: n.frequency, confidence: 0.95, rms: 0.05, midi: n.midi, cents: n.cents })),
+    a4: 440, recording: await window.__recordingOf(notes),
+  });
+  await renderScoreTab();
+  let rings = [];
+  for (let i = 0; i < 60; i += 1) {
+    rings = [...document.querySelectorAll('#score-stage .scan-note')];
+    if (rings.length && rings.every((n) => n.dataset.tone)) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return { rings: rings.length, untoned: rings.map((n, i) => (n.dataset.tone ? null : i)).filter((i) => i !== null) };
+});
+check('a fast take (0.1 s a note): every ring answers',
+  fast.rings >= 40 && fast.untoned.length === 0,
+  `${fast.rings} rings${fast.untoned.length ? `; no tone on rings ${fast.untoned.join(',')}` : ', all answer'}`);
+
+// --- a take that can be judged ----------------------------------------------
+//
+// Long, steady notes (1.1 s, readings every 10 ms, as the analyser gives them), so the cents bench's gate lets them
+// through: the colours are the distance from the PRINTED note. Note 5 is played 60 cents sharp of its printed pitch —
+// the segmenter calls it the next semitone, 40 flat, and the ring used to say "flat". On a page that was READ a
+// semitone is a question, not cents: it has to come back 'near'. Every coloured ring is compared with the played
+// note's own cents against its printed pitch, worked out here and not by the app.
+const judged = await page.evaluate(async () => {
+  const { annotateTake, renderScoreTab, clearSheet } = await import('/src/ui/score.js');
+  const { takeFromWritten } = await import('/src/fixtures/engraved-page.js');
+  const { intonationHue } = await import('/src/ui/chart-utils.js');
+  clearSheet();
+  const written = window.__written ?? [];
+  const notes = takeFromWritten(written, { from: 0, count: 24, spacing: 1.12, sounding: 1.1, lead: 0 })
+    .map((n, i) => (i === 5 ? { ...n, midi: n.midi + 1, cents: -40, frequency: 440 * 2 ** ((n.midi + 0.6 - 69) / 12) } : n));
+  const readings = [];
+  for (const n of notes) for (let t = n.start; t <= n.end; t += 0.01) readings.push({ time: t, frequency: n.frequency, confidence: 0.95, rms: 0.05 });
+  await annotateTake(notes, { readings, a4: 440, recording: await window.__recordingOf(notes) });
+  await renderScoreTab();
+  for (let i = 0; i < 50; i += 1) {
+    const all = [...document.querySelectorAll('#score-stage .scan-note')];
+    if (all.length && all.every((n) => n.dataset.tone)) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const rings = [...document.querySelectorAll('#score-stage .scan-note')];
+  return {
+    rings: rings.length,
+    rows: rings.map((ring, i) => {
+      const n = notes[i];
+      const printed = i === 5 ? n.midi - 1 : n.midi;
+      const cents = 100 * (n.midi - printed) + n.cents;
+      return { i, tone: ring.dataset.tone ?? '', title: ring.title, want: intonationHue(cents), cents: Math.round(cents) };
+    }),
+  };
+});
+const coloured = judged.rows.filter((r) => ['good', 'sharp', 'flat'].includes(r.tone));
+check('a take that can be judged is coloured, in more than one colour',
+  coloured.length >= judged.rows.length / 2 && new Set(coloured.map((r) => r.tone)).size > 1,
+  `${coloured.length} of ${judged.rows.length} rings coloured: ${[...new Set(judged.rows.map((r) => r.tone))].join(', ')}`);
+check('…each by its cents from the PRINTED note',
+  coloured.every((r) => r.tone === r.want && (r.tone === 'good' ? /in tune/.test(r.title) : r.title.includes(`${Math.abs(r.cents)}¢ ${r.tone}`))),
+  coloured.filter((r) => r.tone !== r.want).map((r) => `${r.i}: ${r.tone} want ${r.want} (${r.title})`).join(' | ') || 'all agree');
+check('…and a note 60 cents sharp of the page is a semitone question, not "40 flat"',
+  judged.rows[5]?.tone === 'near' && /played/.test(judged.rows[5]?.title ?? ''),
+  `ring 5: ${judged.rows[5]?.tone} "${judged.rows[5]?.title}"`);
+check('…and says which A it was judged against',
+  coloured.every((r) => /A4 = 440 Hz/.test(r.title)), coloured[0]?.title ?? 'none coloured');
+
+// The part played two and a half times over, asked of both pairings. The note aligner ('old', a stored choice) refuses
+// it: 200 notes over 80 noteheads. The path ('path', the default since wave 3 codefix, aligner-option.js DEFAULT_PAIRING)
+// follows a part played again from the top, so it places the take and rings each notehead once, played more than once.
+const spreadUnder = (pairing) => page.evaluate(async ({ scoreId, pairing }) => {
+  if (pairing) localStorage.setItem('pairing', pairing); else localStorage.removeItem('pairing');
   const { annotateTake, renderScoreTab, clearSheet } = await import('/src/ui/score.js');
   clearSheet();
   // The part read from the top and then kept going: 80 noteheads exist and 200
@@ -496,7 +628,7 @@ const spread = await page.evaluate(async ({ scoreId }) => {
       time: n.start, frequency: n.frequency, confidence: 0.95, rms: 0.05,
       midi: n.midi, cents: n.cents,
     })),
-    a4: 440,
+    a4: 440, recording: await window.__recordingOf(many),
   });
   await renderScoreTab();
   await new Promise((r) => setTimeout(r, 900));
@@ -514,10 +646,22 @@ const spread = await page.evaluate(async ({ scoreId }) => {
     // …and the bars are still there to press, which is the half of the review
     // that does not go through a single notehead.
     bars: document.querySelectorAll('#score-stage .scan-bar').length,
+    plays: [...document.querySelectorAll('#score-stage .scan-note')].map((n) => Number(n.dataset.plays ?? 1)),
+    pairing: (await import('/src/analysis/aligner-option.js')).loadPairing(),
+    defaultPairing: (await import('/src/analysis/aligner-option.js')).DEFAULT_PAIRING,
   };
-}, built);
+}, { ...built, pairing });
+const spread = await spreadUnder('old');
+const again = await spreadUnder(null);
+await page.evaluate(() => localStorage.removeItem('pairing'));
+const twice = again.plays.filter((n) => n >= 2).length;
+// The default is a path pairing, whichever one aligner-option.js names (DEFAULT_PAIRING: 'path', then 'path+scraps' from
+// wave 4's tempo track, 9d73afe); this asked for the literal 'path' and failed on the flip with the same 80 rings.
+check('by default (the path) the part played again from the top is placed: every ring once, most played twice or more',
+  again.pairing === again.defaultPairing && /^path/.test(again.pairing) && again.rings > 0 && again.rings <= again.heads && twice >= again.rings * 0.8,
+  `pairing ${again.pairing}: ${again.rings} rings over ${again.heads} noteheads, ${twice} played twice or more`);
 
-check('a take far longer than the part is refused, not half-marked',
+check('a take far longer than the part is refused, not half-marked (a stored pairing \'old\')',
   spread.rings === 0, `${spread.rings} rings for 200 notes over ${spread.heads} noteheads`);
 // THE REFUSAL IS SHOWN AND NOT SAID, which is the other way round from how this
 // read before. A paragraph used to be laid over the music — "what was played
@@ -603,7 +747,7 @@ const cover = await page.evaluate(async ({ b64 }) => {
   await selectScore(scoreId);
   const { loadRecording } = await import('/src/store/db.js');
   const data = await loadRecording(recId);
-  await annotateTake(data.notes, { readings: data.readings, a4: data.a4, recordingId: recId });
+  await annotateTake(data.notes, { readings: data.readings, a4: data.a4, recordingId: recId, recording: await window.__recordingOf(data.notes) });
   await renderScoreTab();
   await new Promise((r) => setTimeout(r, 1500));
 
@@ -655,6 +799,14 @@ check('…and handing it back puts it in its own order',
   handedBack.order.join(',') === INORDER, handedBack.order.join(', ') || 'nothing came back');
 check('…and leaves nothing behind in the dock',
   handedBack.dock.length === 0, handedBack.dock.join(', ') || 'empty');
+
+if (process.env.SCAN_ALIGNER) {
+  const asked = await page.evaluate(() => window.__asked ?? []);
+  const want = process.env.SCAN_ALIGNER.split('+')[0];
+  check(`every take with a pairing asked its press times with the option (${process.env.SCAN_ALIGNER}) and its audio`,
+    asked.length >= 5 && asked.every((a) => a.aligner === want && a.samples > 0),
+    asked.map((a) => `${a.aligner}/${a.samples}`).join(', ') || 'nothing asked');
+}
 
 if (errors.length) {
   console.log('\nerrors on the page:');

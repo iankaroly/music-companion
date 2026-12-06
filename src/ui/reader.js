@@ -26,17 +26,31 @@
 // chrome. Pinching, panning and rubber-banding a page of music while trying to
 // read it is the failure mode this whole screen exists to avoid.
 
-import { showScore, indexNoteheads, paint } from './score-view.js';
+import { refineTuning } from '../analysis/tuning-refine.js';
+import { showScore, indexNoteheads, paintTake } from './score-view.js';
 import { saying } from './why.js';
-import { followPlayback, takeIsPlaying, toggleTakePlayback } from './report.js';
+import { followPlayback, playTakeFrom, takeIsPlaying, toggleTakePlayback } from './report.js';
 import { openPaper, keepSpare, dropSpares } from './paper.js';
 import { bandsOfPage } from './bands.js';
 import { headsOf, pairNotes } from './scan-view.js';
+import { pairingOptions } from '../analysis/aligner-option.js';
 import { parseScore } from '../analysis/musicxml.js';
+import { midiToName } from '../analysis/note-utils.js';
 import { syncTake } from '../analysis/scan-sync.js';
+import { clicksSoon } from './scan-times.js';
+import { warmAudio } from '../audio/context.js';
+import {
+  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, oncePerHead, sayAt, settleSay,
+} from './note-press.js';
+import {
+  headPressed, ringStamp, saysSo, sliceShowing, takesTheTap, turnFor,
+} from './reader-press.js';
 import { shapeFrom } from '../analysis/shape-snap.js';
 import { pageTurn } from './pedal.js';
-import { intonationHue } from './chart-utils.js';
+import { intonationBounds } from './chart-utils.js';
+import { instrument } from '../analysis/instruments.js';
+import { scanVerdicts } from '../analysis/note-verdict.js';
+import { MARK } from './page-verdicts.js';
 import { actionMenu, closeAnyPop } from './controls.js';
 import { aidsElement, showAids, hideAids, aidsShowing, stopAids } from './score-aids.js';
 import { tap, readyHaptics } from './haptics.js';
@@ -1383,8 +1397,12 @@ let dryKey = null;       // what it is a picture OF
 // Everything about the page that would make the dry layer wrong.
 function dryStamp(scale, shown) {
   return `${strokes.length}|${scale}|${shown.join(',')}|${[...hidden].join(',')}`
-    + `|${zoom}|${panX}|${panY}|${painted ? 1 : 0}|${take ? 1 : 0}|${linksOf().length}`
-    + `|${half ? `${half.from}-${half.to}` : ''}`;
+    + `|${zoom}|${panX}|${panY}|${take ? 1 : 0}|${linksOf().length}`
+    + `|${half ? `${half.from}-${half.to}` : ''}`
+    // The rings live on the dry layer, so without the lit note in here the light
+    // that follows the playback was worked out on every note and painted on none
+    // of them until something else spoilt the layer.
+    + `|${ringStamp({ painted, lit: soundingMark })}`;
 }
 
 // Which of the pages on screen a mark belongs to, by its first point. Asked
@@ -1571,6 +1589,11 @@ function paintInk() {
   // the bars.
   const scale = unitScale();
   const shown = visiblePages();
+
+  if (noteKeys) {
+    noteKeys.button.hidden = !notesPressable();
+    noteKeys.refresh();
+  }
 
   const stamp = dryStamp(scale, shown);
   let rebuilt = false;
@@ -5032,7 +5055,9 @@ async function togglePainted() {
   if (!take?.aligned || !view) return;
   painted = !painted;
   if (painted) {
-    paint(view, { aligned: take.aligned, timing: take.timing, landings: take.landings });
+    // THE SAME CLICK ROUTE AS THE REVIEW (score.js clickOptionsFor) AND ITS HAND FIXES (pins): the colours are the press's
+    // verdict, and without them the reader judged every note on the 'old' route, and a fixed note at the app's guess.
+    paintTake(view, take);
   } else {
     await engrave();     // the only way back to un-coloured noteheads
     showPage(pageIndex);
@@ -6067,6 +6092,7 @@ function build() {
   }
 
   trackPointers(root);
+  buildNoteKeys();
 
   // A tap does one of four things, and where it lands decides which. The top
   // strip is tested FIRST: it overlaps the left and right thirds, and a tap up
@@ -6128,8 +6154,8 @@ function build() {
       if (e.clientY < window.innerHeight * TOP_REACH && !locked) {
         // Up here is the bar, either way round — showing it if it is away, and
         // getting out of the way of a tap meant for it if it is already down.
-        if (!chrome) { setChrome(true); tapFrom = null; return; }
-      } else if (!chrome) {
+        if (!chrome && !takesTheTap(noteUnder(e))) { setChrome(true); tapFrom = null; return; }
+      } else if (!chrome && !takesTheTap(noteUnder(e))) {
         const third = window.innerWidth / 3;
         if (e.clientX < third) { previousPage(); tapFrom = null; return; }
         if (e.clientX > window.innerWidth - third) { nextPage(); tapFrom = null; return; }
@@ -6270,6 +6296,7 @@ function build() {
       return;
     }
     if (followLink(e.clientX, e.clientY)) return;
+    if (pressNote(e)) return;
     // THE SIDES ALWAYS TURN, bars up or down. A tap in the left third is the
     // page before and the right third the page after, whatever else is on the
     // screen — the bars used to take the first tap for themselves ("any tap
@@ -6581,6 +6608,8 @@ async function layOutPaper() {
   paper?.destroy?.({ keepSpares: true });
   paper = await openPaper(payload, { spares: score.id });
   if (mine !== era) return null;
+  // the reading pill: a part opened mid-pass had no page (and was hidden) when watchReading asked; ask again now (review)
+  import('./score.js').then(({ readingOf }) => { if (score) paintReading(readingOf(score.id)); }).catch(() => {});
   view = null;
   bars = new Map();
   sheet.replaceChildren();
@@ -7215,7 +7244,7 @@ async function engrave() {
     // asked for, they are asked for again. Rotating the iPad is not a request
     // to stop showing what you played.
     if (painted) {
-      paint(view, { aligned: take.aligned, timing: take.timing, landings: take.landings });
+      paintTake(view, take);   // as togglePainted: the review's click route and its hand fixes
     }
   }
   // The notes can be tapped again: the old noteheads went with the old pages.
@@ -7323,7 +7352,7 @@ function buildScanPairing(raw) {
     return noPairing('Nothing in that take could be given a pitch, so there is nothing'
       + ' to mark onto the page.', heads, played);
   }
-  const pairing = pairNotes(heads, played);
+  const pairing = pairNotes(heads, played, pairingOptions());
   const bridge = syncTake({ heads, played, pairing });
   // RULE 3. pairNotes refuses when findStart cannot say where the take begins,
   // and the refusal is CARRIED rather than repaired: falling back to counting
@@ -7349,10 +7378,10 @@ function buildScanPairing(raw) {
   // reason scan-view.js builds its own byHead map by walking the spans.
   const marks = [];
   const byHead = new Map();
-  for (const span of bridge.spans) {
+  for (const { first, last: span } of oncePerHead(bridge.spans)) {
     const head = heads[span.headIndex];
     if (!head) continue;
-    if (!byHead.has(span.headIndex)) byHead.set(span.headIndex, marks.length);
+    byHead.set(span.headIndex, marks.length);
     marks.push({
       ...head,
       headIndex: span.headIndex,
@@ -7361,7 +7390,7 @@ function buildScanPairing(raw) {
       // arrays is the same assumption `heads.slice(0, count)` was making, one
       // level down: the `continue` above can drop a span, and from that point
       // every start would be paired with the next head's index.
-      start: span.start,
+      start: first.start,
       // NULL, not zero. `cents ?? 0` painted a note whose intonation was never
       // measured the same green as one played dead centre; intonationHue reads
       // a non-finite value as 'none' and drawOneMark rings it in --muted.
@@ -7394,12 +7423,41 @@ function buildScanPairing(raw) {
 // binding would be undefined while this file is still being evaluated. The
 // subscription is wanted the first time a reader opens and not before.
 let watchingLayouts = false;
+let watchingReading = false;
 function watchLayouts() {
   if (watchingLayouts) return;
   watchingLayouts = true;
   import('./score.js').then(({ onLayoutRead }) => onLayoutRead(layoutArrived)).catch(() => {
     watchingLayouts = false;
   });
+}
+
+// "READING PAGE 1 OF 2…" ON THE STAND. A scan opens before its pages are read (a strip-read import is 17-35 s at 4x CPU) and the
+// only sentence about it was on the Score tab, behind this screen, so the part looked finished while it was not. A small pill
+// at the top of the page, out of the way of the music and of the controls, for as long as the pass is on THIS score. It
+// replaces its own text and never moves, so no page shifts under a hand.
+function paintReading(state) {
+  let line = root?.querySelector(':scope > #reader-reading') ?? null;
+  const on = !!state && !state.done && !!root && !root.hidden && isPaper();
+  if (!on) { line?.remove(); return; }
+  if (!line) {
+    line = document.createElement('div');
+    line.id = 'reader-reading';
+    line.setAttribute('role', 'status');
+    root.append(line);
+  }
+  line.textContent = state.total > 1 ? `Reading page ${state.page} of ${state.total}…` : 'Reading the page…';
+}
+
+function watchReading() {
+  if (!watchingReading) {
+    watchingReading = true;
+    import('./score.js').then(({ onReadProgress }) => {
+      onReadProgress((id, state) => { if (score?.id === id) paintReading(state); });
+    }).catch(() => { watchingReading = false; });
+  }
+  // a part opened in the middle of the pass has missed the pages already begun
+  import('./score.js').then(({ readingOf }) => { if (score) paintReading(readingOf(score.id)); }).catch(() => {});
 }
 
 function layoutArrived(id, fresh) {
@@ -7449,6 +7507,10 @@ export function paperPairing() {
     // copies of the same take can be compared at all.
     byStart: state.marks.map((m) => [m.start ?? null, m.headIndex]),
     headIndices: state.marks.map((m) => m.headIndex),
+    // head index -> where a press on it goes (null: nowhere), and where each head is on the glass.
+    clicks: state.clicks ?? null,
+    screen: state.heads.map((h) => pageToScreen(h.page, h.x, h.y)),
+    screenOf: pageToScreen,
     lit: soundingMark >= 0 && state.marks[soundingMark]
       ? state.marks[soundingMark].headIndex : null,
   };
@@ -7479,13 +7541,225 @@ function drawScanMarks(ctx) {
     // The same page-to-screen mapping the ink uses, so a ring and a fingering
     // written on the same note stay on the same note.
     const place = pageToScreen(head.page, head.x, head.y);
-    if (place) drawOneMark(ctx, head, place, style, colours, i === soundingMark);
+    if (place) {
+      const verdict = state.verdicts?.get(head.headIndex);
+      drawOneMark(ctx, { ...head, tone: verdict?.tone ?? null, mark: MARK[verdict?.kind] ?? null }, place, style, colours, i === soundingMark);
+    }
   }
+  drawGuesses(ctx, state, style);
+}
+
+// A PLACE THAT IS A GUESS WEARS A SMALL DOTTED RING UNDER IT, as an uncertain
+// note does on notation (index.html, .score-mark.unsure) and on the review.
+// The times are worked out off the paint — this runs inside it — and the layer
+// is drawn again when they are in.
+function drawGuesses(ctx, state, style) {
+  if (!state.clicks) { clicksSoonOf(state); return; }
+  ctx.save();
+  ctx.strokeStyle = style.getPropertyValue('--muted').trim() || '#888';
+  for (const [at, click] of state.clicks.entries()) {
+    if (!click?.estimated) continue;
+    const head = state.heads[at];
+    const place = pageToScreen(head.page, head.x, head.y);
+    if (!place) continue;
+    const r = Math.max(3, head.space * place.unit * 0.62);
+    const dot = Math.max(1.5, Math.min(3.4, r * 0.45));
+    ctx.lineWidth = Math.max(0.8, dot * 0.4);
+    ctx.setLineDash([ctx.lineWidth, ctx.lineWidth]);
+    ctx.beginPath();
+    ctx.arc(place.x, place.y + r * 0.95 + dot + 2, dot, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// Where a press on each head goes (scan-clicks.js), kept on the pairing it was
+// worked out from so it is thrown away with it. Not here until the answer is in.
+function clicksSoonOf(state) {
+  if (state.clicksAsked) return;
+  state.clicksAsked = true;
+  // score.js hands a function of the pages (the default aligner follows the reader that read them: aligner-option.js)
+  const chosen = typeof take?.scanOptions === 'function' ? take.scanOptions(layout) : take?.scanOptions ?? null;
+  const options = chosen ? { ...chosen, heard: state.played } : null;
+  clicksSoon({ heads: state.heads, bridge: state.bridge, pairing: state.pairing, options }).then((clicks) => {
+    // "Finding the notes…" has its answer, unless a newer pairing has asked since (its own answer settles it; review)
+    if (scanPair === state || !scanPair) settleSay(root);
+    if (scanPair !== state) return;
+    state.clicks = clicks;
+    // the rings' verdicts, from the same press times (note-verdict.js): one source of truth per note, as the review
+    const judge = () => scanVerdicts({
+      heads: state.heads, marks: state.pairing?.marks ?? [], clicks, played: state.played, readings: take?.readings ?? null,
+      a4: take?.a4 ?? 440, family: instrument()?.id ?? null, octaveShift: state.pairing?.octaveShift ?? 0,
+      goodWithin: intonationBounds().good, tuning: take?.tuning ?? null,
+    });
+    state.verdicts = judge();
+    // the second opinion on the notes the gate refused comes after this paint, in slices (analysis/tuning-refine.js)
+    if (take?.tuning?.lazy) {
+      refineTuning(take.tuning, () => { state.verdicts = judge(); redraw(); }, { alive: () => scanPair === state });
+    }
+    state.turns = createPressTurns();
+    dropDryInk();
+    redraw();
+    // The press that came in while the times were still being found.
+    if (Number.isInteger(state.wanted) && notesPressable()) pressHead(state.wanted);
+    state.wanted = null;
+  }).catch(() => {
+    // the next press asks again (scan-times.js keeps no failed answer); the press that was waiting is told so
+    state.clicksAsked = false;
+    if (scanPair === state || !scanPair) settleSay(root);
+    if (scanPair !== state) return;
+    const head = Number.isInteger(state.wanted) ? state.heads[state.wanted] : null;
+    const place = head ? pageToScreen(head.page, head.x, head.y) : null;
+    if (place) sayAt(root, FIND_FAILED, place.x, place.y, { clear: paperClear(state, head, place) });
+    state.wanted = null;
+  });
+}
+
+// --- pressing a note on a scanned page -----------------------------------------
+//
+// THE PAGE TURNS OWN THIS SCREEN and the press is let in beside them, not over
+// them. A take's marks have to be showing — hide what you played and the part
+// is a part again, with nothing on it to press — and never while one is being
+// recorded, or on a locked page, or with a pen in hand.
+//
+// Where a tap already means something it has to land ON a note that has a place
+// in the recording to take the tap from the turn; in the middle a note with no
+// place says so, and the bars come up as they did. How near, and which wins: reader-press.js.
+function notesPressable() {
+  return isPaper() && painted && !!layout && !!take?.notes?.length
+    && !takingNow && !locked && !tool && !correcting && !half && !pendingLink;
+}
+
+function noteUnder(e) {
+  if (!notesPressable()) return null;
+  const state = scanPairing();
+  if (!state.heads.length) return null;
+  const points = [];
+  let space = 0;
+  for (const [at, head] of state.heads.entries()) {
+    const place = pageToScreen(head.page, head.x, head.y);
+    if (!place) continue;
+    space = Math.max(space, head.space * place.unit);
+    // Until the times are in no note has one, and a turn stays a turn.
+    points.push({ at, x: place.x, y: place.y, timed: !!state.clicks?.[at] });
+  }
+  return headPressed(points, e.clientX, e.clientY, {
+    pointerType: e.pointerType, space, width: window.innerWidth, height: window.innerHeight, zoom, topReach: TOP_REACH,
+  });
+}
+
+function pressHead(at) {
+  const state = scanPairing();
+  const head = state.heads[at];
+  const place = head ? pageToScreen(head.page, head.x, head.y) : null;
+  if (!place) return;
+  if (!state.clicks) {
+    // The sound has to be unlocked by the finger, and the finger is here now.
+    warmAudio();
+    state.wanted = at;
+    clicksSoonOf(state);
+    sayAt(root, FINDING, place.x, place.y, { clear: paperClear(state, head, place), busy: true });
+    return;
+  }
+  const click = state.clicks[at];
+  if (!click) { sayAt(root, NOT_FOUND, place.x, place.y, { clear: paperClear(state, head, place) }); return; }
+  ping(place, Math.max(8, head.space * place.unit * 1.3));
+  if (playTakeFrom(state.turns(at, click)) === false) { sayAt(root, NO_RECORDING, place.x, place.y, { clear: paperClear(state, head, place) }); return; }
+  // What the press found, in the review's own short words (note-press.js pillWords), clear of the staff it stands on.
+  const said = pillWords(state.verdicts?.get(at), { name: Number.isFinite(head.midi) ? midiToName(head.midi) : null, estimated: !!click.estimated });
+  if (said) sayAt(root, said, place.x, place.y, { clear: paperClear(state, head, place) });
+}
+
+// WHAT THE PILL MUST NOT COVER on a paper page, in the reader's pixels (note-press.js pillSpot): the staff the pressed
+// head stands on (its lines, from the head's step above the bottom line, and every head on it) and every head on the
+// screen. As scan-view.js clearOf.
+function paperClear(state, head, place) {
+  const sp = Math.max(3, head.space * place.unit);
+  const r = sp * 0.9;
+  const obstacles = [];
+  let top = Infinity;
+  let bottom = -Infinity;
+  for (const [i, h] of state.heads.entries()) {
+    if (h.page !== head.page) continue;
+    const p = pageToScreen(h.page, h.x, h.y);
+    if (!p) continue;
+    obstacles.push({ left: p.x - r * 1.3, top: p.y - r, right: p.x + r * 1.3, bottom: p.y + r });
+    // the mark beside a ring (drawOneMark) stands above and right of it
+    if (MARK[state.verdicts?.get(i)?.kind]) obstacles.push({ left: p.x, top: p.y - r * 3, right: p.x + r * 1.2 + 24, bottom: p.y });
+    if (h.staff !== head.staff) continue;
+    top = Math.min(top, p.y - r);
+    bottom = Math.max(bottom, p.y + r);
+    if (Number.isFinite(h.step)) {
+      top = Math.min(top, p.y + (h.step * sp) / 2 - 4 * sp);
+      bottom = Math.max(bottom, p.y + (h.step * sp) / 2);
+    }
+  }
+  return { band: { top, bottom }, obstacles, bottom: root.clientHeight || window.innerHeight };
+}
+
+// The press, answered before the sound is. The light that follows the playback
+// takes over from it.
+function ping(place, r) {
+  root.querySelector(':scope > .note-ping')?.remove();
+  const ring = document.createElement('div');
+  ring.className = 'note-ping';
+  ring.style.left = `${place.x}px`;
+  ring.style.top = `${place.y}px`;
+  ring.style.width = `${r * 2}px`;
+  ring.style.height = `${r * 2}px`;
+  root.append(ring);
+  setTimeout(() => ring.remove(), 450);
+}
+
+// true when the tap has been spent on a note.
+function pressNote(e) {
+  const hit = noteUnder(e);
+  if (takesTheTap(hit) || saysSo(hit)) pressHead(hit.at);
+  return takesTheTap(hit);
+}
+
+let noteKeys = null;
+
+function buildNoteKeys() {
+  const heads = () => scanPairing().heads;
+  const onScreen = (at) => {
+    const head = heads()[at];
+    return head ? pageToScreen(head.page, head.x, head.y) : null;
+  };
+  const stand = (at, button) => {
+    const place = onScreen(at);
+    if (!place) return false;
+    button.style.left = `${place.x}px`;
+    button.style.top = `${place.y}px`;
+    return true;
+  };
+  noteKeys = createNoteKeys({
+    indices: () => (notesPressable() ? heads().map((_, at) => at) : []),
+    start: (at) => {
+      if (onScreen(at)) return at;
+      const { clicks } = scanPairing();
+      const plays = heads().findIndex((_, i) => clicks?.[i] && onScreen(i));
+      return plays >= 0 ? plays : heads().findIndex((_, i) => onScreen(i));
+    },
+    label: (at) => headLabel(heads()[at], scanPairing().clicks?.[at]),
+    press: pressHead,
+    place: (at, button) => {
+      if (stand(at, button)) return;
+      const head = heads()[at];
+      const there = sliceShowing(slices, head);
+      if (there >= 0) showPage(there).then(() => stand(at, button)).catch(() => {});
+    },
+  });
+  noteKeys.button.hidden = true;
+  root.append(noteKeys.button);
 }
 
 function drawOneMark(ctx, head, place, style, colours, lit = false) {
   {
-    const token = colours[intonationHue(head.cents)] ?? '--muted';
+    // THE PRESS'S VERDICT, against the printed note (note-verdict.js), and grey until the press times are in. It used
+    // to be the played note's distance from its NEAREST semitone (`head.cents`), which calls a note 60 cents sharp of
+    // the page "40 flat".
+    const token = colours[head.tone] ?? '--muted';
     ctx.save();
     ctx.strokeStyle = style.getPropertyValue(token).trim() || '#888';
     // Sized off the staff space the page reader measured, at the scale this
@@ -7513,6 +7787,15 @@ function drawOneMark(ctx, head, place, style, colours, lit = false) {
     ctx.beginPath();
     ctx.ellipse(x, y, r * 1.25, r * 0.95, 0, 0, Math.PI * 2);
     ctx.stroke();
+    // NOT THE PRINTED NOTE: the same small mark the review's rings and notation carry (page-verdicts.js MARK), above
+    // and right of the ring. ✕ another note, 8ve an octave out, ? a semitone the page may have wrong.
+    if (head.mark) {
+      ctx.fillStyle = style.getPropertyValue(head.mark === MARK.near ? '--ink' : '--bad').trim() || '#c33';
+      ctx.font = `700 ${Math.max(9, Math.round(r * 1.6))}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(head.mark, x + r * 1.2, y - r * 0.6);
+    }
     ctx.restore();
   }
 }
@@ -7582,9 +7865,10 @@ function followOnPaper(note, t) {
   // The page the note is on comes to the front, so a part plays through
   // without a finger on it — the same promise the engraved side makes.
   const mark = next >= 0 ? marks[next] : null;
+  // …and only where it is not already on the glass.
   if (mark) {
-    const screenful = slices.findIndex((slice) => slice?.page === mark.page);
-    if (screenful >= 0 && screenful !== pageIndex) showPage(screenful);
+    const there = turnFor(slices, mark, { onGlass: !!pageToScreen(mark.page, mark.x, mark.y), showing: pageIndex });
+    if (there >= 0) showPage(there);
   }
   redraw();
 }
@@ -7653,6 +7937,7 @@ export async function openReader(row, {
   // A scan opened before it has been read refreshes itself when it is — see
   // layoutArrived.
   watchLayouts();
+  watchReading();
   // …and the record button starts saying whatever the recorder is doing, which
   // may be "already recording" if the take was started from the other door.
   watchTake();
@@ -7773,6 +8058,10 @@ export function readerState() {
     zoom,
     panX,
     panY,
+    // What the reader says about each note (note-verdict.js kinds, by score note id on notation and by head on paper),
+    // so a check can hold it beside the review's (tools/tuning-display-check.mjs).
+    verdicts: Object.fromEntries([...((isPaper() ? scanPair?.verdicts : view?.verdicts) ?? new Map())]
+      .map(([k, v]) => [k, v.kind])),
   };
 }
 
@@ -7810,6 +8099,7 @@ export function close(opts = null) {
   root.classList.remove('taking');
   for (const pop of document.querySelectorAll('.pick-pop.pages')) pop.remove();
   if (!keepOpen) delete document.documentElement.dataset.reading;
+  paintReading(null);
   unfollow?.();
   unfollow = null;
   clearSounding();

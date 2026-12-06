@@ -1,7 +1,7 @@
 import { describe, test, expect, afterEach } from 'vitest';
 import {
   findNoteAt, intonationStatus, setIntonationTolerance, intonationTolerance,
-  cursorReading,
+  cursorReading, axisNames,
 } from '../src/ui/chart-utils.js';
 
 const notes = [
@@ -95,5 +95,37 @@ describe('the reading under the cursor', () => {
     const { midi, cents } = cursorReading(80.9, null);
     expect(midi).toBe(81);
     expect(cents).toBeCloseTo(-10, 0);
+  });
+});
+
+describe('axisNames: the graph\'s note names clear each other', () => {
+  // D3..C5 on a 390-wide phone graph is about 10 px a semitone: the pairs E/F and B/C sat on each other
+  const gaps = (names, rowH) => names.slice(1).map((m, i) => (m - names[i]) * rowH);
+
+  test('no two names closer than the text is tall, at the phone row height', () => {
+    const names = axisNames(49, 80, 10);
+    expect(Math.min(...gaps(names, 10))).toBeGreaterThanOrEqual(12);
+  });
+
+  test('and at the small desktop row height', () => {
+    const names = axisNames(49, 80, 6.9);
+    expect(Math.min(...gaps(names, 6.9))).toBeGreaterThanOrEqual(12);
+  });
+
+  test('the C wins a clash with the B under it', () => {
+    const names = axisNames(58, 74, 10);
+    expect(names).toContain(60);
+    expect(names).not.toContain(59);
+    expect(names).toContain(72);
+    expect(names).not.toContain(71);
+  });
+
+  test('roomy rows keep every name, sharps included', () => {
+    const names = axisNames(59, 64, 20);
+    expect(names).toEqual([59, 60, 61, 62, 63, 64]);
+  });
+
+  test('a short run of rows still names its Cs, Ds and Gs', () => {
+    expect(axisNames(60, 62, 3)).toEqual([60]);
   });
 });

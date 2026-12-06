@@ -155,7 +155,7 @@ function repeatRuns(scoreNotes) {
   return runs;
 }
 
-export function alignScore(playedNotes, scoreNotes, { nearMiss = false } = {}) {
+function alignCore(playedNotes, scoreNotes, nearMiss) {
   const played = playedNotes ?? [];
   const score = scoreNotes ?? [];
   if (score.length === 0) throw new Error('the score has no notes to align against');
@@ -231,7 +231,8 @@ export function alignScore(playedNotes, scoreNotes, { nearMiss = false } = {}) {
     from[base] = UP;
 
     for (let j = 1; j <= P; j++) {
-      const diagonal = above[j - 1] + substitutionCost(scoreNote, played[j - 1], nearMiss);
+      const substitution = substitutionCost(scoreNote, played[j - 1], nearMiss);
+      const diagonal = above[j - 1] + substitution;
       const up = above[j] + COST.delete;
       const left = row[j - 1] + COST.insert;
 
@@ -244,7 +245,30 @@ export function alignScore(playedNotes, scoreNotes, { nearMiss = false } = {}) {
       let best = up;
       let step = UP;
       if (diagonal < best) { best = diagonal; step = DIAGONAL; }
-      if (left < best) { best = left; step = LEFT; }
+      // A TIE BETWEEN A MATCH AND A SKIPPED PLAYED NOTE GOES TO THE SKIP, which
+      // pairs the written note with the EARLIEST of its equally good candidates.
+      //
+      // The traceback walks from the end, so a diagonal that ties an insert
+      // (LEFT) was taking the LAST of several played notes that fit equally
+      // well, and the earlier ones became extras. On real playing that is the
+      // wrong end of a sound: a slow bowed note comes back from the pitch
+      // reader as two or three fragments of one pitch (bow noise, a weak
+      // fundamental), the first of them is where the sound began, and pairing
+      // the last put the click 0.3 to 0.9 s late. MEASURED, `npm run
+      // sync:click` on real cello (MusicNet Bach, 12 recordings), CLICK@100
+      // with this tie and without: Suite 3 (design) 42.70 -> 45.22, Suite 4
+      // (held out) 44.45 -> 48.54, no recording worse; 2220 15.7 -> 20.0.
+      // Only exact ties move, and UP still wins its ties (a repeat not taken).
+      //
+      // ONLY WHEN THE STEP BEING TIED IS AN EXACT MATCH. The first version let
+      // any diagonal tie lose, and on the synthetic weak-fundamental take
+      // (`npm run sync:truth`, production config) it turned right-head
+      // octave-error pairings into WRONG-HEAD ones: 0 -> 14 at 84 bpm, 6 -> 16
+      // at 120, 24 -> 35 at 200 — the fractional costs (octave 0.5) tie with an
+      // insert at other places than a fragment of the same pitch. Restricted to
+      // `match` the table is byte-for-byte the old one in that block, and the
+      // real-cello gain is 0.2 to 0.3 points smaller.
+      if (left < best || (left === best && step === DIAGONAL && substitution === COST.match)) { best = left; step = LEFT; }
       row[j] = best;
       from[base + j] = step;
     }
@@ -401,4 +425,91 @@ export function alignScore(playedNotes, scoreNotes, { nearMiss = false } = {}) {
     notTaken: count('not-taken'),
     extra: extras.length,
   };
+}
+
+// A SCORE THAT IS A CONSTANT INTERVAL OFF — a transposing part read as concert
+// pitch, a clef read an octave out, a tuning a semitone away — leaves almost no
+// exact match for the aligner to anchor on. MEASURED, `npm run sync:click --
+// --scoreshift 2`: CLICK@100 8.8% (design) / 13.2% (held out) at +2 semitones
+// and 62.6% at an octave, against ~64 with the right pitches. Nothing is wrong
+// with the audio; every note is simply named by a different number.
+//
+// So before aligning, ask whether ONE global shift of the score's pitches buys a
+// clearly better alignment: run the real aligner with the score moved by each
+// shortlisted k in -14..+14 (the histogram of heard pitches against the score's
+// picks the shortlist; k = 0 is always run) and count EXACT matches, the
+// aligner's own verdict. The shift is applied ONLY if it beats k = 0 by at least
+// max(3, 20% of the heard notes), and ONLY if no other nonzero shift is nearly
+// as good (two offsets that explain the playing about equally well, a scale
+// against itself, is "I cannot tell", and the answer to that is the score as
+// written). A wrong offset is far worse than none: it relabels every note of a
+// correct score.
+//
+// The shift lives inside the aligner: the pitches it compares move, the score
+// notes it hands back (attempt.score) are the caller's own, untouched, so what
+// is drawn and named stays what the page says. `offset` says what was applied.
+const OFFSET_RANGE = 14;
+const OFFSET_SHORTLIST = 5;
+const OFFSET_MIN_GAIN = 3;
+const OFFSET_MIN_SHARE = 0.2;
+const OFFSET_RIVAL = 0.9; // another nonzero shift within this share of the best one's matches: stay at 0
+
+function histogram(notes) {
+  const h = new Map();
+  for (const n of notes) if (Number.isFinite(n.midi)) h.set(n.midi, (h.get(n.midi) ?? 0) + 1);
+  return h;
+}
+
+function exactMatches(result) {
+  let m = 0;
+  for (const a of result.attempts) if (a?.played && a.verdict === 'match') m++;
+  return m;
+}
+
+function shifted(score, k) {
+  return score.map((n) => ({ ...n, midi: Number.isFinite(n.midi) ? n.midi + k : n.midi }));
+}
+
+export function estimateOffset(playedNotes, scoreNotes, { nearMiss = false } = {}) {
+  const played = playedNotes ?? [];
+  const score = scoreNotes ?? [];
+  const none = { offset: 0, matches: 0, base: 0, tried: [] };
+  const priced = score.filter((n) => Number.isFinite(n.midi)).length;
+  if (played.length < 8 || priced < 8) return none;
+  const heard = histogram(played);
+  const written = histogram(score);
+  const overlap = [];
+  for (let k = -OFFSET_RANGE; k <= OFFSET_RANGE; k++) {
+    if (k === 0) continue;
+    let o = 0;
+    for (const [p, c] of heard) o += Math.min(c, written.get(p - k) ?? 0);
+    overlap.push({ k, o });
+  }
+  overlap.sort((a, b) => b.o - a.o || Math.abs(a.k) - Math.abs(b.k));
+  const baseResult = alignCore(played, score, nearMiss);
+  const tried = [{ k: 0, matches: exactMatches(baseResult) }];
+  for (const { k } of overlap.slice(0, OFFSET_SHORTLIST)) {
+    tried.push({ k, matches: exactMatches(alignCore(played, shifted(score, k), nearMiss)) });
+  }
+  const base = tried[0].matches;
+  const others = tried.slice(1).sort((a, b) => b.matches - a.matches || Math.abs(a.k) - Math.abs(b.k));
+  const best = others[0];
+  const out = { offset: 0, matches: base, base, tried, baseResult };
+  if (!best) return out;
+  const need = Math.max(OFFSET_MIN_GAIN, OFFSET_MIN_SHARE * played.length);
+  if (best.matches - base < need) return out;
+  if (others[1] && others[1].matches >= OFFSET_RIVAL * best.matches) return out;
+  return { ...out, offset: best.k, matches: best.matches };
+}
+
+export function alignScore(playedNotes, scoreNotes, { nearMiss = false, estimateOffset: wantOffset = false } = {}) {
+  if (!wantOffset) return alignCore(playedNotes, scoreNotes, nearMiss);
+  const { offset, baseResult } = estimateOffset(playedNotes, scoreNotes, { nearMiss });
+  if (offset === 0) return { ...(baseResult ?? alignCore(playedNotes, scoreNotes, nearMiss)), offset: 0 };
+  const copies = shifted(scoreNotes, offset);
+  const mine = new Map(copies.map((c, i) => [c, scoreNotes[i]]));
+  const result = alignCore(playedNotes, copies, nearMiss);
+  // Hand back the caller's own notes: the shift is the aligner's business only.
+  for (const a of result.attempts) if (a?.score) a.score = mine.get(a.score) ?? a.score;
+  return { ...result, offset };
 }

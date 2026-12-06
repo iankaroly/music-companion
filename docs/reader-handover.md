@@ -315,6 +315,60 @@ any two goes; calling it an improvement would make every session look like
 progress, and a practice tool that cannot say "not measurably" is one that
 flatters.
 
+## A PRESS ON A PRINTED NOTE — back on the page, and what it goes by
+
+A press on a notehead of a scanned page seeks the take to it, in the review and in the full-screen reader
+(`src/ui/note-press.js`, `src/analysis/scan-clicks.js`; `npm run sync:e2e -- --shipped` presses real pages and counts the
+sounds). The August decision was the opposite ("No going to individual notes"); the goal since is any note. The bar layer
+stays off.
+
+- **One hit test, not a target per ring.** Nearest head within a finger (22 px, mouse 12); a head with no time is never
+  handed to the neighbour that has one: it says "Not found in this take" and plays nothing.
+- **In the reader the page turn keeps its zones** (`src/ui/reader-press.js`). In the outer thirds and the top strip a press
+  must be within 5 px (0.9 of a staff space on a large page) of a head that HAS a time; anything else turns or raises the
+  bars. In the middle 12 px; a head with no time says so AND the bars come up. Magnified, a finger's 22 px everywhere. Only
+  while the take's marks are showing, never while recording, on a locked page or with a tool in hand. THE COST, on a phone
+  with every note of the page played (2217-2222), share that plays a note instead: right-hand turn zone 0.12-0.21 over the
+  paper (0.32-0.52 at 10 px), top strip 0.14-0.16 (0.34-0.40), middle third 0.48-0.71 over the paper (0.86-0.97 at 22 px)
+  and 0.35-0.52 of the whole third with its margins (0.63-0.72). On such a page the sure ways to the bars are the top strip
+  and the margins. A finger that misses a 10 px target in a turn zone turns the page:
+  calculated for a finger off by 3 px (sd) the right note answers 72-75% of the time there, 88-89% at 10 px; off by 5 px,
+  37-38% against 63-67%. The middle loses nothing (88-90% at 12 px as at 22). Magnify to press near the edges.
+- **`clickTimesOf` demotes on printed columns, and a phantom head moves them.** A take played exactly as printed had its
+  first twelve notes sent one note early (2217). A head whose sound matched its pitch exactly keeps its sound and is
+  marked as a guess. ALONE THAT BROKE THE ORDER: 846 backward steps walking the six design movements (both page kinds),
+  where `clickTimesOf` makes 137. So guesses are put back between the sounds either side (5 steps left, at solid heads).
+  Design, refusals off, share of sure heads right, withheld counted wrong: vector 58.9 -> 59.9, photo 53.4 -> 55.1. NOT
+  better: every heard head keeps its sound (57.0, 51.5); the ones near the line keep it (56.4-57.2, 50.3-51.9).
+- **A dotted time is right less than half the time** on those real takes: 49.0% of 1554 vector, 43.5% of 1733 photo. Solid
+  ones 72.9% on both. A perfect made take is refused whole on 2222 (both) and 2219 (photo), and on 2218 photo 16 solid heads
+  of 156 are wrong: the pairing, not the press.
+- **The times come from a worker** (`src/ui/scan-times.js`), shared by the review and the reader. In the page they held the
+  main thread for 1.5 s (2217, 1125 heads, every note played) and 9.4 s at Chrome's 6x slowdown; now 5 ms. A press before
+  they are in says "Finding the notes…" and is kept; a turn zone just turns.
+- **The light on a photograph was never painted.** `soundingMark` was not in the dry layer's stamp, so the reader worked out
+  which note was lit and drew it only when something else spoilt the layer. And a note in the lower band of a cut page
+  turned back to the upper one.
+- **A page cut in two could show its first band 0.7% off the paper** (`bands.js`, where two systems' boxes overlap and the
+  page has no margin): the picture was clipped and the marks were not. On the photographed 2217 at desktop size only 6 of
+  20 aimed notes had ink under them; 20 of 20 now.
+- **It does not make takes agree with pages.** `pairNotes` still refuses nearly every real take on these pages, and there
+  every press says "Not found in this take".
+
+- **A note played twice (wave 3, w3-scan).** With `pairing` = `path` the pairing's `passes` reach the press: scan-clicks.js
+  writes the passes out in the order played and runs the rules above over that line, so a head has `times`; the first
+  press plays the first time, the next the second, and round again (as notation does with several times; `createPressTurns`
+  in note-press.js). One ring per head, coloured by the latest time through (`oncePerHead`); before, the review drew two
+  rings on one spot. With the default pairing nothing changes (the answer has no `times`). Checked in the app on 2218 with a
+  take that goes back for 60 notes (`npm run sync:e2e -- --shipped --pairing path --again 60`): 8 of 8 heads played twice
+  answer first then second time in all four views; with the old pairing 0 of 8, and the second time through lands on
+  heads further on (191 rings, a head the take never reached plays).
+- **A photo is read differently at another device scale.** paper.js reads a page drawn at 1400 / devicePixelRatio CSS px, so
+  a phone (2x) and a desktop (1x) do not read the same pixels: 2218 photo gave 153 rings at phone scale and 144 at desktop
+  scale, and 14/14 against 12/14 right presses. That is the "photo after vector" order effect of wave 2: the check left the
+  browser at phone scale. e2e-click now reads every page fresh at 1500x2000, 1x (`--read-at fresh`, default; `phone` to
+  compare). Not fixed in the app.
+
 ## THE LATEST ROUND — THE SCAN, not the reader, and the three complaints it came from
 
 Nothing below this section moved. This round is about the pipe between the
@@ -1047,6 +1101,181 @@ gain: **0ms**.
 The slurred case is the loose one and is honestly loose: a slurred boundary is
 not as sharp as an attack, and `tests/onset.test.js` holds the articulated case
 to 20ms and the slurred one to 40.
+
+## A NOTE PLAYED AGAIN AT THE SAME PITCH IS A NEW NOTE — the segmenter's re-attack
+
+A repeated note has no change of pitch to split on, and the segmenter only closed
+a note on two silent hops (46 ms), so a gap of 4-30 ms between two notes of one
+pitch came back as ONE note. `npm run audio:repeat` (tools/repeat-check.mjs, new)
+measures it; BEFORE, 24 notes of one pitch were heard as 1 at 125 ms and 250 ms
+with every gap from 3% to 25%, and as 24 only at 500 ms with a 25% gap. On the
+188-note recognised page 24 notes repeat the pitch before them, and they were
+the bulk of the notes that came back unmarked (18 / 20 / 21 / 30 at 60 / 84 /
+100 / 120 bpm; 16 / 17 / 18 / 21 of them repeats). `fast-check`'s own scale
+turned out to contain one repeat (note 16 to 17), which is the 23rd of 24.
+
+`reading.attack` CANNOT BE USED FOR THIS and the first attempt did: it does not
+fire once per onset. `repeat-check --attacks` counts 130 distinct times for 24
+notes at 125 ms. Two causes, both in `Analyzer.attackIn`: 1.4 ms blocks of a low
+note are a fraction of a period, so block loudness ripples with the waveform,
+and a hop is not a multiple of the block, so each hop ends in a stub whose
+loudness ripples too. `attackFor` only consults it when a note is opening and
+the lag numbers in this file are unchanged, but anything that wants "once per
+onset" must not read it. The analyzer now also reports `energy` (whole blocks
+only), and `NoteSegmenter.watchEnergy` peak-holds it over 1.5 periods of the
+pitch being heard (one period was not enough on a weak fundamental: a held
+note split) and looks for dip below 0.5 of the recent peak, then a quick
+(12 ms) rise back to 0.6 of it and 2x the floor. A rise is only believed once
+the pitch 40 ms later is still within `splitSemitones` of the note before.
+`{ reattack: false }` is the old behaviour.
+
+What it does and does not do, MEASURED (design set + four more sets nothing was
+tuned on, two configs each; `--set design|heldout|fresh|blind|final`):
+
+- 12% and 25% gaps and a partial dip (35%): 24 of 24 at 125, 250 and 500 ms on
+  every set EXCEPT low notes: a G2 (98 Hz) gets 17-19 of 24 at 125 ms / 12%, a
+  B2 21-24, because the smoothing needed to keep a low note's own waveform from
+  looking like a dip is as long as the 15 ms gap.
+- 3% and 5% gaps: partial and pitch-dependent (5% at 125 ms: 15-23 of 24 on
+  pitches from F4 to G5, 1-8 below G3; 3% at 125 ms: 1-15). Not reachable by
+  this route.
+- A SLUR (no dip) stays one note on every set. That is the residual and it is
+  the right answer: there is no evidence to split on.
+- Held notes, 2 s and 6 s, vibrato of 0 / 50 / 80 cents with the loudness
+  swelling with it by 20% and 35%, two seeds, ten sets of runs: IDENTICAL to
+  the old behaviour on every set. THE OLD BEHAVIOUR ITSELF SPLITS an 80-cent
+  vibrato note (1-12 extra notes in a run) — that is the pitch rule, not this
+  one, and it is open. The first version of this rule split ±50-cent notes
+  whose loudness swelled by 35%; the "quick rise" test is what stopped it.
+- Recognised page, played from its own notes, unmarked after: 3 / 4 / 5 / 5-14
+  (of 24 repeats, 1-3 still unmarked) with wrong-head unchanged. A noisy 32 kHz
+  config gains one extra note, where the aligner's note is a real onset whose
+  pitch YIN misread (a D7 read two octaves down).
+
+## A BOWED NOTE IS STAMPED 70-230 ms LATE ON A REAL CELLO — the own-pitch lookback, and what it does not reach
+
+Everything above was measured on synthesised tones, where the stamp is 0-22 ms
+late. `tools/click-accuracy.mjs` (MusicNet solo cello, Bach suites 3 and 4)
+was the first thing to measure a real bow, and on real notes that the analysis
+HEARD, at the RIGHT pitch, the stamp is a median 86 ms late on the design set
+(suite 3) and 82 ms on the held-out set (suite 4), and more than 100 ms late on
+42% of them.
+
+**WHICH STAGE, decided by looking before touching code.** Twelve disputed
+design notes (2217 / 2219 / 2220, slow and fast), spectrogram + waveform crops
+rendered with chrome-headless-shell and read by eye, with the label, the first
+confident analyzer frame, the segmenter's stamp and the own-pitch energy
+(f0 + 2f0 + 3f0) marked on each. "True onset" is the START OF THE AUDIBLE
+RISE (the harmonic stack appearing / the waveform growing), not the steepest
+slope. Verdict per note: the STAMP is late on 9, the LABEL is early on 1
+(2219 #465: the sound starts 80 ms after the label), unclear on 2. In the slow
+movement (2220) the label, the visible rise and the broadband bow noise agree
+to ~30 ms, and the first confident analyzer frame is 117 / 128 / 163 / 233 ms
+behind them — the jump is in the ANALYZER (YIN stays locked on the note still
+ringing and the segmenter then wants two agreeing frames), not in the
+segmenter (which adds 0-80 ms) and not in the label. So the change belongs
+there, and it was made.
+
+**WHAT IT DOES** (`src/audio/own-rise.js`, `Analyzer` readings carry a lazy,
+non-enumerable `ownRise(frequency, notBefore)` over a second of kept audio;
+`NoteSegmenter.ownRiseFor`). When a note is opened, the energy at its own
+fundamental and next two partials is walked backwards from the believed frame
+to the most recent moment it was under DEPTH (0.5) of the loudest it has been
+since, down to the bottom of that foot, and the stamp is the first point a
+tenth (FRAC) of the way up from there. Relative thresholds only, the earlier of
+this and the loudness step / slur estimate wins (on real audio `attackIn`
+fires on block ripple at nearly every note, so "only when there is no step"
+would never act — measured, that is why the earlier of the two is taken), and
+it never goes behind the previous note's end — except that on a split the old
+note is allowed to give up the time the new note's own pitch was already rising
+in (the old note's last frame is as late as the new one's first), never below
+`minDuration`. No foot under DEPTH (the pitch was already sounding at about the
+same level: a slur, a note out of a ringing chord) is `null` and the note keeps
+its time: it does not invent an attack. `{ ownRise: false }` is the old
+behaviour.
+
+**MEASURED, `npm run sync:click -- --set design|heldout --controls`, full
+length, CLICK within 50 / 100 / 250 ms of the label (+/-50 ms is the floor of
+what the labels can say):**
+
+```
+                    before                    after
+  DESIGN  (suite 3) 17.6 / 42.7 / 79.3        21.4 / 47.0 / 81.3
+  HELD-OUT (suite 4) 19.3 / 44.5 / 78.8       22.9 / 47.7 / 79.8
+  exact notes, signed median   design 86 -> 79 ms    held-out 82 -> 77 ms
+  exact notes >100 ms EARLY    design 3.9% -> 4.2%   held-out 2.4% -> 3.4%
+
+  CLICK@100 per recording       2217  2218  2219  2220  2221  2222
+    design   before            50.0  47.2  36.0  15.7  44.1  47.8
+             after             55.3  52.1  39.7  19.6  48.5  51.2
+                                2293  2294  2295  2296  2297  2298
+    held-out before            28.9  54.4  41.4  17.7  42.9  63.0
+             after             29.2  60.3  43.9  19.7  45.3  68.4
+```
+
+All twelve recordings improve at @100 (2293 only by 0.3); the two slow ones
+(2220, 2296) move +3.9 and +2.0. Controls: oracle 100%, audio shifted 1 s
+0.2% / 0.1%, the next recording against this score 0.6% / 1.2%. Slowed to 0.5x
+(2298, first 90 s) 58.3 -> 59.9.
+`--leakcheck --only 2298` IDENTICAL. Sensitivity (first 90 s of the design
+set, CLICK@100, 44.3 with the lookback off): DEPTH 0.35 / 0.5 / 0.7 = 49.0 /
+50.7 / 49.6, FRAC 0.05 / 0.1 / 0.2 = 51.2 / 50.7 / 50.3 — a plateau, not an
+edge. Degraded score (`--degrade 14,8,14`: seeded 14% of notes missing, 8%
+misnamed, 14% false heads; first 90 s): design 39.4 -> 45.1, held-out 42.5 ->
+45.6 with the lookback on, and the drop from the clean score is 4.9 -> 5.6
+(design, 0.7 points WORSE than the baseline's own) and 5.1 -> 5.1 (held-out).
+
+**THE SYNTHETIC GATES, run on the final code** (`npm run sync:truth`, 684 runs,
+before against after): the lag of a synthesised bowed note collapses from a
+median 3-35 ms and a 90th percentile of 18-68 ms to a median 0 ms (-1 to 0)
+and 3 ms, notes within 30 ms go from 11607 to 12768 of 14,000, >60 ms from
+170 to 46. A median of -1 ms appears on the old-config rows at 40 bpm: the
+Hann window of the energy trace is centred, so a tenth-of-the-way crossing
+lands up to a millisecond before the true start; it is not corrected, because
+a constant here would be fitted to the renderer. Wrong head 383 -> 358 over
+the grid, but NOT everywhere: three weak-fundamental production rows rise
+(84 bpm 0 -> 6, step84>120 3 -> 16, ramp 9 -> 11) as 'wrong pitch' falls
+(1014 -> 439), because notes that used to be heard an octave off are now heard
+and paired. `audio:fast` articulated worst case +-47 -> +-5 ms; legato
+(`--gap 0`) median 17 / 9 / 7 / 16 -> 9 / 5 / 6 / 11 ms at 2 / 4 / 6 / 8 per
+second, never negative. `score:sync`, `dual-weak-check` (its one FAIL is the
+baseline's own), `repeat-check` and `click-accuracy --leakcheck` are
+IDENTICAL. The bug this found on the way: back-dating a first note up to a
+window earlier let `settleReattack` (which ages a note from its start) split
+the first note of a scale in two; it now ages from the loudness step, as
+before (`base` in the segmenter's current note).
+
+**WHAT IT DID NOT DO, and the number to beat.** Looked at again after the
+change, the same twelve notes: 4 moved ONTO the visible rise (2217 #11
+117 -> 49 ms, 2219 #557 140 -> 69, 2220 #104 231 -> 70, #174 163 -> 121), 1
+moved off it (2219 #465, 82 -> -12 ms: the label was early there and the stamp
+was right, now it is 90 ms early), 7 did not move. The slow movement is still
+late: exact-note median +108 ms (2220) and +105 ms (2296), 52-54% of their exact
+notes more than 100 ms late. Cause, measured (a per-opening diagnostic on
+2220's first 120 s, depth 0.35: 407 of 536 note openings had no foot): the new pitch's own energy is already about half of its
+peak BEFORE the note starts (open strings, the bass note, the room), so there
+is no foot under DEPTH and the answer is null. No DEPTH from 0.25 to 0.9
+reaches it (openings within 100 ms of the label go from 33 to at most 40 of
+175, and the median stamp stays 140-187 ms late). CLICK@100 is 47.0 design, short of the 50 the
+brief hoped for.
+
+CLICK@50 is not the gate: it is inside the label noise. The share of exact
+notes more than 100 ms EARLY was already 3.9% (design) before the change, over
+the 3% the brief wanted, and it did not fall.
+
+**HOW IT WAS FOUND TO BE RIGHT AT ALL, AND WHAT TO NOT REDO.** The first
+version took the loudest point of the whole span as the peak and walked back
+from it: on arpeggios the loudest own-pitch energy is the previous note of the
+same pitch, and stamps landed on ITS attack (design exact notes >100 ms early
+5.4% in the first 90 s against 4.0% now). Using the most recent foot instead
+fixed that. DROPPING THE PARTIALS THE NEW NOTE SHARES WITH THE OLD ONE (so a
+rise out of a ringing octave or fifth has a lower floor) was tried, measured
+49.8 against 50.7 without it, and fails exactly when the tracker has the old
+note's octave wrong; it is not in the code. The unit test
+(`tests/own-rise.test.js`) uses a synthetic whose old note rings at a third of
+the new note's level; at no ring or at 0.6-0.7 it does not exercise the
+lookback (the pitch tracker flips octave), so it pins the behaviour, it is not
+evidence of robustness.
 
 ## THE FALSE CIRCLES ON A PRINTED ACCIDENTAL — four ways, all measured, none works
 
@@ -4762,6 +4991,16 @@ is left is below.
 
 ## What is measured and does NOT work
 
+- **THE OWN-PITCH LOOKBACK FOR THE SLOW MOVEMENTS, BY ANY DEPTH, and by dropping
+  the partials shared with the old note.** The slow movements start out of
+  resonance, so there is no foot in the new pitch's own energy to find; depth
+  0.35-0.9 buys nothing (33-40 of 175 openings within 100 ms) and costs early
+  stamps, and excluding shared partials measured 49.8 against 50.7. Written up
+  in "A BOWED NOTE IS STAMPED 70-230 ms LATE ON A REAL CELLO". The next thing
+  to try there is a different cue (the broadband spectral change across the
+  whole stack, a vertical edge in the spectrogram), not another threshold on
+  this one.
+
 - **CHORDS, by any change to the cluster rule — AND ON REAL PAPER THEY ARE
   WORTH TWO NOTES, which is the fact to read before the table.** Instrumented
   across the three marked photographs, the cluster rule fires about **43,000
@@ -6470,3 +6709,362 @@ headless browser: at load 19, `scan:key-read` dies on puppeteer's
 minutes. Check `uptime` before believing a failure, and re-run the tool from a
 copy with `protocolTimeout` raised rather than concluding anything about the
 reader.
+
+## LEVEL AND SCORE ROBUSTNESS (round 3, R4): a quiet take, and a score a constant interval out
+
+Two faults that cost nothing on the twelve MusicNet recordings as they are and
+everything on a recording that is not like them. Both measured with
+`npm run sync:click -- --set all --gain <dB> | --scoreshift <k> | --silence |
+--noiseonly --noise <rms>` (all new flags; `--offset off` switches the aligner
+half off for a before/after).
+
+**The level.** `rmsFloor` (0.005), the analyzer's `ATTACK_QUIETEST` (0.0015) and
+the re-attack rule's `REATTACK_TOP` (0.003) were numbers. A take 30 dB down never
+cleared them: CLICK@100 0.0% on all six design recordings at -30 dB and 51.0% at
+-20 dB on 2217. `src/audio/level.js` tracks the take's own running level (a held
+peak, 20 s memory) and its room (the quietest recent window, creeping up 12%/s),
+scales all three numbers by `min(1, level / 0.1)` (never below 1/100), and keeps
+the floor above 1.5 rooms (capped at a fifth of the level). Nothing moves for a
+take at or above -20 dBFS rms. A recording whose level is not at least twice its
+own minimum (the rms of a 4096 window of steady noise wobbles about 1%) is "only
+room": the floor stays where it was.
+CLICK@100 design/held-out, loud 70.21/69.62 (baseline 70.02/69.62); -12 dB
+70.06/70.07; -20 dB 70.90/69.91; -30 dB 70.56/69.91; baseline at -30 dB was 0.0.
+First attempt NOISE_MARGIN 3 left held-out at -20 dB 1.05 under loud (68.57): the
+guard acts on a quiet take and is hidden by the 0.005 cap on a loud one, so it is
+asymmetric by construction; 1.5 closes it. KNOWN LIMIT: a file that opens ON a
+note has no room to compare with yet (the first window IS the note); with a
+lead-in of room, as every recording a person starts has, it is fine, without one
+the first note of a very quiet take can be lost (unit test uses a 0.4 s lead-in).
+FALSE NOTES: silence and white room noise at 0.0005-0.01 rms give 0 heard notes
+before AND after (YIN already refuses noise; this is a guard, not a fix, and the
+test cannot tell them apart). A steady 110 Hz hum at room level: also 0.
+
+**The pitch offset.** `alignScore(..., { estimateOffset: true })` runs the aligner
+with the score moved by each of the five best k in -14..+14 by pitch histogram
+(plus k = 0) and counts exact matches; applies k only if it beats 0 by
+max(3, 20% of heard notes) and no other nonzero k is within 90% of it. The score
+notes it hands back are the caller's own; `offset` says what was applied.
+All 12 real recordings pick 0. +2 semitones: 8.8/13.2 -> 70.17/69.62 (identical to
+a right score); -2, +1, +7, +-12: same. `--degrade 14,8,14`: still 0 on all 12,
+65.99/66.15 against 66.05/66.09 before. `--degrade 14,8,14 --scoreshift 2`: the
+design set recovers, held-out recovers 4 of 6 and REFUSES (stays at 0, so a wrong
+offset is never applied) on 2296 and 2297. NOT WIRED INTO `scan-view.js`:
+`pairNotes` already has a gated octave search (FLOOR / LEAP, measured by
+`scan:floor` against takes of other pieces and reported to the player as "an
+octave above what is written") and `tests/scan-pair.test.js` pins that wording; a
+silent shift inside `alignByPitch` ate it, and a semitone shift widens the
+wrong-piece acceptance `scan:floor` prices. The next step is to offer the
+estimated k to THAT search as one more candidate and run `scan:floor`; it is not
+done. So the offset gain is real in the aligner and in the harness, and is NOT yet
+in the app's scanned-page route.
+
+## HYBRID ALIGNER (src/analysis/gap-path.js) — confident notes kept, every gap solved from the audio
+
+Behind an option (`aligner: 'hybrid'` on `clickTimesOf` / `clicksFromAlignment`, stored choice in
+`aligner-option.js`, `--aligner hybrid` on `npm run sync:click`); the old estimate is the default and is
+byte-for-byte unchanged (`--aligner` absent reproduces every recording's numbers). Anchors are baseline times the
+estimate KEPT whose pitch the frames also see RISE at the stamp (`confirmRise`); every gap between two anchors, and
+the two open ends, is a dynamic-programming path over 186 ms frames of per-pitch harmonic evidence with a start
+bonus at the rise, a duration prior from the score's beats and a ghost option. Quick (90 s) CLICK@100 / @250, old ->
+hybrid, tuned on DESIGN only: cello_design 73.7/93.7 -> 89.7/99.2, violin_design 77.0/90.6 -> 82.2/94.3,
+cello_heldout 76.3/96.9 -> 87.6/98.7, violin_heldout 85.7/99.8 -> 89.8/99.7, flute_heldout 94.5/99.4 ->
+98.2/99.8, cello_accompanied 40.6/61.9 -> 69.5/90.5. Full length held-out cello 70.9/94.2 -> 83.9/97.5.
+
+MEASURED AND LEFT OFF, so nobody builds them twice: `rival` (taking off what another score pitch out-sounds this
+one by) costs 0.4-2 points; `ownEvidence` (crediting the pinned note before a gap with its own sound) fixes a repeated
+note beside an anchor on synthetic audio and costs 1.3 points at CLICK@100 on the real recordings (resonance keeps a
+note's evidence up under the next one); a `lead` set from the anchors (putting the frames' clock on the segmenter's
+stamp clock) costs 1.2 at @100 and 5 at @50 against the labels. The hybrid's times sit +45 ms late against the
+labels at the median, like the stamps (+50): not tuned away here, it is the label-offset question. The path's own
+`sure` signal (mean evidence, rise at the start) predicts a wrong click at 16-29% against a 14% base rate: it is not
+a usable uncertainty flag and is not wired to the UI. Known weakness: a note repeating the pitch of the anchor
+before it (tests/gap-path.test.js). On hard accompanied material the gate keeps 7% of events as anchors, so there it
+is mostly a frame-level path, not a hybrid.
+
+## SCANNED PAGES ARE REFUSED (src/analysis/scan-match.js) — one path through the page, in bits, against takes that are not this music
+
+Behind an option (`pairing` in localStorage = `path`; `pairNotes(heads, played, { match: 'path' })`). The default is the
+old route and reproduces every route of the design run. `npm run sync:e2e -- --set design --pairing path --no-worth`
+and `node tools/scan-match-check.mjs --cond vector --foreign DIR --out F`. Cuts chosen on design (Suite 3) only.
+
+WHY. The old refusal (exact agreement under 0.70) overlaps for right and wrong music, so every design pairing was refused.
+The path's bits are compared with the same path's bits for the take backwards, scrambled in 2, 4, 8 and 16 notes and moved
+by 2, 3 and 5 semitones; a take that needs another clef for most of its sounds is refused too (the same music a fifth up).
+
+Design, accepted old -> path: right takes 0 -> 29 of 30; wrong pairings (other movements, suite without its own pages,
+transposed, scrambled up to 16 notes, page scrambled, 78 foreign takes, and stretches of 20 to 200 notes) 153 -> 0 of 3938.
+Nearest wrong one 0.95 of the margin (2220 down 4 semitones on its own page), 0.66 on the clef rule (cut 0.50, right ones
+reach 0.44). NOT counted as wrong, and accepted: the take in scrambled blocks of 32 notes (13 of 30; 63-80% of the sounds
+land on the head they belong to) and movements printed partly on the same pages.
+Right note, hybrid, as shipped -> path: vector 0 -> 85.1, raster 0 -> 83.7, photo 0 -> 82.3, soft photo 0 -> 38.3,
+suite 0 -> 85.1. Old aligner 73.9 / 70.8 / 71.5 / 36.5 / 73.9.
+REPEATS are followed by a jump in the path (about 25 bits). Of all the sounds a head has, vector hybrid 47.9 without
+jumps -> 84.2 with; right at EITHER time only 82.8 -> 85.1, because the old figure already takes one time. The jumps lose
+points on the right-at-either-time figure in 2222 (83.2 -> 74.0 vector), 2220 photo (63.0 -> 53.6) and 2218 raster
+(77.8 -> 74.8): not explained.
+
+HELD-OUT (Suite 4), once, code f02c838: right takes 1 -> 24 of 30; wrong pairings 118 -> 8 of 4042, all 8 the take in another
+key on its own pages (8 of 480). So the zero found on design does not hold there. Vector hybrid 0 -> 82.3, photo 0 -> 79.4,
+soft photo 4.8 -> 29.6 (3 of 6 takes placed).
+
+LIMITS. A stretch of 20 to 40 notes is hardly ever believed (right 20 notes: 36 of 72 old, 1 of 72 path; 40: 29, 8); the old
+route believes wrong ones of that length too (64 and 46 of 312). "Pitch right" in the bench counts the clef-only fallback
+name; strictly named pitches are 7% on design pages. 2.5 s for one take against a 3505-head suite, 0.2 to 0.9 s for a
+movement on an M5 Pro, on the main thread; not measured on a phone. Nothing in the app takes a press yet.
+
+### Wave 3 (track scan, builder 2): practice loops, takes in another key, why jumps lose points (pairing=path only)
+
+`node tools/scan-match-check.mjs --cond C --reads DIR --foreign DIR --out F` now also makes PRACTICE LOOPS (`loop`: a phrase
+of 8, 12 or 16 heard notes of the take played 3, 4 or 6 times; `wrong-loop`, `foreign-loop` the same of other music) and
+records the key test. The passes of a loop there are copies of the same heard notes, so repetition adds no new evidence.
+
+THREE CHANGES in `MATCH` (pairing=path only; the old route is untouched; e2e right-note on design is identical to the
+digit for both readers, so whole takes are placed exactly as before):
+- `back: 10` (+ log2 of `backWithin` 64 heads): when the take is JUDGED the path may step back a little, as a player going
+  back to the start of a phrase does. Not when it is placed (`backPlaced: false`): placing whole takes with it cut passes
+  into slivers of 2-5 heads where a figure comes round again (2220 raster hybrid 59.7 -> 50.7, 2222 no-jumps 83.2 -> 77.8).
+- `apart: true`: the shuffled rivals may not put two pieces one after the other where the take plays the same two one after
+  the other MORE THAN ONCE. Else a loop is its own rival (any two of its pieces were played in that order). A take that never
+  repeats itself is shuffled exactly as before.
+- `keyTest: true`: the take moved by any amount that is not whole octaves (the 4 moves up to 3 octaves that put the most of
+  its pitches on printed ones) is fitted to the page AS READ, one lane, no clef reading. If that fits better than the take
+  fits in any clef, the take is in another key. The old rivals (moves of 2, 3, 5) cannot see this: a fifth up is the page
+  in tenor clef, so with every semitone as a rival in all clefs right takes fall from 29 to 12 of 30 (right take +7 scores
+  859 bits against 1035 as played, 2217 vector). DEAD END: every semitone as an ordinary rival.
+
+DESIGN, accepted base -> after (5 page kinds; check runs in ~/data/sync-bench/wave3/scan/b2.*): right 29 -> 29 of 30,
+right stretches of 200/80/40/20 notes 50/23/8/1 -> 49/24/8/1 of 72; loops 0 -> 3 of 648; wrong pieces 0 -> 0 of 10490; transposed takes
+with the clef cut taken off 59 -> 2 of 384 (both +7, the clef-reading kind; the clef cut stays). Right music in blocks of
+16 out of order: 0 -> 4 of 120 (all 2221/16). Synthetic clean loops (reviewer's l3): 22 -> 91 of 120, 0 on another page.
+OPTION, not the default: `margin: 2.25, floor: 10` on top raises stretches to 51/30/14/6 and loops to 8 with no more wrong
+ones (the same 4 blocks of 16). Chosen on design (split by movements: 0 wrong on either half); held-out is used up, so it
+cannot be checked. The lead's choice.
+A take tuned a semitone off: refused before and after (0 of 60 reach the bits); nothing added or taken.
+Real-take loops stay refused: an 8-16-note phrase of these heard notes carries 6-12 bits, about what chance finds on a page.
+
+WHY JUMPS LOSE POINTS ON 2222 AND 2220 (hybrid right note, jumps on vs off): the passes are right (2222 vector: passes as
+events = the plan exactly) but (1) the first press goes to the FIRST time, and the first playing of 2222 is aligned worse
+than the second (heard marks right 59% / 72%; the first playing alone, without the rest, 61.6% / the second alone 70.9%:
+it is the playing, not the jump); with jumps off the one time per head is the second playing. (2) False short passes at
+the start of a take: 2222 raster [481-534] 48 heads at 0/48, 2220 photo [31-55] 0/20 (the opening placed on look-alike
+music, then a jump to where it belongs); a head in a false pass gets its first time there. Pressing the time of the longest
+pass a head is in: 2222 vector 73.4 -> 80.5, raster 67.2 -> 81.7, photo 63.8 -> 75.7, 2220 vector 59.2 -> 64.5, photo
+53.1 -> 60.7. Not done: it breaks "first press, first time". The lead's choice.
+
+OPTION `attack: true` (src/analysis/attack-snap.js, off by default; `--opts '{"attack":true}'`, in the app `hybrid: { attack: true }`
+in the click options). WHY URMP WAS WORSE THAN THE OLD ALIGNER: 3339 of its notes the segmenter HEARD are re-placed (their
+anchor is not confirmed by `confirmRise`), and the path puts a DETACHED note a median 34 ms before its attack (the 186 ms frame
+reaches into the note while the rest of it is silence) where the stamps sit at -2; one take then has two clocks. A placed note is
+now put on its own-pitch rise if that rise starts from under 0.2 of its peak (near silence), or from any foot if it repeats
+the pitch before it. Design, RIGHT0 / @50z, hybrid -> with: urmp 79.2/87.1 -> 88.6/91.5 (old 85.2), expressive-written 75.2/77.9 ->
+80.8/81.9, mn-plain 77.5/77.8 -> 77.9/77.8, rhythm07 +0.4/+0.8; worst: mn-head @50z -0.3, mn-wrong @100 -0.3, mn-skip RIGHT0
+-0.7 (its median crosses the 11.6 ms frame grid: RIGHT is unchanged). DEAD END: the same with any shallower foot (depth 0.5 / 0.7 for
+every note), or snapping to the nearest heard start: urmp 92 / 88 but mn-plain @50z 77.8 -> 72-65 (ripple of a ringing string).
+
+## SHORT FRAME (gap-path.js `preset: 'short'`, off by default) — 93 ms comb frame (186 ms under 130 Hz), the recording's own tuning
+
+`hybrid: { preset: 'short' }` (bench: `--opts '{"preset":"short"}'`) = `frameSeconds` 0.093, `lowFrameSeconds` 0.186 for the pitches
+under `lowBelowHz` 130, `tuning: 'recording'`, `confirmRise` 0.5. `frameEvidence` also takes `a4`; nothing in the app passes the
+player's own A to it yet (a whole-semitone A such as 415 needs that).
+MEASURED, design, full length, RIGHT0 / @50z / @100, change from the 186 ms hybrid: x2 +2.3 / +2.0 / +0.1, x2-norhythm +2.9 / +2.1 / +0.6,
+x2-norhythm-mistakes +4.0 / +2.3 / +0.5, x1.5 +1.3 / +2.2 / +0.7, mn-plain +1.8 / +1.1 / +0.6, urmp 79.2 -> 90.3 (+11.1) / +6.2 / +0.8 (all twelve
+instruments up by RIGHT0), expressive-written +14.1 / +10.1 / +1.3, Bach @100 +0.3. Leak 0 of 185195. Control wrong, RIGHT: mn-plain 0.8, urmp 0.4.
+THE GAIN IS TIGHTER PLACING, NOT MORE NOTES FOUND. At each run's own best constant delay (approximate RIGHT) it is +0.9 urmp,
++0.5 x2, +1.5 x2-norhythm-mistakes, -0.6 restart, -0.2 norhythm and skip, -0.1 mix and silence; @50 there is up on every set but mid (0.0) (urmp
++5.5, expressive +11.4, x2 +1.9); @100 there is down on head -1.3, restart -0.5, mid and rhythm03 -0.1. At zero delay, which is what the app uses, raw @50
+is LOWER on the MusicNet sets at their own speed (mn-plain 51.1 -> 49.8, head 44.2 -> 41.2, restart 44.2 -> 42.6), raw RIGHT up or equal but restart
+84.6 -> 84.1, skip 83.7 -> 83.4 (MusicNet labels are 25-40 ms early). It is NOT better at every constant delay, nor on every set.
+WORSE BY THE TABLE: rhythm07 RIGHT0 70.5 -> 67.2 (@50z 58.2 -> 65.3, @100 +1.3), head RIGHT0 -2.3 and @100 -0.9, mid @50z -2.8 and @100 -0.7,
+restart @100 -0.3. rhythm07 is a lumpy median; head and restart are down at any delay. Recording 2220 (cello) is unstable: @100 head
+56.5 -> 23.5 (85 notes, the click a steady 220 ms late), rhythm03 63.8 -> 55.5, norhythm 52.5 -> 44.7, skip 50.4 -> 44.3, mix 57.6 -> 50.8,
+mistakes 62.7 -> 57.1, restart 38.9 -> 34.8, accel 59.4 -> 55.3, but x1.5, x2 and x2-norhythm-mistakes +0.5 to +5. "A player who ignores the written rhythm, on that take" is not shown to work.
+LOW NOTES. 93 ms ALONE loses low notes whose upper partials are weak (synthetic, 3 partials, top pitch right of 32: E1 31 -> 19, G1 32 -> 28, A1
+32 -> 25, C2 32 -> 29) and urmp under MIDI 47 (@100 92.8 -> 87.6 under MIDI 40, n 97; 90.1 -> 87.6 from 40 to 46, n 395; tuba 97.3 -> 95.0). With the
+long frame under 130 Hz: synthetic E1 31 and 32 of 32 elsewhere, urmp 91.8 and 92.9, tuba 97.7. No real double bass and no voice measured. The cutoff is the pitch below
+which 93 ms cannot separate the 1st or 2nd partial of two neighbouring semitones; 90, 130 and 180 Hz were tried on design (180: mix @100 -0.9).
+TUNING. Within 1-3 cents of the reference at the median on MusicNet, Bach and urmp, 6 on expressive; the worst of 92 takes is 12 off (references on
+a 6 cent grid). Takes on design sit near A440, so it BUYS NOTHING MEASURABLE there (urmp and plain +0.2, expressive-violin -0.8) and can report -1 to
+-3 cents on a synthetic in-tune take. It is in the preset for takes away from A440, which are not on the bench.
+VERY FAST. REAL FAST under 100 ms, @100: mn-plain 77.7 -> 73.9 (238 notes; all in recording 2241), urmp 91.8 -> 93.2 (207 notes), Bach same, pooled 82.1 -> 81.6.
+Notes under 60 ms at x2 not more found. "Very fast works" still cannot be said. CPU of `frameEvidence`: 0.87 -> 0.45 s per minute of audio without low
+notes (2244), 0.83 -> 1.15 with them (2220), busy machine.
+TRIED AND NOT KEPT: the short frame only where the events come closer than 0.15 / 0.25 / 0.4 s (twice the time, urmp +0.6 /
++1.5 / +5.6 instead of +11.7); only in the gaps, or only at the anchors (gaps alone gets most of it at more than twice the time); the mean of both frames;
+46 ms (no better); whitening 40 bins (no better); `confirmRise` 0.3 (worse), 0.6 and 0.7 (urmp and x2 a little better, restart and
+rhythm07 @100 worse). `confirmRise` 0.5 / 0.6 at 186 ms does NOT give the gain (urmp -0.4 / +2.0): it is the frame.
+
+## FREE BENCH (tools/free-bench.mjs) — what its numbers mean since the 2026-12-02 repair
+
+`--quick` now hands the aligner the WHOLE score and the first 90 s of audio. The old `--quick` (score cut with the truth)
+is `--quick --excerpt-known`, labelled in the header and the JSON; every number published before (design plain 93.6, held-out
+93.9, exam 87.4, and `sync:click --quick`, which still cuts) is one of those. `--control leak` replaces the truth with random
+times and fails if one click changes: 0 of 58142 with the whole score, 5757 of 7414 with the cut one.
+MEASURED (hybrid, design, RIGHT %, same 90 s of audio): mn-plain 93.6 with the cut score, 60.7 with the whole score; full
+length 92.9. So a whole take is fine and A TAKE THAT STOPS PARTWAY IS NOT: the aligner spreads the rest of the score over the
+audio and never refuses a note that was not played (`refused` 0.0). mn-head and mn-mid are the sets for it.
+RIGHT is a one-sided window and goes up with a constant delay (urmp: +20 ms takes hybrid from 73.8 to 87.6). Compare aligners
+by RIGHT0 (the set's own signed median taken off every click), with @50z. Hybrid against old, RIGHT0, full length design:
+mn-plain 77.5 / 70.8, mn-norhythm 76.0 / 67.4, mn-x2-norhythm-mistakes 81.7 / 69.7, urmp 79.2 / 85.2 (hybrid is WORSE there),
+expressive-violin-written 75.2 / 76.4. RIGHTc moves the labels by each set's measured label offset (label-offsets.json:
+MusicNet design +40 ms, exam +25, x2 +20 / +15, urmp 0 / -5, expressive -15).
+Suspect labels are out of every denominator and printed beside it WITH them. The audit loses its power on short notes: it calls
+69% of the URMP notes under 100 ms suspect, and those labels were corrected by hand, so leaving them out flatters fast playing.
+Read both lines of REAL FAST. Bach prints @100 and @250 only. Design holds 112 unsuspect single notes really played under 60
+ms (mn-plain 48, mostly ornaments of 2241; Bach 46 on a 32 ms label grid; urmp 18), no set reaches the floor of 100, and @100
+spans more than one such note. "Very fast" is not measured on real audio by the design split; the x2 sets are sped-up recordings.
+
+## JUMPS ALIGNER (src/analysis/jump-path.js, option `jumps`) — what was tried on belief and short phrases
+
+One path that may start, stop, go back and skip anywhere. A whole take is refused when `believe` is under 1.45: the shape of the
+path on the frames, plus `told`, the share of the heard time the path is on that pitch. The frames alone at the same strictness
+refused one short take in ten. MEASURED AND NOT BUILT (design, 243-1271 takes against 144-160 wrong pieces): a gain from the 75th or
+90th percentile of the pitches' loud ends (`gainAt`) and a rise weighted by that gain (`gainRise`) move refusals and wrong
+acceptances together, and at 0.9 cost 1 point of path hits on mn-wrong and mn-repeat; a cheap short jump for every take gives
+real takes 1.4 -> 7 runs. What works is a SECOND reading with cheap jumps, taken only where it is believed 0.2 more (no real take of
+132 changes, 165 of 926 loops do), or above 2.0 by itself (the best wrong piece got 1.95).
+A passage written twice in the score and played once goes to either copy: about a third of the MusicNet windows of 8-30 notes
+have no click on the copy the label names, and no refusal either. The audio cannot say; only the player can.
+Known weak: a handful of chord-dense notes over and over, a tone written many times at one pitch from the middle of a piece,
+single left-out notes inside a run (not refused).
+
+JUMPS + ATTACK + SHORT, COMBINED (branch w3-sync, 2026-12-02). w2-aligner-b, w2-onset and w2-fast merged; `old` and `hybrid` give the same
+click on every row of every design set (full length and --quick 20/40/60/90) as ba05d82, `jumps` the same as w2-aligner-b, hybrid
+`attack` the same as w2-onset, hybrid `preset: 'short'` the same as w2-fast. `jumps: { attack: true }` puts the placed notes of every
+run on their own attack (hybridClicks `audioFrom`: a run's evidence is a piece of the take). Design, RIGHT0 / @50z, jumps -> jumps+attack:
+urmp 79.1/87.2 -> 88.7/91.6, expressive-written 76.0/78.9 -> 81.5/83.0, expressive 75.4/73.5 -> 79.0/76.2; MusicNet sets within
+-0.6..+0.8 RIGHT0 (skip -0.6, restart -0.3), @100 -0.3 on wrong/extra/mistakes; raw @50 (no delay removed, as the app plays it)
+about -0.5 on MusicNet (labels 25-40 ms early) and +6.5 on urmp. urmp-12-3-vc still 79.4 -> 71.5. Loops (aligner-a review benches):
+u-* RIGHT0 +3..+9, mn-* within 0.5. Leak 0 of 185195; wrong-piece nulls unchanged (100% mn-*, 89.4% urmp). Off by default.
+Not tuned for jumps: the attack and short numbers are wave 2's, tuned under the hybrid.
+
+JUMPS OPTIONS, ROUND 2 (w3-sync, 2026-12-03; numbers in ~/data/sync-bench/wave3/sync/REPORT.md "round 2"). What each option of
+`jumps` (JUMP_DEFAULTS in jump-path.js) does:
+- `inRun` (ON): an ESTIMATED time that falls outside its run's stretch of the recording (a run's own pairing from few pairs can put
+  notes seconds past the end of the take) is replaced by the path's own moment for that note, marked estimated. Design within 0.1.
+- `fillNull` (OFF): a believed run whose own pairing found NOTHING (every note null; a loop of 8 over accompaniment) gives its
+  notes the path's moments, marked estimated. Short MusicNet loops gain (mn-x8-8 press ok +7, x3-8 +13) but it gives times to
+  another piece wherever such a piece is believed: --control wrong urmp null 89.4 -> 88.1, loop-bench wrong control u-* 0.4-3.8
+  lower. No gate was found: the runs it fills on wrong-piece audio (329 on the urmp control, 646 on the loop control) and on real
+  loops (183) have the same spread of run quality (0.7-1.9) and of `told` (0.4-1.0). Dead end as it stands.
+- `wrong` (OFF; 2.5 turns it on): a wrong-note state, "a sound began here at another pitch". Anywhere in the path (round 1) it
+  lifted synthetic 40%-wrong takes 52 -> 88% placed right but let another piece through (null mn-plain 100 -> 92.7, urmp 89.4 ->
+  82.6). Since round 2 it is a SECOND reading that may only redraw runs the plain reading already believes (`withWrong`): a run
+  of it replaces the believed runs it holds if it is believed on its right notes alone at `shortQuality`, has no more wrong notes
+  than right, accounts for as many sounds, is believed more than they were, is cut to their written notes (never reaches past
+  them), and takes no time another believed run accounts for. The cut and the time rule each closed a leak found on a
+  --control wrong run (urmp; loop bench u-x3-30). ROUND 3: how free the take's rhythm is (`strayOf`, which turns on near
+  anchors and lowers the written rhythm's trust) is read on the plain runs, before the redraw. Read on the redrawn runs, a wrong
+  note's length (it sits wherever a sound began) made another recording look free: on the loop bench wrong control a believed
+  chance run whose pairing gave nothing got 19 of 19 notes a time (score notes outside the loop given a time 4451 -> 4518).
+  With all of it: wrong-piece null counts identical to `wrong` off on all four wrong controls (design mn-*/urmp, both loop
+  benches); score notes outside the loop given a time 4451 = 4451 (bench 2), 3641 -> 3642 (bench 1: one note, in a run the
+  plain reading already believed and timed); leak 0; design within 0.25 (x2 sets lose up to 0.24). Synthetic 40/50% wrong
+  52/35 -> 64/48 (not 88/76); synthetic other tune of 60 notes on the score's own pitches 192 -> 213 clicks (inside whole takes
+  the plain reading already believes, told 0.86-0.96: no gate separates them from real wrong-note takes, told 0.63-0.86).
+  The one real-loop gain of round 2 (u-x1-20 +0.40) was the rhythm flip and is gone. Stays OFF: the real loop benches do not
+  move (no real loop has many wrong notes).
+- `attack` (OFF): a placed note out of near silence is put on its own attack. Its MusicNet RIGHT0 gain (+0..+0.8) is a DELAY,
+  not a gain: raw @50 (nothing removed, as the app plays it) falls 0.2-1.0 on every MusicNet set, whose labels sit 25-40 ms early.
+  The real gain is on urmp and expressive-violin (re-run round 2, jumps -> jumps+attack: RIGHT0 +3.6..+9.6, raw @50 +3.4..+6.6).
+- `gap: null` means the gap path's defaults (it threw before round 2).
+
+## TUNING DISPLAY UNDER `jumps` (w3-all, after merging w3-sync into the tuning display)
+score-view.js paint: the click route is asked for every paint (the tuning display's rule: colours are the press's verdict),
+and with `aligner: 'jumps'` it is handed every heard sound (w3-sync's list, unchanged) whether or not the page has a picker,
+so the reader's colours and the review's agree under jumps too. A press shows the verdict pill (of the FIRST playing:
+note-verdict.js judges `click.start`) and then plays the next playing in turn (pressesOf); a note jumps refused is a fix
+target with no pill. urmp design, tools/tuning-display-bench.mjs: coloured 39.0% old, 27.3% hybrid, 27.0% jumps, 27.0%
+jumps+attack; |p90| 2.0 / 1.9 / 1.9 / 1.9 c; crosses 244 (208 false) / 143 (128) / 140 (125) / 217 (183). Attack adds 77
+crosses at the same coverage: not understood. tools/tuning-display-check.mjs with ALIGNERS=jumps SHOT_ALIGNER=jumps: 2
+notation checks fail on the synthetic take, the same way every run: the note played an octave up (its sound is G5) gets no
+press on its sound, so the page draws no 8ve and the sound's tile still speaks cents ("not on the page, not judged");
+the two unplayed last notes get dotted guess rings, not refusals (the take ends before them). Not fixed.
+
+## SCAN ALIGNER (src/analysis/scan-clicks.js, option `scan-aligner` in aligner-option.js; default 'old', unchanged)
+A scanned page's press times can now come from the audio: 'hybrid' (gap-path.js on the page's heads, printed columns as
+steps) or 'jumps' / 'jumps+attack' (jump-path.js on the page's heads as the score; names 'heard'; refuse 'both' = the
+pairing must place the take AND the path must believe it). Design e2e 2217-2222, pairing path, right note of sure heads:
+- app reader (shapes) vector / photo: today's press 72.9 / 69.7, hybrid 85.0 / 82.0, jumps 80.4 / 78.5, jumps 'heard'
+  83.7 / 78.8. Strip reader: press 77.0 / 77.7, hybrid 90.4 / 91.3, jumps 91.6 / 92.3.
+- USE THE PAIRING'S PITCHES. The path pairing's `passes[].midis` (the staff read in another clef where the sound said so)
+  must reach the aligner (packClicks carries them under the option). Without them the app reader's 2219 photo was 54.4
+  under jumps and 62.9 under hybrid (est-hybrid, which had them, 88.2).
+- DEAD END: names 'wild' (every estimated head also a semitone either side): 2219 vector 84.3 against 90.8, raster 50.7.
+  It only wins when the key was not read (key-off control), where 'heard' is nearly as good without the loss.
+- DEAD END: the path's belief alone as the refusal (refuse 'jumps'). It keeps practice loops (197 of 324 on the app reader
+  against 5 under 'both') and short takes, but it also gives times to 117 of 1014 foreign takes, 941 of 2808 foreign
+  loops and 65 of 156 20-note stretches of another movement (scan-pairing path: 0, 0, 0). No threshold on its quality or
+  believed-note count separates the two (tools/scan-times-check.mjs rows). Loops need another witness.
+- With names as estimated alone ('clef'), jumps lost nearly every page whose key was not read (key-off: 8.0 right note).
+- Report: ~/data/sync-bench/wave3/scan-times/REPORT.md.
+
+### Scan aligner, review fix (fixer, after the review of 9afcd14)
+- REPEATED NOTES ON A CLEAN TAKE. With the option on, tools/scan-review-check.mjs (now `SCAN_ALIGNER=hybrid|jumps|jumps+attack`,
+  a tone take and the recording handed to the review as main.js does) failed 4 checks: five B3s in a row, the gap path saw
+  no rise between them (186 ms frames) and put four ~90 ms early inside the B3 before, as guesses; pressSound found no
+  sound, the rings had no verdict. Rule 'repeat' (scan-clicks.js repeatsKept, default under both options): two heads the
+  pairing heard at their exact pitch on two consecutive sounds of that pitch, each >= 0.1 s, the first pressed in its
+  sound, the second's audio guess inside the first sound -> the second keeps its own sound. Design e2e, both readers, all
+  five page kinds: identical right note to the hybrid without it (0 sure heads change). 29/29 with every option.
+- DEAD ENDS (measured, kept as `keep` values for the bench): 'agree' (a guess anywhere inside its own sound -> solid at
+  its start) 85.0 -> 80.8 right note, app reader vector: the second of a merged repeated note lives inside the first's
+  sound. 'clash' (two heads in one sound -> the pairing's) -0.4 to -0.7, all 28 changed heads right->wrong (the segmenter
+  had split one note into pieces under 0.1 s). 'next' -0.2 to -0.9. 'near' (guess within 50 ms of its own sound's start ->
+  solid): 60% more solid heads, each slightly less often right, within100 -1.2: not taken.
+- JUMPS ORDER. guessesInOrder: a guess of the path between two solid heads of one staff that are in order stays between
+  them. Backward steps (app reader, 30 runs) 16 -> 5, all 5 on photo-soft where the rule does not reach (two solid heads
+  going back, or a guess without a solid neighbour on both sides); strips 0 -> 0; right note unchanged (+-0.1).
+- SOLID/DOTTED under the option: half as many solid heads as today's press, right 94.7% against 85.8%; dotted 84.5%
+  against 64.7% (app reader vector). Fewer rings can be coloured; those that are, are more often right.
+- NOT FIXED: 2220 (a movement with a repeat) app reader photo: hybrid sends heads 32-54 to the second time through
+  (45-56 s) where today's press has the first (20-31 s); both are guesses. 2220 photo-soft 37.0 -> 31.3.
+
+### Scan aligner, second review fix (after the review of 9694fc9): rings that get no verdict
+- THE FAULT WAS A CLASS, AND ON REAL TAKES IT IS LARGE. 'repeat' fixed one take. On clean tones at 0.1-0.4 s a note
+  (tests/scan-aligner.test.js, the reviewer's tune) 1-6 of 24 rings still had no verdict under hybrid and jumps: guesses
+  from the 186 ms frames land 4-60 ms BEFORE their own sound (in the gap, or the tail of the note before) and pressSound
+  finds nothing. tools/e2e-click.mjs now counts it on the real takes ("rings": of the sure heads the pairing ringed and
+  the route timed, how many presses land on a sound the ring can be judged on, and how often that sound is the true
+  note). App reader vector: today's press 75.8% judged (78.4% the true note); hybrid 45.9% (82.8%).
+- 'reach' (scan-clicks.js reachingOwn, now default with 'repeat'): a guess at most half a frame (93 ms) before the sound
+  the pairing heard its head at, exact pitch, keeps its TIME and carries `toward` = that sound's start; note-verdict.js
+  pressSound then takes the paired sound, unsure (a wrong note says so, cents are grey). App reader vector 45.9 -> 61.4%
+  judged, 85.2% the true note; strips 48.8 -> 66.6%; jumps 45.2 -> 51.2%. Right note and within100 do not move.
+- DEAD ENDS: moving those guesses to their sound's start ('sound') judges as many rings and costs within100 73.7 -> 69.1
+  (app reader vector), 82.1 -> 76.7 (strips): the segmenter's starts are late against the audio's. 'late' (a guess in
+  the silence after its own short sound, within 93 ms of its start, moved to it) clears the last synthetic ring and costs
+  12 per-take sets of 60 -0.2 to -0.5 (2220 strips vector 74.4 -> 73.9): a short sound then silence is mostly a blip
+  before the note. Kept as options.
+- LEFT: at 0.1 s the first note is placed 93 ms late (a press plays the next note), at 0.08 s three rings, at 0.3 s one
+  note 101 ms early. tools/scan-review-check.mjs's new fast take (0.1 s) fails on ring 0 under hybrid and jumps, and on
+  rings 0, 11-13 under jumps+attack: its attack snap puts a fast clean run one note late (+100 ms; gap-path/jump-path,
+  not touched here).
+- tools/scan-review-check.mjs: every take now gets its recording (before, four of five ran the old press under every
+  SCAN_ALIGNER) and a check that the option and the audio were asked for every take.
+- THE PAIRING DECIDES MORE THAN THE ALIGNER. Under the app's default pairing ('old') the six whole design takes are
+  refused, so the scan aligner changes nothing on them; it moves only short excerpts (tools/scan-times-check.mjs --hybrid,
+  sounds landed: right-200 34.7 -> 41.6%, right-40 37.3 -> 43.8, right-20 30.5 -> 30.1). Its gain on whole takes
+  (71.9 -> 84.0) needs pairing 'path', which refuses every wrong and foreign loop (old accepts 31/234 and 170/1404) and
+  loses short excerpts (right-20 sounds landed: old 30.5%, path 0).
+- Report: ~/data/sync-bench/wave3/scan-times/REPORT.md.
+
+## NOTATION ALIGNER CANDIDATES, WIRED (w3-all, track final-wiring; default still 'old')
+- THE DEFAULT IS ONE LINE: src/analysis/aligner-option.js `DEFAULT_ALIGNER` ('old'). The exam rule
+  (~/data/sync-bench/wave3/exam/RULE.md) picks 'old', 'jumps' or 'jumps+attack'; flip that constant and nothing else.
+  A stored choice the app knows (localStorage 'aligner') still wins over it; an unknown one gets the default.
+- 'jumps+attack' was not reachable from the app: `known()` listed hybrid and jumps only, so the setting read it as 'old'
+  and clickOptionsFor never passed `jumps: { attack: true }`. ALIGNERS (same file) now holds each choice's options, the
+  same the bench hands its aligner of that name. tests/aligner-candidates.test.js runs storage -> clickOptionsFor ->
+  clicksFromAlignment -> jump-path for each candidate and fails if a choice falls back to the estimate (5 of its 10 fail
+  on a74e0fa).
+- THE OCTAVE UNDER JUMPS. The path put its guess 78 ms BEFORE the G5 played for a printed G4 (tuning-display-check), so
+  pressSound found no sound: no '8ve', and the tile still said cents. clicksFromAlignment's jumps branch now gives such a
+  guess `toward` = the paired sound's start when it is at most half the 186 ms frame before it (scan-clicks.js 'reach',
+  the same rule on a scanned page); pressSound already takes that sound, unsure (no cents). No time moves: free-bench
+  design rows identical for old/hybrid/jumps/jumps+attack against a74e0fa (the bench calls clickTimesOf, not this route).
+  tuning-display-check now passes the same notation checks under jumps and jumps+attack as under old.
+- tools/with-aligner.mjs: `ALIGNER=<choice> node --import ./tools/with-aligner.mjs tools/<x>-check.mjs` runs any browser
+  check with that notation aligner. click-fix-check under jumps: the path gives NO time to notes 25-47 of its take (the
+  merged stretch 18-27 and twenty cleanly played notes after it), and a pin does not move the neighbours (0 of 9). Both
+  are the aligner's answers, not fixed here; the strip no longer says "the notes around it moved" when none did.

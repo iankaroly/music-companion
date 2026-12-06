@@ -3817,7 +3817,7 @@ export function notesInOrder(page) {
         // and cannot be, which is measured above midTrebleAt in scan-clef.js —
         // so a page can still carry a change this does not see, and where it
         // does not see one the answer here is exactly what it was before.
-        ...clefHere(staff, head.x),
+        ...(staff.named && !head.named ? { clef: null, clefConfidence: 0 } : clefHere(staff, head.x)),
         // …and the key signature with it, for the same reason: a note's pitch
         // is its position, the clef that names the lines, AND which of those
         // names the signature has altered. Null where this system's signature
@@ -3865,6 +3865,18 @@ export function notesInOrder(page) {
         // silent about the bar.
         accidental: head.accidental ?? null,
         ...(() => {
+          // A STAFF THE STRIP READER NAMED (strip-merge.js; only with that option on) says what each note is, clef, key
+          // and accidentals already in it. A head it did not name has no name, not a guess. `degree` stays null, which
+          // is what makes applyAccidentals leave these alone.
+          // WHO NAMED IT, AND HOW SURE (note-verdict.js trustedName): `nameFrom` 'strips' with the reader's own confidence in
+          // that note (strip-merge.js `sure`, its token's probability) where the reader named the head; 'shapes' below, where
+          // the name was worked out from the clef, key and step the app read itself.
+          if (staff.named) {
+            return {
+              midi: head.named ? head.midi ?? null : null, degree: null, keyAlter: 0, named: !!head.named,
+              ...(head.named ? { nameFrom: 'strips', ...(Number.isFinite(head.sure) ? { nameConfidence: head.sure } : {}) } : {}),
+            };
+          }
           // A PAGE WHOSE SYSTEMS DISAGREE NAMES NOTHING, and the stave's own
           // reading does not get to stand in for the page's.
           //
@@ -3900,7 +3912,7 @@ export function notesInOrder(page) {
             // can REPLACE it rather than add to it: a natural in a page of one
             // sharp is a natural, and adding zero to a sharpened F leaves it
             // sharp.
-            ? { midi: p.midi, degree: p.degree, keyAlter: key?.alter?.[p.degree] ?? 0 }
+            ? { midi: p.midi, degree: p.degree, keyAlter: key?.alter?.[p.degree] ?? 0, nameFrom: 'shapes' }
             : { midi: null, degree: null, keyAlter: 0 };
         })(),
       });

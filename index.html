@@ -1144,7 +1144,7 @@
     .score-mark.wrong { color: var(--bad); font-size: 0.7rem; }
     /* A semitone apart from a page that was READ off a photograph: a question
        rather than a verdict, so it is not the colour a mistake is. */
-    .score-mark.near { color: var(--muted); font-size: 0.7rem; }
+    .score-mark.near { color: var(--ink); font-size: 0.72rem; }
     .score-mark.passes { color: var(--muted); font-size: 0.62rem; }
     /* --- the Score tab ------------------------------------------------- */
     /* The page does NOT scroll inside its own little window any more. A box
@@ -1199,6 +1199,14 @@
     }
     #score-tab-summary > * { min-width: 0; max-width: 100%; }
     #score-tab-summary > .scan-pairing { flex: 1 0 100%; }
+    /* A scanned page says one or two short lines over the music; the sentences
+       behind them wait under "more" (score.js scanMore, wave 3 polish). */
+    #score-tab-summary > .scan-short { flex: 1 0 100%; display: block; color: var(--muted); font-size: 0.8rem; line-height: 1.4; }
+    #score-tab-summary > .scan-more { flex: 1 0 100%; font-size: 0.76rem; color: var(--muted); }
+    #score-tab-summary > .scan-more > summary { cursor: pointer; display: inline-block; padding: 0.2rem 0.6rem; color: var(--primary); list-style: none; }
+    #score-tab-summary > .scan-more > summary::-webkit-details-marker { display: none; }
+    #score-tab-summary > .scan-more[open] > summary { color: var(--muted); }
+    #score-tab-summary > .scan-more > .scan-pairing { margin-top: 0.4rem; }
 
     /* A READING MEASURE, ONCE THE SCREEN IS BIGGER THAN A PHONE.
        The app ships for iPad as well as iPhone, and a phone layout on a tablet
@@ -1220,6 +1228,14 @@
     /* The half of the analysis a photograph cannot do, said next to the thing
        that would fix it. Quiet — it is a footnote on a take that mostly worked,
        not a warning about one that did not. */
+    .scan-ref {
+      max-width: 30rem;
+      margin: 0.5rem auto 0;
+      color: var(--muted);
+      font-size: 0.72rem;
+      line-height: 1.45;
+      text-align: center;
+    }
     .score-scan-gap {
       max-width: 30rem;
       margin: 0.9rem auto 0;
@@ -1343,16 +1359,9 @@
     /* The marks sit in the same box as the picture and are placed in
        fractions of it, so they cannot drift from the music at any width. */
     .scan-marks { position: absolute; inset: 0; }
-    /* THE BARS, for tapping, and they take EVERY tap on the page now.
-       They used to sit under the marks so that a ring — a note you played,
-       with something particular to say about it — answered where a finger
-       covered both. The rings have stopped answering: on a photograph the
-       reader finds roughly one notehead where the paper has one but not
-       reliably THE one, so a note-level control on a scan is about the wrong
-       note some of the time (`score:hear`: pressing head 116 lit 121, 122 and
-       123). "I don't want to be able to press the note head. If you press the
-       note head, I just want to start at the beginning of that bar."
-       So the marks are marks, and the bar under them is the control.
+    /* THE BARS, for tapping (bar layer, off: BAR_SYNC). The marks never take a
+       press themselves: a press on a note is one hit test over the whole page
+       (src/ui/note-press.js), so a neighbour's box cannot steal it.
        Invisible until there is a reason to see one: a page covered in boxes is
        a page you cannot read the music off. */
     /* Scoped to a page on purpose. Loose, this rule turns anything that
@@ -1420,25 +1429,49 @@
       width: var(--ring);
       aspect-ratio: 1.3;
       transform: translate(-50%, -50%);
-      /* At least a finger, whatever the page is being shown at: a notehead on
-         a page scaled to a phone is two millimetres across, and this is a
-         control. The ring you SEE is the border; the target is the box. */
-      min-width: 22px;
-      min-height: 22px;
+      /* A mark's size and not a target's. These had a 22 px floor because they
+         WERE the control; the press now belongs to the page and reaches a
+         finger's width whatever the ring is (note-press.js), and on a phone the
+         floor laid a row of overlapping hoops over the notes one was trying to
+         press. */
+      min-width: 11px;
+      min-height: 9px;
       padding: 0;
       border-radius: 50%;
       border: 2px solid currentColor;
       background: none;
-      cursor: pointer;
       color: var(--muted);
       transition: background 120ms, color 120ms;
     }
     .scan-note[data-tone="good"] { color: var(--good); }
     .scan-note[data-tone="sharp"] { color: var(--sharp); }
     .scan-note[data-tone="flat"] { color: var(--flat); }
-    /* Neither a ring nor a silent marker takes a press: they are marks on the
-       music, and the bar box over them is what a finger is for. No hover, no
-       press state — an affordance for something that does not happen. */
+    /* Not the printed note: grey like any note with no cents verdict, and one
+       small mark beside it, the SAME mark notation hangs over its notehead
+       (score-view.js, page-verdicts.js MARK): ✕ another note, 8ve an octave out
+       (it used to be a plain ✕ here and 8ve on notation), ? a semitone from a
+       page that was READ, where either the page or the playing may be wrong.
+       The ring stays SOLID for all three: dashed already means "not played in
+       this take" (.scan-quiet), and the semitone question used to borrow it. */
+    .scan-note[data-tone="wrong"]::before, .scan-note[data-tone="octave"]::before,
+    .scan-note[data-tone="near"]::before {
+      content: '✕';
+      position: absolute;
+      left: 100%;
+      bottom: 70%;
+      color: var(--bad);
+      font-size: 0.6rem;
+      font-weight: 700;
+      line-height: 1;
+      white-space: nowrap;
+    }
+    .scan-note[data-tone="octave"]::before { content: '8ve'; }
+    .scan-note[data-tone="near"]::before { content: '?'; color: var(--ink); font-size: 0.66rem; }
+    .scan-note[data-tone="near"] { border-width: 2px; }
+    /* Neither a ring nor a silent marker takes a press OF ITS OWN: the page
+       under them does, and asks which head was nearest (scan-view.js). Two
+       finger-sized boxes round notes four pixels apart would each take the
+       other's press, whichever was drawn last. */
     .scan-note, .scan-quiet { pointer-events: none; }
     /* Lit by WEIGHT and a halo rather than by colour: the ring is already
        saying how the note landed, and a light that recoloured it would be two
@@ -1448,13 +1481,10 @@
       background: color-mix(in srgb, currentColor 22%, transparent);
       box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 28%, transparent);
     }
-    /* A notehead nobody played. It is a control — press it and the page says
-       so and sounds what is WRITTEN there, synthesised — but it is drawn as
-       faintly as a control can be and still be found: dashed, thin, and a
-       fraction of the ring's opacity. The rings are the take; these are the
-       page around it, and if they read as loudly as the rings the review stops
-       being about what was played. Neither layer takes a press any more; both
-       sit under the bars. */
+    /* A notehead nobody is known to have played, drawn as faintly as a mark can
+       be and still be found: dashed, thin, and a fraction of the ring's opacity.
+       The rings are the take; these are the page around it, and if they read as
+       loudly as the rings the review stops being about what was played. */
     .scan-marks.quiet { z-index: 0; }
     .scan-quiet {
       position: absolute;
@@ -1467,11 +1497,106 @@
          size and not a mark's. */
       padding: 0;
       border-radius: 50%;
-      border: 1px dashed currentColor;
+      border: 1.5px dashed currentColor;
       background: none;
-      color: var(--muted);
-      opacity: 0.42;
+      /* MEASURED at 390 px on a scanned page: the muted grey at 0.42 opacity was 1.5:1 against the paper, a ring nobody
+         could find. The paper is white in either theme (the page is a picture), so the ring's colour is fixed too: a
+         violet grey that is 3:1 or more against white once the opacity is on (tools/tuning-display-check.mjs). */
+      color: #6a6392;
+      opacity: 0.85;
       transition: opacity 120ms, background 120ms;
+    }
+
+    /* The same small dotted ring an uncertain note wears on notation (see
+       .score-mark.unsure): its place in the recording is worked out from the
+       notes either side. Scaled with the ring, because a photograph on a phone
+       has noteheads smaller than the dot is. */
+    .scan-note[data-estimated] { opacity: 0.75; }
+    .scan-quiet[data-estimated] { opacity: 0.8; }
+    .scan-note[data-estimated]::after, .scan-quiet[data-estimated]::after {
+      content: '';
+      position: absolute;
+      left: 50%;
+      top: calc(100% + 2px);
+      width: clamp(3px, 45%, 0.42rem);
+      aspect-ratio: 1;
+      transform: translate(-50%, 0);
+      border: 1.5px dotted var(--muted);
+      border-radius: 50%;
+    }
+    /* The press, answered before the sound is. */
+    .scan-note.pressed, .scan-quiet.pressed { animation: note-press 420ms ease-out; }
+    @keyframes note-press {
+      from {
+        opacity: 1;
+        background: color-mix(in srgb, var(--primary) 35%, transparent);
+        box-shadow: 0 0 0 5px color-mix(in srgb, var(--primary) 35%, transparent);
+      }
+    }
+    /* What a press on a note with no place in the take comes back with. */
+    .note-say {
+      position: absolute;
+      z-index: 6;
+      transform: translateX(-50%);
+      padding: 0.3rem 0.7rem;
+      border-radius: 999px;
+      background: var(--surface-solid);
+      color: var(--ink);
+      border: 1px solid var(--line-strong);
+      box-shadow: 0 0.2rem 0.7rem rgb(var(--sh) / 0.18);
+      font-size: 0.8rem;
+      line-height: 1.3;
+      white-space: nowrap;
+      pointer-events: none;
+      transition: opacity 200ms ease-out;
+    }
+    .note-say.gone { opacity: 0; }
+    /* "Finding the notes…": the app is working, not done. A spinner in the pill, the pill staying until the answer. */
+    .note-say.busy::before {
+      content: "";
+      display: inline-block;
+      vertical-align: -0.12em;
+      width: 0.75em;
+      height: 0.75em;
+      margin-right: 0.45em;
+      border-radius: 50%;
+      border: 2px solid var(--line-strong);
+      border-top-color: var(--primary);
+      animation: reader-opening-spin 0.9s linear infinite;
+    }
+    /* A phone page has a line of music every ~41 px: a smaller pill finds a gap beside the pressed note more often
+       (note-press.js pillPlace; wave 3 codefix review, 2218 at 390 px). */
+    @media (max-width: 480px) { .note-say { font-size: 0.75rem; padding: 0.2rem 0.55rem; line-height: 1.25; } }
+    /* The one tab stop over the notes: invisible until a keyboard is on it, and
+       never in the way of a finger. */
+    .note-keys {
+      position: absolute;
+      z-index: 5;
+      width: 24px; height: 24px;
+      min-width: 0; min-height: 0;
+      padding: 0; border: 0; border-radius: 50%;
+      background: transparent;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      outline: none;
+    }
+    .note-keys:focus-visible { outline: 3px solid var(--primary); outline-offset: 1px; }
+    .note-ping {
+      position: absolute;
+      z-index: 3;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      border: 2px solid var(--primary);
+      background: color-mix(in srgb, var(--primary) 25%, transparent);
+      pointer-events: none;
+      animation: note-ping 420ms ease-out both;
+    }
+    @keyframes note-ping { to { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) {
+      .note-ping { animation: none; }
+      .scan-note.pressed, .scan-quiet.pressed { animation: none; box-shadow: 0 0 0 3px var(--primary); }
+      .note-say { transition: none; }
+      .note-say.busy::before { animation: none; }
     }
 
     .scan-pairing { display: block; color: var(--muted); font-size: 0.76rem; margin-top: 0.25rem; }
@@ -1615,6 +1740,49 @@
        business being on screen while they are up: an instruction you are
        plainly not following, sitting over the foot of the music. */
     #reader:not(.bare) #reader-hint { display: none; }
+    /* "Reading page 1 of 2…": said at the top of the page while the reading pass is on this part, so a scan that is
+       still being read does not look finished. One line, its text replaced in place, no pointer: nothing moves under a
+       hand. Gone with the controls, which sit where it does. */
+    #reader-reading {
+      position: fixed;
+      left: 50%;
+      transform: translateX(-50%);
+      top: calc(0.7rem + env(safe-area-inset-top, 0px));
+      z-index: 4;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      max-width: min(26rem, 92vw);
+      padding: 0.4rem 0.9rem;
+      border-radius: 999px;
+      background: rgb(var(--sf) / 0.85);
+      -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+      border: 1px solid var(--glass-line);
+      color: var(--muted);
+      font-family: var(--display);
+      font-size: 0.78rem;
+      pointer-events: none;
+      /* opacity only: pop-in's scale() would replace the translateX(-50%) centring (review) */
+      animation: reading-in 200ms ease-out;
+    }
+    @keyframes reading-in { from { opacity: 0; } }
+    #reader-reading::before {
+      content: "";
+      width: 0.8rem;
+      height: 0.8rem;
+      flex: none;
+      border-radius: 50%;
+      border: 2px solid var(--glass-line);
+      border-top-color: var(--primary);
+      animation: reader-opening-spin 0.9s linear infinite;
+    }
+    #reader:not(.bare) #reader-reading { display: none; }
+    #reader.night #reader-reading {
+      background: rgb(30 32 36 / 0.85);
+      border-color: rgb(255 255 255 / 0.10);
+      color: #8d919a;
+    }
+    @media (prefers-reduced-motion: reduce) { #reader-reading, #reader-reading::before { animation: none } }
     html[data-reading] body { overflow: hidden; }
     html[data-reading] nav[role="tablist"] { display: none; }
     /* Nothing is selectable while a part is on the stand. Anything.
@@ -3627,6 +3795,49 @@
     .delta.better { color: var(--good); }
     .delta.worse { color: var(--bad); }
     .delta.none { color: var(--muted); font-weight: 500; }
+    /* --- an uncertain click, and the two-tap fix for it ------------------
+       Calm on purpose: a small dotted ring under the notehead, in the muted
+       ink, not an error colour. Not-sure is not wrong. A note the player has
+       set by hand wears a small solid dot in the primary colour instead. */
+    .score-mark.unsure, .score-mark.set {
+      width: 0.42rem; height: 0.42rem; padding: 0; border-radius: 50%;
+      transform: translate(-50%, 0); font-size: 0;
+    }
+    .score-mark.unsure { border: 1.5px dotted var(--muted); background: transparent; }
+    .score-mark.set { background: var(--primary); }
+    #click-fix {
+      /* above the floating tab bar, which the panels already leave 6.5rem for */
+      position: sticky; bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px)); z-index: 5;
+      margin: 0.8rem auto 0; max-width: 40rem;
+      padding: 0.7rem 0.8rem 0.6rem;
+      background: var(--surface-solid); color: var(--ink);
+      border: 1px solid var(--line-strong); border-radius: 0.9rem;
+      box-shadow: 0 0.4rem 1.4rem rgb(var(--sh) / 0.18);
+    }
+    #click-fix[hidden] { display: none; }
+    .click-fix-say { margin: 0 0 0.5rem; font-size: 0.86rem; line-height: 1.35; }
+    /* The strip scrolls sideways at a fixed scale (see ui/click-fix.js). `pan-x` hands horizontal drags to the
+       scroller and leaves a tap as a tap. */
+    .click-fix-line {
+      position: relative; height: 4rem; border-radius: 0.6rem;
+      background: var(--bg); border: 1px solid var(--line);
+      touch-action: pan-x; cursor: crosshair;
+      overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
+      scrollbar-width: thin;
+    }
+    .click-fix-line:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    .click-fix-track { position: relative; height: 100%; min-width: 100%; }
+    .click-fix-line canvas { position: absolute; top: 0; left: 0; display: block; }
+    .click-fix-guess, .click-fix-set {
+      position: absolute; top: 0; bottom: 0; width: 0; pointer-events: none;
+    }
+    .click-fix-guess { border-left: 2px dashed var(--muted); }
+    .click-fix-set { border-left: 2px solid var(--primary); }
+    .click-fix-guess[hidden], .click-fix-set[hidden] { display: none; }
+    #click-fix[data-state="done"] .click-fix-line { display: none; }
+    .click-fix-row { display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 0.5rem; }
+    .click-fix-row .ctl { min-height: 2.75rem; min-width: 4.5rem; }
+    .click-fix-row .ctl:disabled { opacity: 0.45; }
     #score-legend {
       display: flex;
       flex-wrap: wrap;
@@ -4618,6 +4829,10 @@
        size down, and sits wherever place() in ui/tour.js measures room for
        it — never past an edge (edge:fit) and never over the hole. */
     #tour { position: fixed; inset: 0; z-index: 100; }
+    /* NOT OVER A SCORE. The tour points at the tab bar's controls; a part open on the stand (the reader hides the tabs)
+       has none of them, and a card that says "Tap to listen" over a freshly imported page covered the music (390 wide:
+       a third of the screen). It waits out of sight and is back, on the same stop, when the part is closed. */
+    html[data-reading] #tour { display: none; }
     #tour-hole {
       position: absolute;
       box-shadow: 0 0 0 200vmax rgb(var(--sh) / 0.55);

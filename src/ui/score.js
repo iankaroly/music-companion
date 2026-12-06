@@ -8,6 +8,10 @@
 // can see the whole take before it decides anything, which is why a false start
 // or a skipped repeat comes out right.
 
+import { clickOptionsFor, scanClickOptionsForPages } from '../analysis/aligner-option.js';
+import { tuningFor } from '../analysis/tuning-option.js';
+import { MARK, clearPageVerdicts } from './page-verdicts.js';
+import { scanShortLines } from './scan-summary.js';
 import { parseScore } from '../analysis/musicxml.js';
 import { saying, why } from './why.js';
 import { readScoreFile } from '../analysis/mxl.js';
@@ -21,7 +25,10 @@ import { scanRhythm } from '../analysis/scan-rhythm.js';
 // numbers that should be the same come to disagree.
 import { spread } from '../analysis/scan-timing.js';
 import { showScore, paint } from './score-view.js';
+import { Pins, outlineOf } from '../analysis/click-correction.js';
+import { closeQuestionOf, createClickFix, formatClock } from './click-fix.js';
 import { showScanScore } from './scan-view.js';
+import { playTakeFrom } from './report.js';
 import { openReader, standAside as readerStandAside, transpositionOf } from './reader.js';
 import { intonationBounds } from './chart-utils.js';
 import { takeStats } from '../analysis/score-history.js';
@@ -53,6 +60,11 @@ let barSync = null;
 // Recording first and picking the piece second is the order this actually gets
 // used in.
 let pending = null;   // { notes, readings, a4 }
+// The two-tap fix for a click the app is not sure of (ui/click-fix.js). The pins are THIS take's: a second of one
+// recording means nothing in another, so a new take starts with none.
+let pins = new Pins();
+let fixer = null;
+let peaksFor = null;  // { recording, peaks }, the outline of the take drawn on the fix strip
 // The finished analysis, waiting for the Score tab to be looked at. The page
 // is NOT engraved here: an inactive tab panel is display:none, so a container
 // inside one measures zero and the engraver would lay the music out to a width
@@ -540,6 +552,29 @@ export function onLayoutRead(fn) {
   return () => layoutWatchers.delete(fn);
 }
 
+// HOW FAR THE READING PASS HAS GOT, for whoever is looking at that score: the reader, which used to say nothing while it was
+// open (a strip-read import is 17-35 s at 4x CPU, ui-checker 2026-12-05) because the only line was the Score tab's. One
+// subscription, fired as each page begins and once more, with `done`, when the pass ends however it ends. `readingOf` is
+// the answer for a reader that opens in the middle of it.
+const progressWatchers = new Set();
+const reading = new Map();
+
+export function onReadProgress(fn) {
+  progressWatchers.add(fn);
+  return () => progressWatchers.delete(fn);
+}
+
+export function readingOf(scoreId) {
+  return reading.get(scoreId) ?? null;
+}
+
+function readProgress(scoreId, state) {
+  if (state.done) reading.delete(scoreId); else reading.set(scoreId, state);
+  for (const fn of progressWatchers) {
+    try { fn(scoreId, state); } catch { /* a view that throws must not stop the reading */ }
+  }
+}
+
 function layoutRead(scoreId, layout) {
   for (const fn of layoutWatchers) {
     try { fn(scoreId, layout); } catch { /* a view that throws must not stop the reading */ }
@@ -549,8 +584,17 @@ function layoutRead(scoreId, layout) {
 async function measureNow(scoreId, note, standAside = null) {
   const payload = await loadScorePages(scoreId);
   if (!payload) return null;
+  try {
+    return await measureLoaded(scoreId, note, standAside, payload);
+  } finally {
+    readProgress(scoreId, { done: true });
+  }
+}
+
+async function measureLoaded(scoreId, note, standAside, payload) {
   const { layout, crops, sizes } = await readPages(payload, (page, total) => {
     status(`reading the pages… ${page + 1} of ${total}`);
+    readProgress(scoreId, { page: page + 1, total, done: false });
   }, (sofar) => {
     saveScoreLayout(scoreId, sofar.layout, sofar);
     layoutRead(scoreId, sofar.layout);
@@ -598,12 +642,19 @@ async function measureNow(scoreId, note, standAside = null) {
 // for it so that the page after the last page is the next piece.
 let programme = null;
 
+// The reader's question for a scan take's press options, asked with the pages it has at the time it asks (they are read while
+// it is open, and a page the strip reader named wants another aligner than one the app's own reader named).
+const scanOptionsOf = (recording) => (layout) => scanClickOptionsForPages(recording, layout);
+
 async function readPaperScore(row) {
   try {
     // The take on screen goes with it: on a scan the reader marks the notes it
     // can — how in tune each one was — onto the noteheads read off the page.
     await openReader(row, {
-      take: pending ? { notes: pending.notes } : null,
+      // …judged as the review judges them (note-verdict.js), so it needs the readings and the A as well
+      // …and, where a scan aligner is chosen (aligner-option.js `scan-aligner`), the take's audio for the press times
+      // (a function of the pages as the reader has them: the default aligner follows the reader that read them)
+      take: pending ? { notes: pending.notes, readings: pending.readings ?? null, a4: pending.a4 ?? 440, scanOptions: scanOptionsOf(pending.recording), tuning: tuningFor(pending.recording) } : null,
       setlist: programme,
       onSetlistMove: playFromSetlist,
     });
@@ -733,6 +784,7 @@ async function addFromFile(file) {
 // annotating twice without this leaves two of each.
 function resetSheet() {
   stopFollowing();
+  dropFixer();
   view?.destroy?.();
   view = null;
   ready = null;
@@ -761,6 +813,7 @@ function resetSheet() {
 // chosen before is the caller's to remember and restore, because only it knows
 // there was an interruption.
 export function forgetTakeOnScoreTab() {
+  dropFixer();
   view?.destroy?.();
   view = null;
   ready = null;
@@ -771,6 +824,7 @@ export function forgetTakeOnScoreTab() {
 // Used when the take itself goes away, not merely its page.
 export function clearSheet() {
   pending = null;
+  pins = new Pins();
   keptHere = false;
   resetSheet();
 }
@@ -852,7 +906,53 @@ function summarise(aligned, timing) {
   return sentence;
 }
 
-function legend(sheet) {
+function dropFixer() {
+  fixer?.destroy();
+  fixer = null;
+}
+
+// Tap 1 was the note (score-view.js); tap 2 is a place on the take. The pair becomes a pin and the whole review
+// is painted again, so the notes around it move with it. Undo takes the last pin back.
+function askToFix(note) {
+  const recording = pending?.recording;
+  if (!view || !(recording?.duration > 0) || typeof recording.extract !== 'function') return;
+  const stage = el('score-stage');
+  if (!stage) return;
+  if (!peaksFor || peaksFor.recording !== recording) {
+    peaksFor = { recording, peaks: outlineOf(recording.extract(0, recording.duration), recording.sampleRate) };
+  }
+  if (!fixer) fixer = createClickFix(stage);
+  const repaint = () => { if (view) paint(view, { ...view.last, pins }); };
+  fixer.bind({
+    canUndo: () => pins.canUndo,
+    onUndo: () => {
+      if (pins.undo() === null) return;
+      repaint();
+      fixer.done(pins.canUndo ? 'Undone. The note is back where it was.' : 'Undone. Every note is back where the app put it.');
+    },
+  });
+  fixer.ask({
+    label: note.label,
+    estimate: note.start,
+    duration: recording.duration,
+    peaks: peaksFor.peaks,
+    onSet: (t) => {
+      const was = new Map([...(view?.clicks ?? [])].map(([id, c]) => [id, c?.start]));
+      if (!pins.set(note.scoreNoteId, t, recording.duration)) return;
+      repaint();
+      // Said only where it happened: the old estimate re-solves the line around a pin, the path with jumps
+      // (aligner-option.js 'jumps') keeps the other notes where it heard them (click-fix-check: 0 of 9 moved), and a
+      // sentence saying they moved would be the plausible lie again.
+      const moved = [...(view?.clicks ?? [])].some(([id, c]) => id !== note.scoreNoteId && Number.isFinite(c?.start)
+        && (!Number.isFinite(was.get(id)) || Math.abs(c.start - was.get(id)) > 0.01));
+      fixer.done(`${note.label} set to ${formatClock(t)}. ${moved ? 'The notes around it moved with it.' : 'The other notes stay where they were.'}`);
+      // Hear it: the same press the first tap made, now at the place that was chosen.
+      if (note.played) onPick?.(note.played, t, true);
+    },
+  });
+}
+
+function legend(sheet, anyGuess = false, a4 = 440, kinds = new Set()) {
   const row = document.createElement('div');
   row.id = 'score-legend';
   // Three colours, so three swatches. The colour says only which way a note
@@ -862,14 +962,22 @@ function legend(sheet) {
   const { good } = intonationBounds();
   const swatch = (token, label) => `<span><b style="color:var(${token})">■</b> ${label}</span>`;
   row.innerHTML = [
-    swatch('--good', `in tune (within ${good}¢)`),
+    swatch('--good', `in tune (±${good}¢, A4 = ${a4} Hz)`),
     swatch('--sharp', 'sharp'),
     swatch('--flat', 'flat'),
-    swatch('--muted', 'never sounded'),
-    '<span><b style="color:var(--bad)">✕</b> a different note</span>',
+    // grey is two things and says both: a note nobody played, and one heard but not judged (too short, a chord, not
+    // steady, longer or shorter than written, or its place is a guess; note-verdict.js). Tap a note to hear which.
+    swatch('--muted', 'not played, or not judged'),
+    `<span><b style="color:var(--bad)">${MARK.wrong}</b> a different note</span>`,
+    // the octave and the semitone question only where the page carries one (page-verdicts.js MARK: one mark per kind,
+    // the same on notation, a scanned page, the reader and the review)
+    ...(kinds.has('octave') ? [`<span><b style="color:var(--bad)">${MARK.octave}</b> an octave out</span>`] : []),
+    ...(kinds.has('near') ? [`<span><b style="color:var(--ink)">${MARK.near}</b> a semitone from the page: the page or the playing may be wrong</span>`] : []),
     '<span><b style="color:var(--bad)">›</b> late in</span>',
     '<span><b style="color:var(--off)">‹</b> early in</span>',
     '<span><b style="color:var(--primary)">↗</b> arrived flat, corrected</span>',
+    // Only when there is one on the page: a legend entry for a mark nobody can see is noise.
+    ...(anyGuess ? ['<span><b style="color:var(--muted)">◌</b> place in the recording is a guess, tap to set it</span>'] : []),
   ].join('');
   sheet.after(row);
 }
@@ -1033,8 +1141,12 @@ function fullScreenLink() {
 }
 
 // Called on Stop, and when a saved take is reopened.
-export async function annotateTake(notes, { readings = null, a4 = 440, recordingId = null } = {}) {
-  pending = { notes, readings, a4, recordingId };
+export async function annotateTake(notes, { readings = null, a4 = 440, recordingId = null, recording = null } = {}) {
+  pending = { notes, readings, a4, recordingId, recording };
+  // the last take's page verdicts are not this take's: the review's graph goes back to its own colours until the page
+  // for this one is drawn (page-verdicts.js)
+  clearPageVerdicts();
+  pins = new Pins();
   // A take arriving is a take nobody has kept, whatever the last one was.
   keptHere = false;
   if (!current) return null;
@@ -1235,6 +1347,15 @@ async function renderScanTab() {
       payload,
       layout: payload.layout,
       notes: ready.played,
+      // A press on a printed note seeks the one player to that note's time.
+      play: playTakeFrom,
+      // what the rings are judged from (note-verdict.js): how steady and how alone each note was, and the A it was heard at
+      readings: pending?.readings ?? null,
+      a4: pending?.a4 ?? 440,
+      // the press times from the scan aligner chosen (aligner-option.js `scan-aligner`, by default the one that suits the
+      // reader that read these pages); null = the old estimate
+      clickOptions: scanClickOptionsForPages(pending?.recording, payload.layout),
+      tuning: tuningFor(pending?.recording),
     });
   } catch (err) {
     view = null;
@@ -1254,7 +1375,7 @@ async function renderScanTab() {
   // …AND IT IS OFF, ON PURPOSE, FOR THIS RELEASE. See BAR_SYNC.
   if (BAR_SYNC) try {
     const { attachBarSync } = await import('./bar-sync.js');
-    const { playTakeFrom, followPlayback } = await import('./report.js');
+    const { followPlayback } = await import('./report.js');
     const { saveBarAnchors } = await import('../store/db.js');
     // The marks belong to THIS take: an anchor is a second of one recording,
     // and yesterday's run of the same page was a different set of seconds. A
@@ -1378,7 +1499,7 @@ async function renderScanTab() {
       said.textContent = ` These came back ${how} ${pairing.octaveShift < 0 ? 'above' : 'below'}`
         + ' what is written — either played that way, or heard that way. They are marked'
         + ' where they are written.';
-      line.append(said);
+      scanMore(line).append(said);
     }
   }
   if (pairing.unmarked > 0 || pairing.spare > 0) {
@@ -1388,9 +1509,9 @@ async function renderScanTab() {
       extra.className = 'scan-pairing';
       extra.textContent = pairing.unmarked > 0
         ? ` ${pairing.played} notes played, ${pairing.heads} noteheads found on the pages read`
-          + ` — the last ${pairing.unmarked} are not on the page.`
+          + ` — ${pairing.passes ? `${pairing.unmarked} of them` : `the last ${pairing.unmarked}`} are not on the page.`
         : ` ${pairing.played} notes played onto ${pairing.heads} noteheads, in the order you played them.`;
-      line.append(extra);
+      scanMore(line).append(extra);
     }
   }
 
@@ -1398,11 +1519,8 @@ async function renderScanTab() {
   //
   // Inside the passage you played there are noteheads no note landed on —
   // either you skipped them, or the aligner could not place a note there. They
-  // are drawn, faintly, and they are pressable, and a mark on a page that
-  // nothing accounts for reads as a bug. Said in the same breath as what
-  // pressing one does, because the honest half of that answer is the surprising
-  // half: it sounds what is WRITTEN, synthesised, and never anything out of the
-  // recording — there is no recording of a note nobody played.
+  // are drawn, faintly, and a mark on a page that nothing accounts for reads as
+  // a bug.
   if (view.quiet > 0) {
     const line = el('score-tab-summary');
     if (line) {
@@ -1412,13 +1530,11 @@ async function renderScanTab() {
       // are now every head on the pages being shown that this take did not
       // play, not only the ones beside it. See the note above quietWanted.
       //
-      // The second half of this used to be "Press one to hear what is written
-      // there, synthesised" — an instruction, and a stale one: pressing a
-      // notehead on a scan does nothing at all any more, every tap on a page
-      // goes to the bar under it.
+      // Nothing about pressing is said here: a press on one that has a place in
+      // the recording plays it, and one that has none says so itself.
       extra.textContent = ` ${view.quiet} noteheads on these pages were not played in this take`
         + ' — the dashed ones.';
-      line.append(extra);
+      scanMore(line).append(extra);
     }
   }
 
@@ -1526,7 +1642,7 @@ async function renderScanTab() {
           + ' your pulse, and nothing here is claiming it is. How even you played is'
           + ' measured directly in the review of the take itself, which needs no page.';
       }
-      line.append(extra);
+      scanMore(line).append(extra);
 
       // …and then the note values, in ONE of two sentences that are never
       // blended. The two routes measure different things against different
@@ -1585,7 +1701,28 @@ async function renderScanTab() {
           + ` believed${why}, so nothing here can say whether a note was written`
           + ` long or short.${equal}`;
       }
-      line.append(said);
+      scanMore(line).append(said);
+    }
+  }
+
+  // THE SHORT FORM, which is all that shows: one or two plain lines over the page, and the sentences above behind
+  // "more". They used to be four paragraphs of grey prose between the player and the music ("…24 notes fell 0ms on
+  // average from an EQUAL division of their own stretch of page…", wave 3 tuning review, point 6). Nothing measured
+  // changed: every sentence is still written, word for word, with its class and its route, inside the disclosure.
+  {
+    const line = el('score-tab-summary');
+    if (line) {
+      const short = scanShortLines({
+        played: pairing.played, unmarked: pairing.unmarked, octaveShift: pairing.octaveShift, quiet: view.quiet, rhythm,
+      });
+      const more = line.querySelector(':scope > details.scan-more');
+      for (const text of short) {
+        const p = document.createElement('small');
+        p.className = 'scan-short';
+        p.textContent = text;
+        if (more) line.insertBefore(p, more);
+        else line.append(p);
+      }
     }
   }
 
@@ -1595,6 +1732,20 @@ async function renderScanTab() {
   // came up with every note clickable and nothing to play them with.
   syncDockVisibility();
   return view;
+}
+
+// The details behind a scanned page's short lines: one disclosure, made on first use, at the end of the summary row.
+function scanMore(line) {
+  let more = line.querySelector(':scope > details.scan-more');
+  if (!more) {
+    more = document.createElement('details');
+    more.className = 'scan-more';
+    const label = document.createElement('summary');
+    label.textContent = 'more';
+    more.append(label);
+    line.append(more);
+  }
+  return more;
 }
 
 // The take could not be found on these pages, and why.
@@ -1708,9 +1859,24 @@ async function renderScoreTabOnce() {
     // Just the one path. onPick is already selectPlayedNote, and calling it
     // twice ran the whole selection — teardown, zoom inset, playback, drones —
     // over the top of itself, which looks identical once it settles and is not.
-    onPickNote: (attempt) => onPick?.(attempt.played),
+    // A press on another note closes the fix strip's question (click-fix.js closeQuestionOf): it named the note it was
+    // opened on. A note that wants the fix opens it again on itself straight after (score-view.js: the pick, then the
+    // fix). The strip that says a fix was made stays, with its Undo.
+    onPickNote: (attempt, pick) => { closeQuestionOf(fixer); onPick?.(attempt.played, pick?.atTime ?? null, !!pick?.estimated); },
+    // null unless the hybrid aligner is chosen (the `aligner` setting) and the take's audio can be read back
+    clickOptions: clickOptionsFor(pending?.recording),
+    // the tuning rules chosen (tuning-option.js): null = today's gate
+    tuning: tuningFor(pending?.recording),
+    pins,
+    onFixNote: askToFix,
+    // what the colours are judged from: the take's readings (how steady, how alone each note was), the A it was
+    // heard at, and whether a semitone may be the page's (a part read off a photograph)
+    readings: pending?.readings ?? null,
+    a4: pending?.a4 ?? 440,
+    nearMiss: current.readFromPages === true,
   });
-  legend(stage);
+  legend(stage, [...(view.clicks?.values() ?? [])].some((c) => c.uncertain), pending?.a4 ?? 440,
+    new Set([...(view.verdicts?.values() ?? [])].map((v) => v.kind)));
   follow(view.noteheadFor);
   syncDockVisibility();
   return view;
@@ -1854,7 +2020,16 @@ export async function readCurrentScore() {
   }
   try {
     await openReader(current, {
-      take: ready ? { aligned: ready.aligned, timing: ready.timing } : null,
+      // the readings and the A go with it: the reader's colours are judged as the review's are (note-verdict.js)
+      take: ready ? {
+        aligned: ready.aligned, timing: ready.timing, readings: pending?.readings ?? null, a4: pending?.a4 ?? 440,
+        nearMiss: current.readFromPages === true,
+        // the review's own click route, so the reader judges each note on the sound the review's press plays
+        clickOptions: clickOptionsFor(pending?.recording),
+        tuning: tuningFor(pending?.recording),
+        // …and the notes the player set by hand on the review, so both screens colour a fixed note alike
+        pins: pins.size ? pins : null,
+      } : null,
       setlist: programme,
       onSetlistMove: playFromSetlist,
     });

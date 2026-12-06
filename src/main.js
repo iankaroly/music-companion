@@ -694,7 +694,7 @@ async function retuneTake(a4) {
     lastTake.a4 = a4;
   }
   showTake(retuned, recorder, { readings, a4, recordingId });
-  annotateTake(retuned, { readings, a4, recordingId })
+  annotateTake(retuned, { readings, a4, recordingId, recording: recorder })
     .catch(() => { /* score.js has already said so on the card */ });
   if (recordingId != null) {
     await retuneRecording(recordingId, { notes: retuned, readings, a4 })
@@ -1048,7 +1048,7 @@ async function keepTake({ toScore = false, name = null } = {}) {
     // just saved would mark the page but never attach the score to the take,
     // and the attachment would be lost until it was reopened.
     showTake(notes, recorder, { readings, a4, recordingId: id });
-    annotateTake(notes, { readings, a4, recordingId: id })
+    annotateTake(notes, { readings, a4, recordingId: id, recording: recorder })
       .then(() => (filed ? takeSaved(id) : null))
       .catch(() => {});
     refreshLibrary();
@@ -1393,7 +1393,7 @@ async function openRecording(r, { from = 'library' } = {}) {
   // shows no page, and picking one now attaches it.
   selectScore(r.scoreId ?? null)
     .then(() => annotateTake(data.notes, {
-      readings: data.readings, a4: data.a4, recordingId: r.id,
+      readings: data.readings, a4: data.a4, recordingId: r.id, recording: rec,
     }))
     // …AND THE PAGE IS ASKED FOR, because nothing else was going to ask.
     //
@@ -2853,7 +2853,7 @@ initWelcome(document, {
 // --- the score you played from -------------------------------------------------
 
 initScoreCard({
-  onPickNote: (note) => selectPlayedNote(note),
+  onPickNote: (note, atTime, estimated) => selectPlayedNote(note, atTime, estimated),
   onOpenScoreTab: () => showTab('score'),
   onScoreChanged: () => { refreshSaveLabel(); refreshLibrary(); },
 });

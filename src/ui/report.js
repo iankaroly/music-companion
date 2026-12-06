@@ -4,6 +4,9 @@ import { buildEmphasizedClip, findComparisonNote, findSameNotes } from '../audio
 import { timeStretch } from '../audio/stretch.js';
 import { renderOverviewChart, renderNoteChart } from './pitch-chart.js';
 import { intonationStatus, intonationHue, findNoteAt, cursorReading } from './chart-utils.js';
+import {
+  noteHue, momentHue, noteMark, closeUpWords, watchPageVerdicts, clearPageVerdicts, notAnotherNote,
+} from './page-verdicts.js';
 import { tuningOffset, sayTuningOffset, centreHz } from '../analysis/tuning-offset.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { toggleMenu } from './controls.js';
@@ -127,6 +130,14 @@ let cursorReadout = null;
 // both live; called by playTakeFrom, so a press on a bar of the music and a tap
 // on the graph land on the same panel.
 let selectAtMoment = null;
+
+// THE PAGE'S VERDICTS ARRIVE AFTER THE REVIEW IS DRAWN (the page is painted a moment later, and a scan's press times
+// later still), so the review repaints what it coloured when they do: the tiles, the held list, the graph and the box
+// over an open close-up. Set by renderReport / showOverview / showPlayback; one watcher for the open review.
+let refreshSelected = null;
+let refreshChart = null;
+let unwatchPage = null;
+let redoLanding = null;   // draws the landing panel again when the page's verdicts arrive or change
 
 function setPlayheads(t) {
   currentChart?.setPlayhead(t);
@@ -949,6 +960,7 @@ function showOverview(root, allNotes, recording, extras, selectNote, tileByNote)
 
   buildChart();
   builtAt = scroller?.clientWidth ?? 0;
+  refreshChart = rebuild;
 
   // THE PREVIOUS ONE, not this one. `showOverview` runs on every render and
   // nothing disconnects between takes — so a local `watching` starting at null
@@ -988,7 +1000,7 @@ function showOverview(root, allNotes, recording, extras, selectNote, tileByNote)
 // the overview cursor or picking a note out of the landing chart is a request
 // to LOOK at it, and starting the recording under someone who is reading a
 // graph is not the same gesture at all, so those callers leave it false.
-function showPlayback(root, tile, note, name, allNotes, recording, extras, tileByNote, atTime = null, autoplay = false) {
+function showPlayback(root, tile, note, name, allNotes, recording, extras, tileByNote, atTime = null, autoplay = false, estimated = false) {
   root.querySelector('#playback').hidden = false;
   selectedNote = note;
 
@@ -1010,8 +1022,17 @@ function showPlayback(root, tile, note, name, allNotes, recording, extras, tileB
   const selected = root.querySelector('#selected-note');
   selected.hidden = false;
   selected.className = note.chord ? 'degree chord' : 'degree';
-  selected.dataset.state = intonationHue(note.cents);
-  selected.innerHTML = `<b>${note.chord ? '+' : ''}${shown}</b>${centsLabel(note.cents)}${note.chord ? ' · chord' : ''}`;
+  // THE PAGE'S VERDICT where a page judged this take (page-verdicts.js): grey where the page is grey, and the page's
+  // own mark and words for a sound that was not the printed note. Without a page, as it always was.
+  const paintBox = () => {
+    selected.dataset.state = noteHue(note);
+    const words = closeUpWords(note);
+    selected.innerHTML = `<b>${note.chord ? '+' : ''}${shown}</b>`;
+    selected.append(words ? ` · ${words}` : centsLabel(note.cents));
+    if (note.chord) selected.append(' · chord');
+  };
+  paintBox();
+  refreshSelected = paintBox;
 
   // Reused by retuneCursorDrones below, which rewrites this box on every move
   // of a dragged cursor and should not be parsing HTML to do it.
@@ -1090,10 +1111,14 @@ function showPlayback(root, tile, note, name, allNotes, recording, extras, tileB
     // Inside a note the deviation is measured from that note; outside one —
     // between notes, in the run-in — there is nothing to be inside, and the
     // nearest semitone is the honest answer there.
-    const { midi: m, cents } = cursorReading(mf, findNoteAt(allNotes, t, 0));
-    selected.dataset.state = intonationHue(cents);
+    const inside = findNoteAt(allNotes, t, 0);
+    const { midi: m, cents } = cursorReading(mf, inside);
+    // grey inside a sound the page did not colour, and outside every sound once there is a page
+    selected.dataset.state = momentHue(inside, cents);
     cursorName.textContent = midiToName(m);
-    cursorCents.textContent = centsLabel(cents);
+    // inside a sound the page did not colour, the page's words for it rather than cents nobody should read
+    const words = inside ? closeUpWords(inside) : null;
+    cursorCents.textContent = words ? ` · ${words}` : centsLabel(cents);
     if (selected.firstChild !== cursorName) selected.replaceChildren(cursorName, cursorCents);
   };
   cursorReadout = showCursorReading;
@@ -1233,7 +1258,16 @@ function showPlayback(root, tile, note, name, allNotes, recording, extras, tileB
   // down the previous note's playback (`stopCompareDrones`, the zoom rebuild)
   // or rewires a control, and a clip started before any of it would be stopped
   // by its own panel finishing opening.
-  if (autoplay) playNoteAloud(root, recording, note, tile);
+  // An ESTIMATED press (scan-sync.js:clicksFromAlignment) is a moment, not a
+  // played note: the note passed in is only the nearest one the take has, so
+  // sounding IT would play the wrong note. Sound a short stretch from the
+  // estimated moment instead.
+  if (autoplay) {
+    const aloud = estimated && Number.isFinite(atTime)
+      ? { ...note, start: atTime, end: Math.min(recording?.duration ?? atTime + 0.5, atTime + 0.5) }
+      : note;
+    playNoteAloud(root, recording, aloud, tile);
+  }
 }
 
 function wireSpeedButtons(root) {
@@ -1252,7 +1286,8 @@ function wireSpeedButtons(root) {
 
 function degreeState(d) {
   if (!d.played) return 'missed';
-  return intonationHue(d.played.cents);
+  // the page's verdict where there is a page (page-verdicts.js), else as before
+  return noteHue(d.played);
 }
 
 // Renders the intonation report from a bestAlignment() result. The full-
@@ -1389,7 +1424,7 @@ function buildHeldList(root, standing, tileByNote, selectNote) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'held-jump';
-    button.dataset.state = intonationHue(note.cents);
+    button.dataset.state = noteHue(note);
     const name = tileByNote.get(note)?.name ?? midiToName(note.midi) ?? '—';
     const at = note.start;
     const held = note.end - note.start;
@@ -1434,7 +1469,7 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
   // recording: it holds only notes out of THIS take (`degrees.filter(d =>
   // d.played)`), and a note that is not in it leaves here without opening a
   // panel and without a sound. See playNoteAloud.
-  const selectNote = (note, atTime = null, { play = false } = {}) => {
+  const selectNote = (note, atTime = null, { play = false, estimated = false } = {}) => {
     const entry = tileByNote.get(note);
     if (!entry) return;
     // While a passage is being marked, taps name its bounds instead of playing.
@@ -1443,14 +1478,14 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
       return;
     }
     currentChart?.setHighlight?.(note);
-    showPlayback(root, entry.tile, note, entry.name, allNotes, recording, extras, tileByNote, atTime, play);
+    showPlayback(root, entry.tile, note, entry.name, allNotes, recording, extras, tileByNote, atTime, play, estimated);
   };
   // A note picked in ANOTHER VIEW is a note somebody pressed on a score — the
   // photograph's rings (scan-view.js) and the engraved noteheads (score.js)
   // both arrive here through main.js's `selectPlayedNote`. That press is the
   // user's own sentence, "if you click on a note on the score you hear that
   // note in the audio", so it plays.
-  selectFromOutside = (note, atTime = null) => selectNote(note, atTime, { play: true });
+  selectFromOutside = (note, atTime = null, estimated = false) => selectNote(note, atTime, { play: true, estimated });
 
   // WHICH NOTE WAS BEING PLAYED AT THIS SECOND — the question a bar press asks.
   //
@@ -1478,11 +1513,14 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
   // Spoken form of a tile, for anyone who isn't looking at the colour.
   const spoken = (d) => {
     if (!d.played) return `${d.name}, missed`;
+    // a note the page marks as another note has no cents: the played and the printed names instead
+    const other = notAnotherNote(d.played);
+    if (other) return `${other.spoken}${d.played.chord ? ', chord note' : ''}`;
     const cents = Math.round(d.played.cents);
     const how = cents === 0 ? 'exactly in tune'
       : `${Math.abs(cents)} cents ${cents > 0 ? 'sharp' : 'flat'}`;
     // The tile is coloured in tune / sharp / flat, so that is what it says.
-    const tier = { good: 'in tune', sharp: 'sharp', flat: 'flat' }[degreeState(d)];
+    const tier = { good: 'in tune', sharp: 'sharp', flat: 'flat' }[degreeState(d)] ?? closeUpWords(d.played) ?? 'not judged';
     return `${d.name}, ${how}, ${tier}${d.played.chord ? ', chord note' : ''}`;
   };
 
@@ -1496,7 +1534,8 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
     if (playable) tile.type = 'button';
     tile.className = d.played?.chord ? 'degree chord' : 'degree';
     tile.dataset.state = degreeState(d);
-    const label = d.played ? centsLabel(d.played.cents) : 'missed';
+    // the page's mark in place of the cents where the sound was not the printed note
+    const label = d.played ? (noteMark(d.played) ?? centsLabel(d.played.cents)) : 'missed';
     tile.innerHTML = `<b>${d.played?.chord ? '+' : ''}${d.name}</b>${label}`;
     tile.setAttribute('aria-label', playable ? `${spoken(d)}. Play it back.` : spoken(d));
     if (playable) {
@@ -1571,18 +1610,39 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
   // The chart is the centre of this screen and a canvas says nothing to a
   // screen reader, so it carries a summary of what it draws.
   const chartEl = root.querySelector('#pitch-chart');
+  const sayChart = () => {
   if (chartEl && allNotes.length) {
     // Named the way the chart is coloured, so the spoken summary and the
     // picture are the same three groups.
-    const tally = { good: 0, sharp: 0, flat: 0 };
-    for (const n of allNotes) tally[intonationHue(n.cents)]++;
+    const tally = { good: 0, sharp: 0, flat: 0, none: 0 };
+    for (const n of allNotes) tally[noteHue(n)] = (tally[noteHue(n)] ?? 0) + 1;
     const span = allNotes.at(-1).end - allNotes[0].start;
     chartEl.setAttribute('role', 'img');
     chartEl.setAttribute('aria-label',
       `Pitch over ${Math.round(span)} seconds. ${allNotes.length} notes: `
-      + `${tally.good} in tune, ${tally.sharp} sharp, ${tally.flat} flat. `
+      + `${tally.good} in tune, ${tally.sharp} sharp, ${tally.flat} flat${tally.none ? `, ${tally.none} not judged` : ''}. `
       + 'The note list above has each one.');
   }
+  };
+  sayChart();
+
+  unwatchPage?.();
+  unwatchPage = watchPageVerdicts(() => {
+    for (const d of degrees) {
+      const tile = rowFor.get(d);
+      if (!tile || !d.played) continue;
+      tile.dataset.state = degreeState(d);
+      const label = noteMark(d.played) ?? centsLabel(d.played.cents);
+      tile.innerHTML = `<b>${d.played.chord ? '+' : ''}${d.name}</b>${label}`;
+      const playable = tile.tagName === 'BUTTON';
+      tile.setAttribute('aria-label', playable ? `${spoken(d)}. Play it back.` : spoken(d));
+    }
+    applyHeldFilter?.();
+    redoLanding?.();
+    sayChart();
+    refreshChart?.();
+    refreshSelected?.();
+  });
 
   // Make the card visible BEFORE rendering the chart — a hidden container
   // measures 0 wide and the chart would fall back to a guessed width.
@@ -1590,15 +1650,17 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
 
   if (extras.readings?.length && allNotes.length > 0) {
     showOverview(root, allNotes, recording, extras, selectNote, tileByNote);
-    renderLanding(root, allNotes, extras.readings, extras.a4 ?? 440, {
+    redoLanding = () => renderLanding(root, allNotes, extras.readings, extras.a4 ?? 440, {
       onPickNote: (note) => selectNote(note),
     });
+    redoLanding();
     initPassages(root, allNotes, {
       recordingId: extras.recordingId ?? null,
       onPlaySpan: (from, to) => playSpan(root, from, to),
     });
   } else {
     root.querySelector('#playback').hidden = true;
+    redoLanding = null;
     hideLanding(root);
     hidePassages(root);
   }
@@ -1606,8 +1668,13 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
 
 // Select one of the take's notes from another view. A no-op when no report is
 // open, or when the note came from a take that is no longer on screen.
-export function selectPlayedNote(note) {
-  if (note) selectFromOutside?.(note);
+export function selectPlayedNote(note, atTime = null, estimated = false) {
+  if (note) selectFromOutside?.(note, atTime, estimated);
+}
+
+// The open review's graph, for a check to ask what each band is drawn as (tools/tuning-display-check.mjs).
+export function reviewChart() {
+  return currentChart;
 }
 
 export function hideReport(root) {
@@ -1635,6 +1702,13 @@ export function hideReport(root) {
   const held = root.querySelector('#held-list');
   if (held) { held.replaceChildren(); held.hidden = true; }
   cursorReadout = null; // the box it wrote into belongs to a closed report
+  refreshSelected = null;
+  refreshChart = null;
+  unwatchPage?.();
+  unwatchPage = null;
+  redoLanding = null;
+  // the take is gone, and so is what its page said about it
+  clearPageVerdicts();
   selectAtMoment = null; // …and so do the notes it would have looked through
   selectedNote = null;
 }

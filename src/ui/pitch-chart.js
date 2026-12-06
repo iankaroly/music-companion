@@ -1,5 +1,6 @@
 import { midiToName } from '../analysis/note-utils.js';
-import { findNoteAt, intonationHue, cursorReading } from './chart-utils.js';
+import { findNoteAt, intonationHue, cursorReading, axisNames } from './chart-utils.js';
+import { momentHue, noteHue, noteMark, notAnotherNote } from './page-verdicts.js';
 import { palette, onThemeChange } from './theme.js';
 
 // Two synced views: the session overview (pitch contour, notes tinted by
@@ -12,13 +13,16 @@ const C = palette;
 // Three colours: in tune, sharp, flat. How far off is already in the picture —
 // it is the height of the trace above or below the note's line — so colour is
 // spent on the direction instead of saying the same thing twice.
+//
+// …AND GREY, where the page beside the review judged nothing (page-verdicts.js): a sound the page left grey, marked as
+// another note, or never pressed to is grey here too. Without a page there is no grey and nothing changes.
 const STATUS_LINE = () => {
   const p = C();
-  return { good: p.good, sharp: p.sharp, flat: p.flat };
+  return { good: p.good, sharp: p.sharp, flat: p.flat, none: p.muted };
 };
 const STATUS_SPAN = () => {
   const p = C();
-  return { good: p.goodFill, sharp: p.sharpFill, flat: p.flatFill };
+  return { good: p.goodFill, sharp: p.sharpFill, flat: p.flatFill, none: p.wave };
 };
 // The note-name gutter used to be a fixed 44px, which is a tenth of a phone
 // screen spent on labels. Trimming it to a guess was worse: "C#4" is wider
@@ -236,7 +240,9 @@ function drawLiveCents(ctx, canvas, pts, playhead, x, y, cssW, cssH) {
   if (!p || p.mf === null || Math.abs(p.time - playhead) > 0.08) return;
   const nearest = Math.round(p.mf);
   const cents = (p.mf - nearest) * 100;
-  const label = `${midiToName(nearest)} ${cents >= 0 ? '+' : ''}${cents.toFixed(0)}¢`;
+  // inside a sound the page marks as another note there are no cents to print: the played and the printed names
+  const other = p.note ? notAnotherNote(p.note) : null;
+  const label = other ? other.short : `${midiToName(nearest)} ${cents >= 0 ? '+' : ''}${cents.toFixed(0)}¢`;
 
   ctx.font = `600 ${LIVE_FONT_PX}px -apple-system, "Segoe UI", Roboto, sans-serif`;
   const padX = 6;
@@ -257,11 +263,13 @@ function drawLiveCents(ctx, canvas, pts, playhead, x, y, cssW, cssH) {
   const by = Math.max(PAD.top + 2, Math.min(y(p.mf) - hBox / 2, cssH - PAD.bottom - hBox - 2));
 
   const c = C();
-  ctx.fillStyle = STATUS_SPAN()[intonationHue(cents)];
+  // grey where the page judged nothing (page-verdicts.js); otherwise as it always was, by the number it prints
+  const hue = p.status === 'none' ? 'none' : intonationHue(cents);
+  ctx.fillStyle = STATUS_SPAN()[hue] ?? c.wave;
   ctx.beginPath();
   ctx.roundRect(bx, by, w, hBox, 999);
   ctx.fill();
-  ctx.strokeStyle = STATUS_LINE()[intonationHue(cents)];
+  ctx.strokeStyle = STATUS_LINE()[hue] ?? c.muted;
   ctx.lineWidth = 1.2;
   ctx.stroke();
   ctx.fillStyle = c.ink;
@@ -415,7 +423,8 @@ export function renderOverviewChart(canvas, {
     // around it the square will show blue. If that is the case, that part of
     // the line should be blue and match it."
     const note = findNoteAt(notes, r.time, 0);
-    pts.push({ time: r.time, mf, status: intonationHue(cursorReading(mf, note).cents), note });
+    // On a page, only inside a sound the page coloured; grey elsewhere (page-verdicts.js momentHue).
+    pts.push({ time: r.time, mf, status: momentHue(note, cursorReading(mf, note).cents), note });
   }
   // Notes are drawn per screenful too, so they get the same bisection.
   const noteStarts = notes.map((n) => ({ time: n.start, n }));
@@ -448,8 +457,19 @@ export function renderOverviewChart(canvas, {
       // filter is there to clear.
       if (!isShown(n)) continue;
       const spanW = Math.max(2, x(n.end) - x(n.start));
-      ctx.fillStyle = STATUS_SPAN()[intonationHue(n.cents)];
+      ctx.fillStyle = STATUS_SPAN()[noteHue(n)] ?? C().wave;
       ctx.fillRect(x(n.start), PAD.top, spanW, h);
+      // the page's mark for a sound that was not the printed note: the same ✕ / 8ve / ? over the band
+      const mark = noteMark(n);
+      if (mark) {
+        ctx.save();
+        ctx.fillStyle = mark === '?' ? C().ink : C().bad;
+        ctx.font = '700 11px -apple-system, "Segoe UI", Roboto, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(mark, x(n.start) + spanW / 2, PAD.top + 2);
+        ctx.restore();
+      }
       if (highlight.has(n)) {
         ctx.strokeStyle = C().ink;
         ctx.lineWidth = 1;
@@ -471,7 +491,7 @@ export function renderOverviewChart(canvas, {
         if (amp <= 0) continue;
         const note = findNoteAt(notes, (ta + tb) / 2, 0);
         ctx.fillStyle = note && isShown(note)
-          ? STATUS_LINE()[intonationHue(note.cents)] : C().muted;
+          ? STATUS_LINE()[noteHue(note)] ?? C().muted : C().muted;
         const barH = Math.max(0.6, amp * 0.92 * (h / 2 - 2));
         ctx.fillRect(px, mid - barH, 1, barH * 2);
       }
@@ -520,7 +540,8 @@ export function renderOverviewChart(canvas, {
       ctx.textBaseline = 'middle';
       ctx.textAlign = x(hoverPt.time) > cssW / 2 ? 'right' : 'left';
       const dx = x(hoverPt.time) > cssW / 2 ? -8 : 8;
-      ctx.fillText(`${midiToName(nearest)} ${cents >= 0 ? '+' : ''}${cents.toFixed(0)}¢`,
+      const other = hoverPt.note ? notAnotherNote(hoverPt.note) : null;
+      ctx.fillText(other ? other.short : `${midiToName(nearest)} ${cents >= 0 ? '+' : ''}${cents.toFixed(0)}¢`,
         x(hoverPt.time) + dx, Math.max(PAD.top + 8, y(hoverPt.mf) - 10));
     }
     ctx.restore();
@@ -532,11 +553,7 @@ export function renderOverviewChart(canvas, {
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'right';
       const rowH = h / (yMax - yMin);
-      for (let m = Math.ceil(yMin); m <= Math.floor(yMax); m++) {
-        const pc = ((m % 12) + 12) % 12;
-        const natural = ![1, 3, 6, 8, 10].includes(pc);
-        const labeled = rowH >= 13 || (rowH >= 6.5 && natural) || pc === 0 || pc === 2 || pc === 7;
-        if (!labeled) continue;
+      for (const m of axisNames(yMin, yMax, rowH)) {
         ctx.fillStyle = C().muted;
         ctx.fillText(midiToName(m), PAD.left - LABEL_GAP, y(m));
       }
@@ -700,6 +717,8 @@ export function renderOverviewChart(canvas, {
   });
 
   controller.range = { t0, t1 };
+  // what each band is drawn as, asked of the chart rather than worked out again (tools/tuning-display-check.mjs)
+  controller.toneOf = (n) => ({ hue: noteHue(n), mark: noteMark(n) });
   controller.xOfTime = contentX;
   controller.timeAtX = timeAtContentX;
   controller.notes = noteStarts;
@@ -730,7 +749,8 @@ export function renderNoteChart(canvas, {
     // measures it — against the note the moment is inside, or the nearest
     // semitone where it is in none — so the box and the line under it never
     // disagree. See drawTrace and cursorReading.
-    const status = intonationHue(cursorReading(mf, findNoteAt(notes, r.time, 0)).cents);
+    const inNote = findNoteAt(notes, r.time, 0);
+    const status = momentHue(inNote, cursorReading(mf, inNote).cents);
     pts.push({ time: r.time, dev, status, inTarget: r.time >= note.start && r.time <= note.end });
   }
 

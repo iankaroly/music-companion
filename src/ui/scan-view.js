@@ -21,16 +21,27 @@
 // without knowing which kind of score they are looking at, and none of it had
 // to be written twice.
 
+import { refineTuning } from '../analysis/tuning-refine.js';
 import { openPaper } from './paper.js';
 import { notesInOrder } from '../analysis/scan-read.js';
 import { pitchOf } from '../analysis/scan-notes.js';
 import { NO_KEY } from '../analysis/scan-key.js';
-import { intonationHue } from './chart-utils.js';
+import { intonationBounds } from './chart-utils.js';
+import { scanVerdicts, sayVerdict } from '../analysis/note-verdict.js';
+import { MARK, publishPageVerdicts } from './page-verdicts.js';
+import { instrument } from '../analysis/instruments.js';
 import { findStart } from '../analysis/scan-align.js';
 import { alignScore } from '../analysis/align-score.js';
 import { syncTake } from '../analysis/scan-sync.js';
+import { matchTake } from '../analysis/scan-match.js';
+import { pairingOptions } from '../analysis/aligner-option.js';
+import { clicksSoon } from './scan-times.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { stopWrittenPitch } from '../audio/written-pitch.js';
+import { warmAudio } from '../audio/context.js';
+import {
+  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, nearestHead, oncePerHead, pressReach, sayAt, settleSay,
+} from './note-press.js';
 
 // Every notehead the page reader found, in reading order, carrying the page it
 // is on and the staff space it was measured against.
@@ -476,7 +487,14 @@ function agreementOf(tally) {
 // Two routes in, and which one runs is decided by whether the page managed to
 // read its own clef. The order is still the order you played in; what it no
 // longer assumes is that you started at the top of the piece.
-export function pairNotes(heads, played) {
+//
+// `options.match === 'path'` asks scan-match.js instead (the refusal, the marks and repeats; see pairByPath). The
+// default is this route, unchanged.
+export function pairNotes(heads, played, options) {
+  if (options?.match === 'path' || options?.match === 'path+loops') {
+    const byPath = pairByPath(heads, played, options);
+    if (byPath) return byPath;
+  }
   // The page read its own clef, so the aligner can be given real notes — or at
   // least real POSITIONS, which is what `matchMidi` is. See headsOf.
   if ((heads ?? []).some((h) => Number.isFinite(h?.midi) || Number.isFinite(h?.matchMidi))) {
@@ -678,6 +696,65 @@ export function pairNotes(heads, played) {
   return pairByShape(heads, played);
 }
 
+// The route by one path through the whole page (scan-match.js): the take is believed where the page explains it better
+// than it explains takes that are not this music, and a head played twice gets both of its sounds.
+//
+// Same shape out as the route above, and two things more: every mark carries its `pass` (which time through, 0 first),
+// and `passes` lists the stretches of the page in the order they were played, `{ from, to, midis }` as head indices
+// and the pitch each head was taken for, which is what clickTimesOfPasses unrolls. A page no stretch of which is played twice has the passes of a page read once.
+// null where the path has nothing to say (see matchTake): the caller keeps the old answer.
+//
+// `options.repeats === false` traces the path without its jumps: one way through the page, as printed.
+function pairByPath(heads, played, options) {
+  const found = matchTake(heads, played, { ...options, loops: options?.match === 'path+loops' });
+  if (!found) return null;
+  const common = {
+    heads: heads.length,
+    played: played.length,
+    readPitch: true,
+    bits: found.bits,
+    rival: found.rival,
+    need: found.need,
+    octaveShift: found.octave,
+  };
+  if (!found.accepted) {
+    return {
+      ...common,
+      marks: [], passes: [], unmarked: played.length, spare: heads.length, placed: false,
+      why: found.notes < 8 ? 'too few notes to tell whether this is the same music'
+        : 'what was played does not match the notes on these pages',
+    };
+  }
+  const tally = { match: 0, near: 0, octave: 0, wrong: 0, unpriced: 0 };
+  const marks = [];
+  found.segs.forEach((seg, pass) => {
+    for (const { headIndex, index, off, read } of seg.marks) {
+      const head = heads[headIndex];
+      const matchVerdict = off === null ? 'unpriced' : off === 0 ? 'match' : off % 12 === 0 ? 'octave' : Math.abs(off) === 1 ? 'near' : 'wrong';
+      // A head whose pitch is an estimate, or that the path had to read in another clef than the page did, can say
+      // which notehead this is and not what the player did wrong there: the verdict is withheld, as it is above.
+      const estimated = !read || !Number.isFinite(head.midi);
+      tally[matchVerdict] += 1;
+      marks.push({
+        ...head, note: played[index], index, headIndex, pass,
+        verdict: estimated ? 'unpriced' : matchVerdict, estimated, matchVerdict,
+      });
+    }
+  });
+  marks.sort((a, b) => a.index - b.index);
+  const touched = new Set(marks.map((m) => m.headIndex));
+  return {
+    ...common,
+    tally,
+    marks,
+    passes: found.segs.map(({ from, to, midis }) => ({ from, to, midis })),
+    unmarked: Math.max(0, played.length - marks.length),
+    spare: Math.max(0, heads.length - touched.size),
+    placed: true,
+    aligned: true,
+  };
+}
+
 // The route for a page whose clef could not be read — WHICH NO LONGER PLACES A
 // NOTE ON A NOTEHEAD, and this is the most important comment in this file.
 //
@@ -812,27 +889,24 @@ export function writtenPitchSay(head) {
 // this whole task is about is impossible here rather than merely avoided. Any
 // future edit that wants to play "something" for one of these has to widen
 // this signature first, which is a thing a reviewer can see in a diff.
-// A MARK, NOT A CONTROL — and that is the change, not an oversight.
+// A MARK, STILL — the press belongs to the PAGE, not to the mark.
 //
-// These used to be buttons: press a notehead nobody played and hear the pitch
-// printed there, synthesised. It is gone from the scanned page at his asking:
-// "I don't want to be able to press the note head. If you press the note head,
-// I just want to start at the beginning of that bar… No going to individual
-// notes, because I know that's not possible."
+// These used to be buttons, and the press was taken out at his asking: "I don't
+// want to be able to press the note head. If you press the note head, I just
+// want to start at the beginning of that bar… No going to individual notes,
+// because I know that's not possible." The failures behind it were real
+// (`score:hear`: pressing head 116 lit 121, 122 and 123).
 //
-// He is right that it is not possible, and the two failures `score:hear` had
-// been reporting say so with numbers: pressing head 116 lit heads 121, 122 and
-// 123. A photograph gives the reader roughly one notehead where the paper has
-// one, but not reliably THE one, so a note-level control on a scan is a control
-// that is confidently about the wrong note some of the time. A bar is a
-// rectangle and is not wrong.
+// THE GOAL HAS SINCE BEEN SAID THE OTHER WAY ROUND — "click on any part or note
+// and the audio will follow" — so a press on a printed note is back, as ONE
+// listener on the page that asks which head was nearest (see `pressed` in
+// showScanScore and note-press.js). The elements here take no press of their
+// own, which is what stops two finger-sized boxes over two close notes from
+// stealing each other's.
 //
-// The rings STAY, because as a mark they are exactly right — green where you
-// were in tune, hollow where you never played it — and none of that depends on
-// being able to press them. What went is the press.
-//
-// (The notation review is untouched: a part imported as MusicXML knows which
-// note is which by construction, and there a note-level control is honest.)
+// What is sounded is the RECORDING at that head's time, or nothing at all and
+// the words "not found in this take". No synthesised pitch: that was an answer
+// to a different question.
 function silentMarkers(layer, heads, indices) {
   const nodes = [];
   for (const at of indices) {
@@ -853,10 +927,16 @@ function silentMarkers(layer, heads, indices) {
   return nodes;
 }
 
-export async function showScanScore(container, { payload, layout, notes } = {}) {
+// `play` is the app's one way into the take (report.js:playTakeFrom): seconds in,
+// false when there is no take loaded. Handed in rather than imported, because
+// this file is read by node and that one is wound round the page. Without it
+// the page is a picture with rings on it, as it was.
+export async function showScanScore(container, {
+  payload, layout, notes, play = null, readings = null, a4 = 440, family = null, clickOptions = null, tuning = null,
+} = {}) {
   const played = notes ?? [];
   const heads = headsOf(layout);
-  const pairing = pairNotes(heads, played);
+  const pairing = pairNotes(heads, played, pairingOptions());
   // Which notehead sounded when, in recording seconds — see scan-sync.js. It
   // does not align anything: it joins the pairing that has just been made to
   // the seconds the segmenter measured, and it answers null wherever there is
@@ -877,6 +957,11 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
   // twenty pages the take was on, and nineteen blank photographs under a
   // refusal is not a review either.
   const refused = !pairing.marks.length;
+
+  // Where a press on each head goes: null until it is in (scan-times.js).
+  let clicks = null;
+  let early = null;      // the press that came in before it was
+  const turns = createPressTurns();
 
   const pages = await openPaper(payload);
   const wrap = document.createElement('div');
@@ -902,6 +987,7 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
   // and the light has to become an element.
   const byHead = new Map();
   const quietNodes = [];
+  const quietByHead = new Map();
 
   // The unplayed noteheads that get a control, as indices into `heads`.
   //
@@ -970,6 +1056,7 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
   // nobody played across the whole part, which on a twenty-page part is
   // thousands of marks nobody has looked at yet.
   const total = Math.max(1, Number.isFinite(pages.count) ? pages.count : (layout?.length ?? 1));
+  const rings = oncePerHead(pairing.marks);
   const holders = [];
   const quiets = [];
   for (let index = 0; index < total; index += 1) {
@@ -997,10 +1084,10 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
     holders.push(holder);
     wrap.append(holder);
 
-    for (const mark of pairing.marks) {
+    for (const { first, last: mark, all } of rings) {
       if (mark.page !== index) continue;
-      // A mark and not a control — see the note on silentMarkers. Every tap on
-      // a scanned page goes to the bar under it.
+      // A mark and not a control — see the note on silentMarkers. The press is
+      // the page's.
       const dot = document.createElement('span');
       dot.className = 'scan-note';
       dot.style.left = `${(mark.x * 100).toFixed(3)}%`;
@@ -1008,14 +1095,36 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
       // Sized off the staff space the reader measured, so a ring is the size of
       // the notehead under it whatever the page is being shown at.
       dot.style.setProperty('--ring', `${(mark.space * 100 * 1.5).toFixed(3)}%`);
-      dot.dataset.tone = intonationHue(mark.note?.cents ?? 0);
-      const cents = Math.round(mark.note?.cents ?? 0);
-      dot.title = `${cents > 0 ? '+' : ''}${cents}¢`;
-      dot.setAttribute('aria-label', `note ${mark.index + 1}, ${cents > 0 ? '+' : ''}${cents} cents`);
+      // NO COLOUR UNTIL THE PRESS IS KNOWN. The ring's colour is the verdict on the sound a press on this head plays
+      // (note-verdict.js), against the PRINTED note; it used to be the played note's distance from its NEAREST
+      // semitone, which calls a note 60 cents sharp of the page "40 flat" (cents bench, src-cases A). The press times
+      // come from a worker a moment later (scan-times.js); until then the ring is the plain grey of "heard".
+      dot.dataset.ring = String(first.index + 1);
+      dot.dataset.plays = String(all.length);
+      dot.dataset.at = String(mark.headIndex);
+      dot.title = Number.isFinite(mark.midi) && !mark.estimated ? midiToName(mark.midi) : 'note';
+      dot.setAttribute('aria-label', `note ${first.index + 1}${all.length > 1 ? `, played ${all.length} times` : ''}`);
       box.append(dot);
-      byNote.set(mark.note, dot);
+      for (const m of all) byNote.set(m.note, dot);
       nodes.push(dot);
     }
+  }
+
+  // A PLACE THAT IS A GUESS WEARS THE SAME SMALL DOTTED RING AS ON NOTATION
+  // (score-view.js): a head with no clean sound of its own, put where the notes
+  // either side of it say.
+  function markGuesses(nodesNow) {
+    if (!clicks) return;
+    let guessed = false;
+    for (const node of nodesNow) {
+      const click = clicks[Number(node.dataset.head)];
+      if (!click?.estimated || node.dataset.estimated) continue;
+      node.dataset.estimated = 'true';
+      const said = node.getAttribute('aria-label');
+      node.setAttribute('aria-label', `${said ? `${said}, ` : ''}position in the recording estimated`);
+      guessed = true;
+    }
+    if (guessed) fillMarksLine();
   }
 
   const drew = new Set();
@@ -1025,11 +1134,14 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
     if (!holder) return;
     if (!quieted.has(index)) {
       quieted.add(index);
-      quietNodes.push(...silentMarkers(
+      const made = silentMarkers(
         quiets[index],
         heads,
         [...quietWanted].filter((at) => heads[at]?.page === index),
-      ));
+      );
+      quietNodes.push(...made);
+      for (const node of made) quietByHead.set(Number(node.dataset.head), node);
+      markGuesses(made);
     }
     if (drew.has(index)) return;
     drew.add(index);
@@ -1086,9 +1198,172 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
     pager.append(back, counter, on);
     wrap.append(pager);
   }
+  // WHAT THE COLOURS MEAN AND WHICH A THEY ARE AGAINST, once, under the page: the rings carry no words at rest (a phone
+  // page of them would be unreadable) and the A is the one thing a ring cannot show. Only where there are rings.
+  // A SECOND LINE names the marks beside a grey ring, only those this page carries (filled in by judgeRings), and the
+  // dashed ring, which is not a verdict at all.
+  let marksLine = null;
+  if (pairing.marks.length) {
+    const ref = document.createElement('p');
+    ref.className = 'scan-ref';
+    ref.textContent = `Green in tune, red sharp, blue flat (A4 = ${Number.isFinite(a4) ? a4 : 440} Hz). `
+      + 'Grey: not judged. Tap a note to see why.';
+    wrap.append(ref);
+    marksLine = document.createElement('p');
+    marksLine.className = 'scan-ref scan-ref-marks';
+    marksLine.hidden = true;
+    wrap.append(marksLine);
+  }
+
+  // --- pressing a note -------------------------------------------------------
+  //
+  // ONE LISTENER PER PAGE, and it is `click`: the browser has already decided it
+  // was not a scroll, a pinch or the end of a drag, and a click is what unlocks
+  // sound on a phone. The elements over the page (rings, dashed heads) take no
+  // press themselves, so every one of them lands here.
+  const headsOn = Array.from({ length: total }, () => []);
+  for (const [at, head] of heads.entries()) headsOn[head?.page]?.push(at);
+
+  const spot = (at, box) => ({ at, x: heads[at].x * box.width, y: heads[at].y * box.height });
+
+  function headUnder(index, e, pointerType) {
+    const box = holders[index].getBoundingClientRect();
+    const here = headsOn[index];
+    if (!box.width || !here.length) return null;
+    const reach = pressReach(pointerType, (heads[here[0]].space ?? 0) * box.height);
+    return nearestHead(
+      here.map((at) => ({ ...spot(at, box), timed: !!clicks?.[at] })),
+      e.clientX - box.left,
+      e.clientY - box.top,
+      reach,
+    )?.at ?? null;
+  }
+
+  // Answered on the spot, before the audio is: a page that sits still under a
+  // press reads as a press that did not land.
+  function flash(at) {
+    const node = byHead.get(at) ?? quietByHead.get(at);
+    if (!node) return;
+    node.classList.remove('pressed');
+    void node.offsetWidth;   // so a second press on the same note flashes again
+    node.classList.add('pressed');
+  }
+
+  function pressHead(at) {
+    const index = heads[at].page ?? 0;
+    const box = holders[index].getBoundingClientRect();
+    const { x, y } = spot(at, box);
+    if (!clicks) {
+      // The sound has to be unlocked by the finger, and the finger is here now.
+      warmAudio();
+      early = at;
+      // the times failed last time: this press asks again
+      if (failed) { failed = false; timed = findTimes(); }
+      sayAt(holders[index], FINDING, x, y, { clear: clearOf(at, box), busy: true });
+      return false;
+    }
+    const click = clicks[at];
+    // NO TIME IS NOT THE NEAREST TIME. Nothing is played and it says why.
+    // Every pill a press brings stands clear of the music, as the verdict's does (wave 3 codefix review: the failure's did not).
+    if (!click) { sayAt(holders[index], NOT_FOUND, x, y, { clear: clearOf(at, box) }); return false; }
+    flash(at);
+    if (play(turns(at, click)) === false) { sayAt(holders[index], NO_RECORDING, x, y, { clear: clearOf(at, box) }); return false; }
+    // What the press found, in words beside it: the printed name and, where it was judged, in tune / sharp / flat.
+    const name = Number.isFinite(heads[at]?.midi) ? midiToName(heads[at].midi) : null;
+    const said = pillWords(verdicts.get(at), { name, estimated: !!click.estimated });
+    if (said) sayAt(holders[index], said, x, y, { clear: clearOf(at, box) });
+    return true;
+  }
+
+  // WHAT THE PILL MUST NOT COVER (note-press.js pillSpot), in the page's pixels: the staff the pressed head stands on
+  // (its five lines, from the head's own step above the bottom line, and every head read on that staff) and every head
+  // on the page. It used to sit just over the pressed head, on its neighbours.
+  function clearOf(at, box) {
+    const head = heads[at];
+    const page = head.page ?? 0;
+    const sp = (head.space ?? 0.01) * box.height;
+    const r = sp * 0.9;
+    const obstacles = [];
+    let top = Infinity;
+    let bottom = -Infinity;
+    for (const i of headsOn[page] ?? []) {
+      const h = heads[i];
+      const y = h.y * box.height;
+      const x = h.x * box.width;
+      obstacles.push({ left: x - r * 1.3, top: y - r, right: x + r * 1.3, bottom: y + r });
+      if (h.staff !== head.staff) continue;
+      top = Math.min(top, y - r);
+      bottom = Math.max(bottom, y + r);
+      if (Number.isFinite(h.step)) {
+        const lineBottom = y + (h.step * sp) / 2;
+        top = Math.min(top, lineBottom - 4 * sp);
+        bottom = Math.max(bottom, lineBottom);
+      }
+    }
+    // the marks beside rings (✕, 8ve, ?) stand a little above and right of them
+    for (const node of nodes) {
+      if (!node.dataset.tone || !['wrong', 'octave', 'near'].includes(node.dataset.tone)) continue;
+      const h = heads[Number(node.dataset.at)];
+      if (!h || (h.page ?? 0) !== page) continue;
+      const x = h.x * box.width; const y = h.y * box.height;
+      obstacles.push({ left: x, top: y - r - 12, right: x + r + 22, bottom: y });
+    }
+    return { band: { top, bottom }, obstacles, bottom: box.height };
+  }
+
+  let keys = null;
+  if (play) {
+    for (const [index, holder] of holders.entries()) {
+      let down = null;
+      holder.addEventListener('pointerdown', (e) => {
+        down = { x: e.clientX, y: e.clientY, type: e.pointerType };
+      });
+      holder.addEventListener('click', (e) => {
+        const from = down;
+        down = null;
+        // A drag that ends on the page it started on is a click to the browser
+        // and not to the hand.
+        if (from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > 10) return;
+        const at = headUnder(index, e, e.pointerType || from?.type || 'mouse');
+        if (at === null) return;
+        e.stopPropagation();
+        pressHead(at);
+      });
+      // The hand says it can be pressed, where it can.
+      holder.addEventListener('pointermove', (e) => {
+        if (e.pointerType !== 'mouse' || e.buttons) return;
+        holder.style.cursor = headUnder(index, e, 'mouse') === null ? '' : 'pointer';
+      });
+    }
+    if (heads.length) {
+      keys = createNoteKeys({
+        indices: () => headsOn.flat(),
+        label: (at) => headLabel(heads[at], clicks?.[at]),
+        press: pressHead,
+        // On this page's first note that plays: the reader finds heads in a
+        // title too, and those are first.
+        start: (at) => (heads[at]?.page === shown ? at
+          : headsOn[shown].find((i) => clicks?.[i]) ?? headsOn[shown][0] ?? null),
+        place: (at, button) => {
+          const index = heads[at].page ?? 0;
+          if (index !== shown) showPage(index);
+          const had = document.activeElement === button;
+          if (button.parentNode !== holders[index]) {
+            holders[index].append(button);
+            if (had) button.focus({ preventScroll: true });
+          }
+          button.style.left = `${(heads[at].x * 100).toFixed(3)}%`;
+          button.style.top = `${(heads[at].y * 100).toFixed(3)}%`;
+          button.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        },
+      });
+    }
+  }
 
   // Landing where the take is, not at the front of the part.
   await showPage(wanted[0] ?? 0);
+  // …and the keyboard starts there too.
+  if (keys) holders[shown].append(keys.button);
 
   // The rings, by the notehead they are ON rather than by the note that was
   // played — which is what the playhead needs, because the bridge answers
@@ -1107,10 +1382,85 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
     if (!byHead.has(span.headIndex)) byHead.set(span.headIndex, dot);
   }
 
+  // THE RINGS' VERDICTS, from the press times: one source of truth per note, the sound a press goes to.
+  let verdicts = new Map();
+  const reference = Number.isFinite(a4) ? a4 : 440;
+  function judgeRings(found) {
+    verdicts = scanVerdicts({
+      heads, marks: pairing.marks, clicks: found, played, readings, a4: reference,
+      family: family ?? instrument()?.id ?? null, octaveShift: pairing.octaveShift ?? 0, goodWithin: intonationBounds().good, tuning,
+    });
+    for (const dot of nodes) {
+      const v = verdicts.get(Number(dot.dataset.at));
+      if (!v || v.kind === 'none') { delete dot.dataset.tone; continue; }
+      dot.dataset.tone = v.kind;
+      const said = sayVerdict(v);
+      dot.title = ['good', 'sharp', 'flat'].includes(v.kind) ? `${said} (A4 = ${reference} Hz)` : said;
+      const plays = Number(dot.dataset.plays);
+      dot.setAttribute('aria-label', `note ${dot.dataset.ring}, ${said.replace(' · ', ', ')}${plays > 1 ? `, played ${plays} times` : ''}`);
+    }
+    fillMarksLine();
+    // the second opinion on the notes the gate refused comes after this paint, in slices (analysis/tuning-refine.js)
+    if (tuning?.lazy) refineTuning(tuning, () => judgeRings(found), { alive: () => !gone });
+    // …and the same verdicts to the review beside the page (report.js, pitch-chart.js), so its graph and close-up
+    // colour each sound as the rings do. Only the review's page publishes: it is the one with a take to play.
+    if (play && verdicts.size) publishPageVerdicts(verdicts);
+  }
+
+  // The line under the page that names the marks beside a ring: the page's own marks, the dashed ring, and the small
+  // dotted circle (a place in the recording that is a guess). Written once the verdicts and the press times are in.
+  function fillMarksLine() {
+    if (!marksLine) return;
+    const kinds = new Set([...verdicts.values()].map((v) => v.kind));
+    const parts = [];
+    if (kinds.has('wrong')) parts.push(`${MARK.wrong} another note`);
+    if (kinds.has('octave')) parts.push(`${MARK.octave} an octave out`);
+    if (kinds.has('near')) parts.push(`${MARK.near} a semitone from the page: the page or the playing may be wrong`);
+    if ([...nodes, ...quietNodes].some((n) => n.dataset.estimated)) parts.push('○ place is a guess');
+    if (quietNodes.length) parts.push('dashed: not played');
+    marksLine.textContent = parts.join(' · ');
+    marksLine.hidden = parts.length === 0;
+  }
+
+  let gone = false;
+  let failed = false;
+  // Asked for even with nothing to play: the colours need the press times as much as a press does.
+  const findTimes = () => clicksSoon({ heads, bridge, pairing, options: clickOptions && { ...clickOptions, heard: played } }).then((found) => {
+    if (gone) return;
+    for (const holder of holders) settleSay(holder);
+    judgeRings(found);
+    if (!play) return;
+    clicks = found;
+    markGuesses([...nodes, ...quietNodes]);
+    if (early !== null) pressHead(early);
+    early = null;
+  }).catch(() => {
+    // a page with grey rings on it, and a press that was waiting is told so, not left on 'Finding the notes…'
+    if (gone) return;
+    for (const holder of holders) settleSay(holder);
+    failed = true;
+    if (early !== null && play) {
+      const index = heads[early].page ?? 0;
+      const box = holders[index].getBoundingClientRect();
+      const { x, y } = spot(early, box);
+      sayAt(holders[index], FIND_FAILED, x, y, { clear: clearOf(early, box) });
+    }
+    early = null;
+  });
+  let timed = findTimes();
+
   return {
     pages: nodes,
     pairing,
     bridge,
+    heads,
+    // Where a press on each head goes, or null: what the page will do, asked
+    // rather than inferred from what it drew.
+    get clicks() { return clicks; },
+    // headIndex -> what each ring says (note-verdict.js), once the press times are in; `timed` settles then.
+    get verdicts() { return verdicts; },
+    get timed() { return timed; },
+    press: pressHead,
     // The part, page by page. `showPage` is how a check turns one and how
     // anything else ever will; `page` is the one being looked at.
     pageCount: total,
@@ -1158,6 +1508,7 @@ export async function showScanScore(container, { payload, layout, notes } = {}) 
       return null;
     },
     destroy() {
+      gone = true;
       // A tone this view started outlives this view otherwise: it is a
       // timeout, not a button, so nothing else would ever switch it off.
       stopWrittenPitch();

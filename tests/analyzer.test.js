@@ -58,6 +58,24 @@ describe('Analyzer', () => {
     expect(Math.abs(1200 * Math.log2(freqs[1] / 220))).toBeLessThan(15);
   });
 
+  test('dual mode: a weak-fundamental G2 stays one note at G2, not 2nd+3rd harmonic as a "pair"', () => {
+    const a = new Analyzer(SR, { dual: true, hopSize: 512 });
+    const f = 98;
+    const readings = [];
+    for (let start = 0; start < SR; start += 128) {
+      const buf = new Float32Array(128);
+      for (let h = 1; h <= 12; h++) {
+        const amp = h === 1 ? 0.05 : h === 2 ? 1 : h === 3 ? 0.8 : 1 / h;
+        for (let i = 0; i < 128; i++) buf[i] += amp * Math.sin(2 * Math.PI * f * h * (start + i) / SR);
+      }
+      readings.push(...a.push(buf.map((x) => x * 0.2)));
+    }
+    for (const r of readings) {
+      expect(r.secondary).toBeNull();
+      expect(Math.abs(1200 * Math.log2(r.frequency / f))).toBeLessThan(15);
+    }
+  });
+
   test('mono mode readings have no secondary field set', () => {
     const a = new Analyzer(SR, { windowSize: 4096, hopSize: 1024 });
     const readings = [];

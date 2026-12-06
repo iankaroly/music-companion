@@ -211,3 +211,23 @@ describe('near-miss costing, for a reference that is a reading', () => {
     expect(attempts[7].played.midi).toBe(73);
   });
 });
+
+describe('alignScore — a written note with several equally good played notes', () => {
+  test('is paired with the earliest of them: the start of a sound is its first fragment', () => {
+    // One written note, a bowed note that came back from the pitch reader as
+    // three fragments of one pitch. Matching any of them costs the same.
+    const score = scoreNotes([67]);
+    const played = playedNotes([67, 67, 67], { step: 0.2 });
+    const result = alignScore(played, score);
+    expect(result.attempts[0].played).toBe(played[0]);
+    expect(result.extras).toEqual([played[1], played[2]]);
+  });
+
+  test('a repeated written note still takes its own two played notes in order', () => {
+    const score = scoreNotes([67, 67]);
+    const played = playedNotes([67, 67]);
+    const result = alignScore(played, score);
+    expect(result.attempts.map((a) => a.played)).toEqual(played);
+    expect(result.extra).toBe(0);
+  });
+});
