@@ -614,6 +614,14 @@ export function estimateTimes({ positions, times, options = {} } = {}) {
     if (o.localInterp && f) {
       const L = nearestKept(positions[i], -1);
       const R = nearestKept(positions[i], 1);
+      // PAST THE LAST (or before the first) trusted note, where that note is a pin: the line's tempo from the pin, not the line
+      // itself, which a pin does not move and which may put the note on the wrong side of it (w5-notdef review: a take that
+      // stops two notes after the pin had the next note 0.15 s BEFORE it). Only where a pin is: nothing else changes.
+      const edge = L >= 0 && R < 0 ? L : R >= 0 && L < 0 ? R : -1;
+      if (edge >= 0 && pins.has(edge)) {
+        out[i] = { start: Math.max(0, times[edge] + f.line.slope * (positions[i] - positions[edge])), estimated: true, demoted: dropped.has(i) };
+        continue;
+      }
       if (L >= 0 && R >= 0) {
         const tBr = bracketTime(L, R, positions[i]);
         // A PIN IS NOT A VOTE ON THE LINE. The line is a robust fit and one pin among sixteen anchors is, to it,
@@ -789,7 +797,9 @@ function jumpedByAudio(clicks, options) {
 }
 
 // The old estimate, from the segmenter's notes and a piece of score: the pairing and the line, nothing from the audio.
-export function estimateOf(heard, notes) {
+// `pins` (optional, one per note: seconds or null): notes a player set by hand. Each counts as heard there, pitch-exact, and is
+// never demoted, so the guesses beside it are placed between it and the next trusted note (as clicksFromAlignment does it).
+export function estimateOf(heard, notes, pins = null) {
   const spans = notes.map(() => null);
   if (notes.length >= 2 && heard.length >= 2) {
     const { attempts } = alignScore(heard, notes.map((n, id) => ({ id, midi: n.midi })), { nearMiss: true, estimateOffset: true });
@@ -799,8 +809,13 @@ export function estimateOf(heard, notes) {
       if (!spans[k] || a.played.start < spans[k].start) spans[k] = { start: a.played.start, verdict: a.verdict };
     }
   }
+  const pinned = new Set();
+  pins?.forEach((pin, k) => { if (Number.isFinite(pin) && k < notes.length) { pinned.add(k); spans[k] = { start: pin, verdict: 'match' }; } });
   const times = anchorTimes(spans);
-  return estimateTimes({ positions: notes.map((n) => n.onsetBeats), times }).map(({ start, estimated }, k) => ({ start, estimated, paired: times[k] }));
+  // anchorTimes may stand a pin down when "everything anchors" is off; a pin is exact
+  for (const k of pinned) times[k] = pins[k];
+  const positions = notes.map((n) => n.onsetBeats);
+  return estimateTimes({ positions, times, ...(pinned.size ? { options: { pinned } } : {}) }).map(({ start, estimated }, k) => ({ start, estimated, paired: times[k] }));
 }
 
 // What pressing a note does under `aligner: 'jumps'`, one entry per playing in the order they were played: { at, sound },

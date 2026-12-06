@@ -940,9 +940,10 @@ function askToFix(note) {
       const was = new Map([...(view?.clicks ?? [])].map(([id, c]) => [id, c?.start]));
       if (!pins.set(note.scoreNoteId, t, recording.duration)) return;
       repaint();
-      // Said only where it happened: the old estimate re-solves the line around a pin, the path with jumps
-      // (aligner-option.js 'jumps') keeps the other notes where it heard them (click-fix-check: 0 of 9 moved), and a
-      // sentence saying they moved would be the plausible lie again.
+      // Said only where it happened. Every aligner re-solves the guesses around a pin (the old estimate its line; the path
+      // with jumps hands the pin to the estimate of the run it falls in, jump-path.js solveRun: click-fix-check, 9 of 9
+      // moved, also with STOP=34), but a note it heard, or a pin outside every run the path believes, moves nothing, and
+      // a sentence saying the others moved would be the plausible lie again.
       const moved = [...(view?.clicks ?? [])].some(([id, c]) => id !== note.scoreNoteId && Number.isFinite(c?.start)
         && (!Number.isFinite(was.get(id)) || Math.abs(c.start - was.get(id)) > 0.01));
       fixer.done(`${note.label} set to ${formatClock(t)}. ${moved ? 'The notes around it moved with it.' : 'The other notes stay where they were.'}`);
