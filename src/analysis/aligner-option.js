@@ -13,13 +13,15 @@ export const ALIGNERS = Object.freeze({
   jumps: Object.freeze({ aligner: 'jumps' }),
   'jumps+attack': Object.freeze({ aligner: 'jumps', jumps: Object.freeze({ attack: true }) }),
   // the same with every placed note that repeats the pitch before it put on that pitch's own re-attack (repeat-attack.js,
-  // wave 4): the bench's `--aligner jumps --opts '{"attack":true,"repeats":true}'`. A choice, not the default.
+  // wave 4): the bench's `--aligner jumps --opts '{"attack":true,"repeats":true}'`. The notation default since the fresh test.
   'jumps+attack+repeats': Object.freeze({ aligner: 'jumps', jumps: Object.freeze({ attack: true, repeats: true }) }),
 });
-// THE NOTATION DEFAULT: what a viewer who never chose gets (and one whose stored choice is not known). The one line to
-// flip after the exam (~/data/sync-bench/wave3/exam/RULE.md: 'old', 'jumps' or 'jumps+attack'). A scanned page does not
-// read it (its own key, SCAN below).
-export const DEFAULT_ALIGNER = 'old';
+// THE NOTATION DEFAULT: what a viewer who never chose gets (and one whose stored choice is not known). A scanned page does
+// not read it (its own key, SCAN below). 'jumps+attack+repeats' since 2026-12-06 (Ian's OK): the pre-registered fresh test
+// (~/data/sync-bench/wave4/fresh-RULE.md OUTCOME, run once on w4-all c7e9ea8, 354 unseen items, pooled) gave @100 82.4 -> 91.4,
+// RIGHT0 82.2 -> 88.5, hard miss 10.7 -> 4.8 against 'old'; leak control 0 of 14783 clicks differ. Costs: sung takes with the
+// rhythm known @100 99.4 -> 96.8; CPU ~1.4 s per minute of audio against 0.2 (desktop). A stored 'old' still wins.
+export const DEFAULT_ALIGNER = 'jumps+attack+repeats';
 const known = (id) => (Object.hasOwn(ALIGNERS, id) ? id : DEFAULT_ALIGNER);
 
 export function loadAligner(storage = globalThis.localStorage) {
