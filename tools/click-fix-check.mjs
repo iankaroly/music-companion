@@ -13,6 +13,7 @@
 //
 //   npm run dev -- --port 5199      (another terminal)
 //   node tools/click-fix-check.mjs
+//   ALIGNER=old node tools/click-fix-check.mjs  a stored aligner choice (aligner-option.js); unset = the app's default
 //   STOP=34 node tools/click-fix-check.mjs    the take stops after note 33: the path with jumps does not read it whole in one
 //                                              run, which is where a pin once moved nothing (w5-notdef review)
 
@@ -31,7 +32,7 @@ const SHELL = process.env.CHROME_SHELL
 
 const browser = await puppeteer.launch({ executablePath: SHELL, headless: true, args: ['--no-sandbox'], protocolTimeout: 240000 });
 const page = await browser.newPage();
-const STOP = Number(process.env.STOP) || Infinity;
+const STOP = Number(process.env.STOP) || null; // null: the take plays to the end (Infinity would not cross into the page)
 const THEME = process.env.THEME === 'dark' ? 'dark' : 'light';
 const WIDE = process.env.WIDTH ? Number(process.env.WIDTH) : 390;
 await page.setViewport({ width: WIDE, height: 844, deviceScaleFactor: 2, hasTouch: false });
@@ -45,6 +46,8 @@ const check = (name, pass, detail = '') => {
 };
 const settle = (ms = 300) => new Promise((r) => setTimeout(r, ms));
 
+// ALIGNER=old|hybrid|jumps|jumps+attack|jumps+attack+repeats: the choice a viewer stored (aligner-option.js); unset = the default
+if (process.env.ALIGNER) await page.evaluateOnNewDocument((a) => localStorage.setItem('aligner', a), process.env.ALIGNER);
 await page.goto(APP, { waitUntil: 'domcontentloaded' });
 await settle(1500);
 await page.evaluate(() => {
@@ -95,7 +98,7 @@ const setup = await page.evaluate(async ({ text, stop }) => {
   const lost = new Set([18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
   const played = [];
   parsed.forEach((n, i) => {
-    if (lost.has(i) || i >= stop) return;
+    if (lost.has(i) || (stop !== null && i >= stop)) return;
     played.push({ midi: n.midi, name: null, cents: ((i * 7) % 15) - 7, start: truth[i], end: truth[i] + 0.24 });
   });
   const rec = synthRecording([...played, { midi: parsed[22].midi, cents: 0, start: truth[18], end: truth[27] + 0.24 }]);
@@ -112,7 +115,7 @@ const setup = await page.evaluate(async ({ text, stop }) => {
   window.__truth = truth;
   window.__dur = rec.duration;
   window.__lost = [...lost];
-  window.__heard = parsed.map((n, i) => i).filter((i) => !lost.has(i) && i < stop);
+  window.__heard = parsed.map((n, i) => i).filter((i) => !lost.has(i) && (stop === null || i < stop));
   return { notes: parsed.length, ok: view?.ok, sample: Object.keys(parsed[0]) };
 }, { text: xml, stop: STOP });
 await settle(800);
@@ -230,8 +233,15 @@ check('and the stretch is closer to the truth than before', sum(errAfter) < sum(
   `summed error ${sum(errBefore).toFixed(2)}s -> ${sum(errAfter).toFixed(2)}s over ${both.length} of ${lostIdx.length} lost notes${both.length < lostIdx.length ? ` (no time before or after: ${lostIdx.filter((i) => !both.includes(i)).join(',')})` : ''}`);
 const startOf = (snap, id) => snap.clicks[id]?.start ?? null;
 const sameStart = (a, b) => (a === null || b === null ? a === b : Math.abs(a - b) < 1e-9);
-const heardSame = ids.every((id, i) => lostIdx.includes(i) || sameStart(startOf(after, id), startOf(before, id)) || Math.abs(i - pick) < 14);
-check('heard notes far from the fix are untouched', heardSame);
+// Untouched = within one pixel of the strip. The old estimate keeps them exactly. Under the path with jumps a pin the path reads
+// whole in one run goes to the gap path (gap-path.js hybridClicks), and on this synthetic sound (a sine that decays at 6/s) it
+// confirms ONE heard anchor of 31: the pin opens a gap from that anchor to itself and the heard notes in it are solved again,
+// then put back on their attacks ('attack'), 1-3 ms off (w5-notdef fix report; without 'attack', ~100 ms: not a notation choice).
+const pixel = 1 / scale.pps;
+const farMoved = ids.map((id, i) => i).filter((i) => !lostIdx.includes(i) && Math.abs(i - pick) >= 14
+  && !sameStart(startOf(after, ids[i]), startOf(before, ids[i])) && !(Math.abs(startOf(after, ids[i]) - startOf(before, ids[i])) < pixel));
+check('heard notes far from the fix are untouched (to within a pixel of the strip)', farMoved.length === 0,
+  farMoved.map((i) => `${i}: ${startOf(before, ids[i])?.toFixed(3)} -> ${startOf(after, ids[i])?.toFixed(3)}`).join(', '));
 const done = await page.evaluate(() => ({ state: document.querySelector('#click-fix')?.dataset.state, say: document.querySelector('#click-fix .click-fix-say')?.textContent, undo: !document.querySelector('.click-fix-undo')?.disabled }));
 // and only what happened: "moved with it" where its neighbours moved, not where the aligner kept them (jumps)
 check('the strip says what happened and offers Undo', done.state === 'done' && done.undo && /moved with it/.test(done.say ?? '') === (moved > 0), done.say);
