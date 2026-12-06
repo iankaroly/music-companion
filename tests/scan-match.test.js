@@ -331,6 +331,39 @@ describe('a slow take hears more scraps (scan-match, option fragment)', () => {
     expect(matchTake(page(PIECE), slow(OTHER, { note: 0.5, scraps: 2, seed: 11 }), pick).accepted).toBe(false);
   });
 
+  it('places the scraps path with a dearer jump (fragmentJump): a misheard stretch of a slow take is not left by a jump back', () => {
+    // three phrases played slowly with two scraps a note, and 20 notes in the middle misheard (another pitch, long sounds)
+    const P = [...A, ...B, ...line(60, 7)];
+    const r = rng(11); const take = []; let t = 0;
+    P.forEach((s, i) => {
+      take.push({ midi: sound(s) + (i >= 60 && i < 80 ? [5, -6, 7][i % 3] : 0), start: t, end: t + 0.4, cents: 0 }); t += 0.4;
+      for (let j = 0; j < 2; j++) { const len = 0.04 + 0.04 * r(); take.push({ midi: sound(s) + [-19, -14, 9, 13, 17, 24, -7, 6][Math.floor(r() * 8)], start: t, end: t + len, cents: 0 }); t += len; }
+      t = Math.max(t, take.at(-1).end) + 0.01;
+    });
+    const pick = { fragment: 0.5, fragmentPick: 'margin' };
+    const before = matchTake(page(P), take, pick);
+    const after = matchTake(page(P), take, { ...pick, fragmentJump: 25 });
+    // the plain path refuses this take; the scraps path is kept either way
+    expect(before.accepted && before.scraps && after.accepted && after.scraps).toBe(true);
+    // at the old price it jumps back from past the stretch and plays heads again that were played once
+    expect(before.segs.length).toBeGreaterThan(1);
+    // at 25 bits it is the one pass the player played, and every head the player played right is on its own sound
+    expect(after.segs.map((g) => [g.from, g.to])).toEqual([[0, P.length - 1]]);
+    const onOwn = (m) => { const at = new Set(); for (const g of m.segs) for (const k of g.marks) if (k.off === 0 && (k.headIndex < 60 || k.headIndex >= 80)) at.add(k.headIndex); return at.size; };
+    expect(onOwn(after)).toBeGreaterThanOrEqual(onOwn(before));
+    expect(onOwn(after)).toBeGreaterThanOrEqual(158);
+    // a head in two passes is a head the app says was played twice (two times to press): the jump back made 10 of them
+    const twice = (m) => { const n = new Map(); for (const g of m.segs) for (let h = g.from; h <= g.to; h++) n.set(h, (n.get(h) ?? 0) + 1); return [...n.values()].filter((c) => c > 1).length; };
+    expect(twice(before)).toBeGreaterThan(5);
+    expect(twice(after)).toBe(0);
+    // the judge is not touched: the same bits, need and margin
+    expect([after.bits, after.need, after.rival]).toEqual([before.bits, before.need, before.rival]);
+    // and a take the plain path places in one pass is answered exactly as without it
+    const clean = slow(PIECE, { note: 0.25, scraps: 0, seed: 3 });
+    expect(matchTake(page(PIECE), clean, { ...pick, fragmentJump: 25 })).toEqual(matchTake(page(PIECE), clean));
+    expect(MATCH.fragmentJump).toBe(null);
+  });
+
   it('is off by default, and the take\'s own note length follows the long notes, not the scraps', () => {
     expect(MATCH.fragment).toBe(null);
     const take = slow(PIECE, { note: 0.5, scraps: 2, seed: 11 });
