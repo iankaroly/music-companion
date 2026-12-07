@@ -225,13 +225,16 @@ describe('names onto heads', () => {
   it('does not believe the clef of a line that starts at the edge of the page', () => {
     const cut = lines.map((l) => l.map(([x, y]) => [x - 47, y]));
     const below = { ...read, lines: cut.map((l) => l.map(([x, y]) => [x, y + 150])), tokens: ['clef-C3', 'key-3b', ...tokens.slice(2)] };
-    const notes = notesInOrder(mergeStrips(null, [read, below], 1000, 400));
+    const notes = notesInOrder(mergeStrips(null, [read, below], 1000, 400, { clefkey: 'old' }));
     expect(notes.map((n) => n.midi)).toEqual([54, 45, 50, 54, 45, 50]);
+    // its key, further in than any cut, is believed now (keepKeys): three flats, not the line above's sharp
+    expect(notesInOrder(mergeStrips(null, [read, below], 1000, 400)).map((n) => n.midi)).toEqual([54, 45, 50, 53, 44, 50]);
     // and where nothing else on the page says, it is not named at all
     expect(notesInOrder(mergeStrips(null, [below], 1000, 400)).map((n) => n.midi)).toEqual([null, null, null]);
-    // which takes nothing away from a page the app read
+    // which used to hand the page back to the app's own reader ('old'); now its heads stay, unnamed (wipe)
     const p = page();
-    expect(mergeStrips(p, [below], 1000, 400)).toBe(p);
+    expect(mergeStrips(p, [below], 1000, 400, { clefkey: 'old' })).toBe(p);
+    expect(notesInOrder(mergeStrips(p, [below], 1000, 400)).map((n) => n.midi)).toEqual([null, null, null]);
   });
 
   // three systems of a page cropped tight on the left
@@ -665,14 +668,14 @@ describe('clefs and keys across a page (clefkey option)', () => {
   const names = (read, clefkey, page = null) => notesInOrder(mergeStrips(page, read, 1000, 600, { clefkey })).map((n) => n.midi);
   const bass = (key) => (key ? ['clef-F4', key] : ['clef-F4']);
 
-  it('is chosen and kept like the reader; the old way stays the default and a stored choice stays', () => {
+  it('is chosen and kept like the reader; agree is the default and a stored old choice stays', () => {
     const s = box();
-    expect(loadClefKey(s)).toBe('old');
-    saveClefKey('agree', s);
     expect(loadClefKey(s)).toBe('agree');
-    saveClefKey('nonsense', s);
+    saveClefKey('old', s);
     expect(loadClefKey(s)).toBe('old');
-    expect(loadClefKey({ getItem: () => { throw new Error('no'); } })).toBe('old');
+    saveClefKey('nonsense', s);
+    expect(loadClefKey(s)).toBe('agree');
+    expect(loadClefKey({ getItem: () => { throw new Error('no'); } })).toBe('agree');
   });
   it('keeps the key of a line cut through its clef (keepKeys)', () => {
     // every line cut, the clef read wrong on the last, so no opening is believed; the first line ends in a bass clef

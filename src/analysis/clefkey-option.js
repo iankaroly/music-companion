@@ -6,7 +6,14 @@
 const KEY = 'clef-key-reading';
 export const CLEFKEY_CHOICES = ['old', 'agree'];
 
-export const DEFAULT_CLEFKEY = 'old';
+// THE DEFAULT (wave 6, clefkey track): 'agree'. On the design half of the clef/key bench (41 generated pages, LilyPond and
+// verovio Leipzig/Gootville; clean, soft, photo, tight crop, cut 1.0 and 2.4 spaces through the clef: 1629 staff lines),
+// strip route, lines named under a WRONG opening clef or key: 149 -> 6 (clean 2 -> 0, soft 1 -> 0, photo 4 -> 3, tight
+// 21 -> 1, cut1.0 43 -> 1, cut2.4 78 -> 1); mid-line key changes named wrong 25 -> 10 of 99, clef changes 10 -> 1 of 260.
+// Lines read right throughout 71.8 -> 80.5% of the page kinds' 1345; the cost is lines left unnamed where the reader was
+// not sure (clean 0 -> 2.5%). The e2e design pages (2217-2222 vector, raster, suite) are named exactly as before.
+// Held-out numbers: ~/data/sync-bench/wave6/clefkey/REPORT.md. A stored 'old' stays 'old'.
+export const DEFAULT_CLEFKEY = 'agree';
 
 export function loadClefKey(storage = globalThis.localStorage) {
   try {
