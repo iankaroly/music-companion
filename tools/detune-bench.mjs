@@ -11,6 +11,7 @@
 //   --sets cello,urmp (default both)   --only <text in the id>,...   --routes old,jar,strips-jumps,shapes-hybrid
 //   --rounds 3   --shifts -30,-20,-12,-6,6,12,20,30   --cond vector (scan page kind, any of vector,raster,photo-soft,photo)
 //   --cache <dir>  the shifted copies (default <dir of --out>/detune-cache; `none` = shift again)   --ramp 0.01 (s)
+//   --jumps-a4     DIAGNOSTIC, not the app: the path with jumps (route jar) is also handed the take's A4
 //   --no-null      leave out the null control (round 0's notes through the shifter at ratio 1: resynthesis alone)
 //
 // THE TAKES (design split only; there is no switch for anything else): MusicNet cello 2217-2222 (Bach suite 3, the scan
@@ -112,10 +113,12 @@ function hear(samples, sr, a4) {
 
 // --- the routes ---------------------------------------------------------------------------------------------------------
 const tuningOf = (audio) => ({ a2: false, cents: true, audio }); // tuning-option.js 'cents', read whole
-function notationRoute(id, { notes, readings }, score, audio, family, a4) {
+// `jumpsA4` (--jumps-a4, a DIAGNOSTIC, not the app): the path with jumps also told the take's A4. The app hands it none
+// (aligner-option.js clickOptionsFor), so it listens at its default 440 whatever A4 the player set.
+function notationRoute(id, { notes, readings }, score, audio, family, a4, { jumpsA4 = false } = {}) {
   const aligned = alignScore(notes, score, { nearMiss: false });
   const chosen = ALIGNERS[id];
-  const options = chosen ? { ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps } } : {}), audio } : null;
+  const options = chosen ? { ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps, ...(jumpsA4 ? { a4 } : {}) } } : {}), audio } : null;
   const everySound = [...new Set([...(aligned?.attempts ?? []).map((a) => a?.played), ...(aligned?.extras ?? [])])]
     .filter((n) => Number.isFinite(n?.start)).sort((a, b) => a.start - b.start);
   const clicks = clicksFromAlignment(aligned.attempts, options ? { ...options, ...(options.aligner === 'jumps' ? { heard: everySound } : {}) } : undefined);
@@ -239,7 +242,7 @@ function runItem(job) {
     const heard = hear(take, sr, a4);
     for (const route of routes) {
       let at;
-      if (NOTATION[route]) { const vm = notationRoute(NOTATION[route], heard, score, audio, profile, a4); at = clean.map((r) => vm.get(r.id)); }
+      if (NOTATION[route]) { const vm = notationRoute(NOTATION[route], heard, score, audio, profile, a4, { jumpsA4: job.jumpsA4 }); at = clean.map((r) => vm.get(r.id)); }
       else { const vm = scanRoute(route, heard, scan[route].layout, audio, profile, a4); at = clean.map((r, i) => (scan[route].di[i] === null ? undefined : vm.get(scan[route].di[i]))); }
       got[route].push(at.map((v) => (v === undefined ? null : [v?.kind ?? 'none', Number.isFinite(v?.cents) ? Math.round(v.cents * 100) / 100 : null])));
     }
@@ -408,7 +411,7 @@ function jobsOf() {
   const jobs = [];
   const base = {
     routes: flag('routes', ALL_ROUTES.join(',')).split(','), rounds: Number(flag('rounds', 3)),
-    shifts: flag('shifts', '-30,-20,-12,-6,6,12,20,30').split(',').map(Number), cond: flag('cond', 'vector'), ramp: Number(flag('ramp', 0.01)), null: !has('no-null'),
+    shifts: flag('shifts', '-30,-20,-12,-6,6,12,20,30').split(',').map(Number), cond: flag('cond', 'vector'), ramp: Number(flag('ramp', 0.01)), null: !has('no-null'), jumpsA4: has('jumps-a4'),
   };
   for (const r of base.routes) if (!ALL_ROUTES.includes(r)) throw new Error(`--routes: one of ${ALL_ROUTES.join(', ')}`);
   if (base.shifts.some((c) => !Number.isFinite(c) || c === 0 || Math.abs(c) >= 50)) throw new Error('--shifts: non-zero, under 50 c');
