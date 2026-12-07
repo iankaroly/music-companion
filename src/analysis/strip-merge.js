@@ -333,11 +333,10 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
   let atEdge = lines.map((l) => startOf(l) < edge);
   // A LINE A COLUMN FURTHER IN THAN A LINE AT THE EDGE IS AT THE EDGE TOO (option nearEdge). On a page cut through its
   // clefs the finder now and then starts a line in its SECOND column, and that line was taken as whole: its opening,
-  // read from the same cut remains, vetoed the lines at the edge that read right and lent them its own. Measured on the
-  // clef/key bench (wave 7, design + wave 6's seen pages): edge lines started in the second column 9 times, all on pages
-  // cut a space in, all 3 read with an opening clef read WRONG (5, 6 and 4 lines named wrong through them); no clean,
-  // soft or tight page has one, the photographs 6 (all right). Only where another line of the page is at the edge, so a
-  // page that simply starts there (one staff cropped close) is as before.
+  // read from the same cut remains, vetoed the lines at the edge that read right and lent them its own. Counted on the
+  // clef/key bench (wave 7 design pages and wave 6's pages, every kind; tools of wave 7, nearcount.mjs): 4 such lines,
+  // all on pages cut 1.0 or 1.8 spaces in; the 2 whose truth could be matched had their opening clef read WRONG (wave 6
+  // verovio pages h24 and h39). None on a clean, soft, tight or photo page. Only where another line of the page is at the edge, so a page that simply starts there is as before.
   if (ck.nearEdge && atEdge.some(Boolean)) atEdge = lines.map((l, i) => atEdge[i] || startOf(l) < NEAR / Math.min(SIDE / w, LONG / h));
   // THE SIGNATURE SAYS THE CLEF OF A LINE CUT THROUGH IT (option sigCheck; signatureSays above). Only lines at the edge:
   // further in the reader sees the clef whole. Where the marks stand under another family than the clef read, the
