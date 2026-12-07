@@ -288,6 +288,9 @@ export function signatureLonger(sig, key, family, tune = SIG_TUNE) {
       if (run.some((p, i) => i && (p.x - run[i - 1].x < tune.gap[0] || p.x - run[i - 1].x > tune.gap[1]))) continue;
       const step = run[1].x - run[0].x;
       if (run.some((p, i) => i && Math.abs(p.x - run[i - 1].x - step) > tune.even)) continue;
+      // the marks it adds stand apart: a piece cut out of a wider one may be a beamed group's heads (wave 6's survey page
+      // 15730717-3, tight: three beamed eighths on the line a third flat would sit on, 5 lines given three flats for two)
+      if (run.some((p, i) => i >= count && p.split)) continue;
       const before = sig.pieces.some((p) => p.x < run[0].x && run[0].x - p.x <= tune.gap[1] && p.w >= tune.width[0] && p.w <= tune.width[1]
         && p.top - p.bottom >= 0.8 && p.top - p.bottom <= tune.height[1]);
       if (before) continue;

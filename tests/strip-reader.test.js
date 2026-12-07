@@ -801,6 +801,11 @@ describe('pages cut through their clefs (clefkey cut)', () => {
     const far = marks([0, 1.5, -0.5], 'b');
     far.pieces.push({ x: 7.6, top: 2.4, bottom: 0.5, w: 0.9 }); far.next = 9.5;
     expect(signatureLonger(far, 'key-3b', 'treble')).toBe(null);
+    // nor a piece cut out of a wider one (a beamed group's heads where a third flat would sit, bass clef)
+    const beamed = marks([-1, 0.5, -1.5], 'b');
+    beamed.pieces[2] = { ...beamed.pieces[2], split: true }; beamed.next = 9;
+    expect(signatureLonger(beamed, 'key-2b', 'bass')).toBe(null);
+    expect(signatureLonger({ ...beamed, pieces: beamed.pieces.map(({ split, ...p }) => p) }, 'key-2b', 'bass')).toBe('key-3b');
     // tenor clef: the 4th line is middle C, flat under seven flats and not under five
     const read = three([['clef-C4', 'key-5b'], ['clef-C4', 'key-5b'], ['clef-C4', 'key-5b']], [11, 11, 11], { sigs: [seven, seven, seven] })
       .map((l) => ({ ...l, tokens: l.tokens.map((t) => (t === 'note-L3_4' ? 'note-L4_4' : t)) }));
