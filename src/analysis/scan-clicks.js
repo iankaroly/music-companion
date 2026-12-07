@@ -922,6 +922,8 @@ function jumpsOfPack(pack) {
 // Wave 6 presses (~/data/sync-bench/wave6/presses/REPORT.md), design 2217-2222, strip reader, five page kinds, sure heads whose
 // press goes to no sound: 40.8 -> 30.1 % ('each' alone), 21.4 % with scanVerdicts playing 'sounded'. OFF (KEEP above): with
 // 'sounded' the colours it adds read |p90| 11.6 c against the base's 10.1 c, over the scan tuning rule's bar.
+// Wave 7 sounded (~/data/sync-bench/wave7/sounded/REPORT.md): with 'sounded' fixed 10.9 c vs 10.1, and the known-detune
+// bench's shift error p90 of the added colours 12.6 c vs 3.3: still off. No press time moves (178212 heads compared).
 function reachingEach(out, spans, heads, reach = REACH) {
   for (const [i, c] of out.entries()) {
     if (!c?.times) continue;

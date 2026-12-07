@@ -429,6 +429,12 @@ export function trustedName(head) {
               scan-clicks.js keep 'each' on the path with jumps (strips pages) 40.8 -> 21.4 %; colours 2.70 -> 3.72 % on the
               strips pages, 0 wrong-way, but the colours added read |p90| 11.6 c vs SwiftF0 where the base's read 10.1 c
               (bootstrap over notes: +0.8 c, 95 % -1.7..+5.4): over the scan tuning rule's bar, so it stays off.
+              Wave 7 sounded (~/data/sync-bench/wave7/sounded/REPORT.md), after the later playing's length was read against the
+              nearest later sound in time (first/second endings had read 1.92 for 0.96): no sound 34.3 -> 21.2 % pooled, colours
+              2.70 -> 3.71 % on the strips pages, 0 wrong-way, right note identical; added colours |p90| 10.9 c vs SwiftF0
+              against the base's 10.1 (clause 2 still over the bar on 4 of 5 page kinds), and on the known-detune bench the
+              added colours' shift error p90 12.6 c against the base's 3.3 with 2 wrong-sign notes a page kind (a passage the
+              route took for a repeat the player never played; a sound heard 240 ms before its label): still off.
  */
 export const SCAN_PLAYING = 'first';
 
