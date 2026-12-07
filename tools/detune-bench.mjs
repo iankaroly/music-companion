@@ -8,7 +8,8 @@
 //   node tools/detune-bench.mjs --out /tmp/detune.json [--workers 6] every design take, all four routes
 //   node tools/detune-bench.mjs --report /tmp/detune.json            the tables again from saved rows, nothing is heard
 //
-//   --sets cello,urmp (default both)   --only <text in the id>,...   --routes old,jar,strips-jumps,shapes-hybrid
+//   --sets cello,urmp (default both)   --only <text in the id>,...   --routes old,jar,strips-jumps,shapes-hybrid (default;
+//   also shapes-hj, strips-jumps-snd, shapes-hj-snd)   --cond vector (or several: vector,raster,photo-soft,photo,suite)
 //   --rounds 3   --shifts -30,-20,-12,-6,6,12,20,30   --cond vector (scan page kind, any of vector,raster,photo-soft,photo)
 //   --cache <dir>  the shifted copies (default <dir of --out>/detune-cache; `none` = shift again)   --ramp 0.01 (s)
 //   --jumps-a4     DIAGNOSTIC, not the app: the path with jumps (route jar) is also handed the take's A4
@@ -77,6 +78,7 @@ const CELLO = ['2217', '2218', '2219', '2220', '2221', '2222'];
 const SPENT = /229[3-8]|fresh/;
 const GOOD = 8;
 const ALL_ROUTES = ['old', 'jar', 'strips-jumps', 'shapes-hybrid', 'shapes-hj', 'strips-jumps-snd', 'shapes-hj-snd'];
+const DEFAULT_ROUTES = ['old', 'jar', 'strips-jumps', 'shapes-hybrid']; // a plain run as before; the wave 7 routes by name
 const NOTATION = { old: 'old', jar: 'jumps+attack+repeats' };
 const SCAN = {
   'strips-jumps': { reader: 'strips', choice: 'jumps' }, 'shapes-hybrid': { reader: 'shapes', choice: 'hybrid' },
@@ -518,7 +520,7 @@ function jobsOf() {
   const only = has('only') ? flag('only').split(',') : null;
   const jobs = [];
   const base = {
-    routes: flag('routes', ALL_ROUTES.join(',')).split(','), rounds: Number(flag('rounds', 3)),
+    routes: flag('routes', DEFAULT_ROUTES.join(',')).split(','), rounds: Number(flag('rounds', 3)),
     shifts: flag('shifts', '-30,-20,-12,-6,6,12,20,30').split(',').map(Number), cond: flag('cond', 'vector'), ramp: Number(flag('ramp', 0.01)), null: !has('no-null'), jumpsA4: has('jumps-a4'), window: flag('window', 'label'), gap: has('gap') ? JSON.parse(flag('gap')) : null, listen: flag('listen', PATH_LISTEN), tuning: flag('tuning', DEFAULT_TUNING),
   };
   if (!['label', 'slot'].includes(base.window)) throw new Error('--window: label or slot');
