@@ -44,23 +44,23 @@ describe('which reader read a page travels with the page', () => {
 });
 
 describe('the scanned-page aligner default follows the reader', () => {
-  it('strips -> jumps, shapes -> hybrid, nothing known -> hybrid', () => {
-    expect(SCAN_DEFAULT_BY_READER).toEqual({ strips: 'jumps', shapes: 'hybrid' });
+  it('strips -> jumps, shapes -> hybrid+jumps, nothing known -> hybrid', () => {
+    expect(SCAN_DEFAULT_BY_READER).toEqual({ strips: 'jumps', shapes: 'hybrid+jumps' });
     expect(scanDefaultFor([stripsPage(), stripsPage()])).toBe('jumps');
-    expect(scanDefaultFor([shapesPage(), shapesPage()])).toBe('hybrid');
+    expect(scanDefaultFor([shapesPage(), shapesPage()])).toBe('hybrid+jumps');
     expect(scanDefaultFor(null)).toBe(DEFAULT_SCAN_ALIGNER);
     expect(scanDefaultFor([])).toBe('hybrid');
     expect(scanDefaultFor([null, null])).toBe('hybrid'); // pages not read yet
     expect(DEFAULT_SCAN_ALIGNER).toBe('hybrid');
   });
 
-  it('a score whose pages were read by both (the strip reader fell back part way) goes by the reader of most heads; a tie is the hybrid', () => {
+  it('a score whose pages were read by both (the strip reader fell back part way) goes by the reader of most heads; a tie is the shapes choice', () => {
     const s = stripsPage(); // 5 heads (the app's 3, the strip reader's additions)
     const heads = (p) => p.staves.reduce((n, st) => n + st.heads.length, 0);
     expect(heads(s)).toBe(5);
     expect(scanDefaultFor([s, shapesPage(4)])).toBe('jumps'); // 5 strips heads to 4
-    expect(scanDefaultFor([s, shapesPage(6)])).toBe('hybrid'); // 5 to 6
-    expect(scanDefaultFor([s, shapesPage(5)])).toBe('hybrid'); // a tie
+    expect(scanDefaultFor([s, shapesPage(6)])).toBe('hybrid+jumps'); // 5 to 6
+    expect(scanDefaultFor([s, shapesPage(5)])).toBe('hybrid+jumps'); // a tie
     expect(scanDefaultFor([s, null, shapesPage(2)])).toBe('jumps'); // a page not read counts for neither
   });
 
@@ -70,20 +70,21 @@ describe('the scanned-page aligner default follows the reader', () => {
     const map = {};
     const store = box(map);
     expect(loadScanAligner(store, strips)).toBe('jumps');
-    expect(loadScanAligner(store, shapes)).toBe('hybrid');
+    expect(loadScanAligner(store, shapes)).toBe('hybrid+jumps');
     expect(loadScanAligner(null, strips)).toBe('jumps');
     expect(loadScanAligner({ getItem: () => { throw new Error('no storage'); } }, strips)).toBe('jumps');
-    expect(loadScanAligner({ getItem: () => { throw new Error('no storage'); } }, shapes)).toBe('hybrid');
+    expect(loadScanAligner({ getItem: () => { throw new Error('no storage'); } }, shapes)).toBe('hybrid+jumps');
     map['scan-aligner'] = 'old';
     expect(loadScanAligner(store, strips)).toBe('old');
     expect(loadScanAligner(store, shapes)).toBe('old');
     map['scan-aligner'] = 'hybrid';
     expect(loadScanAligner(store, strips)).toBe('hybrid');
+    expect(loadScanAligner(store, shapes)).toBe('hybrid'); // a stored 'hybrid' keeps the hybrid alone (wave 6 default flip)
     map['scan-aligner'] = 'jumps+attack';
     expect(loadScanAligner(store, shapes)).toBe('jumps+attack');
     map['scan-aligner'] = 'nonsense';
     expect(loadScanAligner(store, strips)).toBe('jumps');
-    expect(loadScanAligner(store, shapes)).toBe('hybrid');
+    expect(loadScanAligner(store, shapes)).toBe('hybrid+jumps');
     // saving something unknown takes the stored choice away, so the pages' reader decides again
     map['scan-aligner'] = 'old';
     expect(saveScanAligner('nonsense', store)).toBe(null);
@@ -98,7 +99,7 @@ describe('the scanned-page aligner default follows the reader', () => {
     const recording = { extract: () => new Float32Array(100), duration: 1, sampleRate: RATE };
     const map = {};
     expect(scanClickOptionsForPages(recording, [stripsPage()], box(map))).toMatchObject({ aligner: 'jumps', names: 'heard', audio: { sampleRate: RATE } });
-    expect(scanClickOptionsForPages({ ...recording }, [shapesPage()], box(map))).toMatchObject({ aligner: 'hybrid' });
+    expect(scanClickOptionsForPages({ ...recording }, [shapesPage()], box(map))).toMatchObject({ aligner: 'hybrid', arbiter: { aligner: 'jumps' } });
     map['scan-aligner'] = 'old';
     expect(scanClickOptionsForPages({ ...recording }, [stripsPage()], box(map))).toBeNull();
     // the default storage is the browser's

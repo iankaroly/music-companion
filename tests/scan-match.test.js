@@ -381,10 +381,10 @@ describe("the pairing choice 'path+scraps' (tempo track)", () => {
     expect(loadPairing({ getItem: () => 'path' })).toBe('path'); // a stored older choice is honoured
     expect(savePairing('path+scraps', s)).toBe('path+scraps');
     expect(loadPairing(s)).toBe('path+scraps');
-    expect(pairingOptions('path+scraps')).toEqual({ match: 'path', fragment: 0.5, fragmentPick: 'margin' });
+    expect(pairingOptions('path+scraps')).toEqual({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25 });
     expect(pairingOptions('path')).toEqual({ match: 'path' });
     expect(pairingOptions('old')).toEqual({ match: 'old' });
-    expect(pairingOptions('nonsense')).toEqual({ match: 'path', fragment: 0.5, fragmentPick: 'margin' });
+    expect(pairingOptions('nonsense')).toEqual({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25 });
     expect(Object.isFrozen(PAIRINGS['path+scraps'])).toBe(true);
   });
 });

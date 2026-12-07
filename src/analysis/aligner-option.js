@@ -86,7 +86,9 @@ export const PAIRINGS = Object.freeze({
   old: Object.freeze({ match: 'old' }),
   path: Object.freeze({ match: 'path' }),
   'path+loops': Object.freeze({ match: 'path+loops' }),
-  'path+scraps': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin' }),
+  // fragmentJump 25 since wave 6 (wave 5 tempo's option, flipped by the slow track as part of the rule above; alone it was
+  // +0.83 on the slow pool, no row worse, refusal unchanged: ~/data/sync-bench/wave5/tempo/REPORT.md)
+  'path+scraps': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25 }),
 });
 const pairingKnown = (id) => (Object.hasOwn(PAIRINGS, id) ? id : DEFAULT_PAIRING);
 
@@ -151,12 +153,23 @@ export const SCAN_ALIGNERS = Object.freeze({
 // A page carries which reader named it: the strip reader's merge leaves `names` on it (analysis/strip-merge.js), the app's
 // own reader does not, and a strip reader that fell back hands the page back untouched. The aligner runs once over all the
 // heads of a score (one path through every page: a repeat may jump back a page), so the choice is made per SCORE, by the
-// reader that read most of its heads; a tie goes to the hybrid (cheaper, and never below old on either reader).
+// reader that read most of its heads; a tie goes to the shapes reader's choice (the hybrid there, with the path
+// with jumps asked as well since wave 6: never below old on either reader).
 // Costs per minute of audio (wave 4, busy machine): hybrid 1.47 s, jumps 2.03 s of CPU (wave 3 quiet: 1.08 / 1.46); a press
 // before the times are in says 'Finding the notes…' for a few seconds; half as many solid rings as old.
 // A viewer who stored a choice keeps it, 'old' included ('old' stays a known choice); anything unknown, or a storage that
 // throws, gets the reader's default. DEFAULT_SCAN_ALIGNER is that default where nothing is known of the pages.
-export const SCAN_DEFAULT_BY_READER = Object.freeze({ strips: 'jumps', shapes: 'hybrid' });
+// PAGES READ BY SHAPES ALONE: 'hybrid+jumps' SINCE WAVE 6 (slow track; the rule pre-written in ~/data/sync-bench/wave6/briefs/
+// slow.md, design 2217-2222, against 7be8ebf, app routes, together with fragmentJump 25 in PAIRINGS below). Pooled right note
+// of sure heads over x0.5 + x0.75 + rb0.5 + rb0.75 (shapes vector + photo on this choice, strips vector on 'jumps'): 83.33 ->
+// 85.70 (shapes 79.43 -> 82.97; fit half 2217/2219/2221 +2.28, check half +2.50). Every other row up, none down: plain vector
+// 85.7 -> 86.5, raster 84.2 -> 86.2, photo 82.2 -> 82.7, photo-soft 40.5 -> 41.5, suite 85.9 -> 87.2; x1.5 83.6 -> 85.4 /
+// 80.0 -> 82.4, x2 82.0 -> 83.3 / 76.0 -> 82.0, rubato 84.6 -> 86.7 / 78.8 -> 81.7, accel 81.3 -> 82.8 / 83.9 -> 84.6
+// (vector / photo). Within the fit half alone photo-soft (-1.1) and accel photo (-1.2) are lower, on 1211 heads each.
+// Costs: both aligners and one more frame-evidence pass: median design take, each computing its own evidence as the app
+// does, 17.2 s against the hybrid's 6.1 and the path's 7.1 (busy machine), so about 4.7 s of CPU per minute of audio
+// against 1.7. A stored 'hybrid' keeps the hybrid alone.
+export const SCAN_DEFAULT_BY_READER = Object.freeze({ strips: 'jumps', shapes: 'hybrid+jumps' });
 export const DEFAULT_SCAN_ALIGNER = 'hybrid';
 
 /** 'strips' where the strip reader named the page, 'shapes' where the app's own reader alone did, null for no page. */
