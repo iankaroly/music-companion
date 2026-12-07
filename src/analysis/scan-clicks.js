@@ -290,9 +290,12 @@ const ARB_ROOM = 2;
 function arbitrated(pack) {
   const { arbiter, ...own } = pack.options;
   const mine = clicksOfPack({ ...pack, options: own });
-  const other = clicksOfPack({ ...pack, options: { ...own, ...arbiter } });
-  // where the second answer gave no time at all (the path refused the take: jumpsOfPack `nothing()`) there is nothing to
-  // weigh, and the hybrid's answer stands as it is (code review of 6ce970d)
+  // THE SECOND ANSWER IS A SECOND OPINION, NEVER A REASON TO LOSE THE FIRST (code review of 6ce970d). It failing throws
+  // nothing out of here: a throw rejected the whole answer and ui/scan-times.js then worked BOTH out again on the main thread
+  // (about 17 s of a frozen page) to throw again. And where it gave no time at all (the path refused the take: jumpsOfPack
+  // `nothing()`) there is nothing to weigh, so the hybrid's answer stands as it is.
+  let other;
+  try { other = clicksOfPack({ ...pack, options: { ...own, ...arbiter } }); } catch { return mine; }
   if (!other?.some((c) => Number.isFinite(c?.start))) return mine;
   const shift = own.shift ?? 0;
   const heardAt = new Map();

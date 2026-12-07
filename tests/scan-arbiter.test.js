@@ -127,6 +127,20 @@ describe('arbitrate (scan-clicks.js): the second answer takes a disputed run whe
     expect(times).toEqual([...times].sort((a, b) => a - b));
   });
 
+  it('the hybrid\'s answer stands where the path throws', () => {
+    const SR = 8000;
+    const samples = new Float32Array(SR * 3);
+    const heads = [0, 1, 2, 3].map((k) => ({ page: 0, staff: 0, x: 100 + 60 * k, space: 10, aspect: 1, midi: 57 + 2 * k }));
+    const spans = heads.map((h, k) => ({ headIndex: k, start: 0.3 + 0.6 * k, verdict: 'good', midi: h.midi }));
+    const heard = heads.map((h, k) => ({ midi: h.midi, start: 0.3 + 0.6 * k, end: 0.8 + 0.6 * k }));
+    const own = { aligner: 'hybrid', audio: { samples, sampleRate: SR }, heard, placed: true, shift: 0 };
+    const mine = clicksOfPack({ heads, spans, options: own });
+    expect(mine.some((c) => Number.isFinite(c?.start))).toBe(true);
+    // the path throws: the hybrid's answer, not a rejection
+    const broken = { aligner: 'jumps', get jumps() { throw new Error('path failed'); } };
+    expect(clicksOfPack({ heads, spans, options: { ...own, arbiter: broken } })).toEqual(mine);
+  });
+
   it('is off unless asked: without `arbiter` the pack is answered by the hybrid alone', () => {
     const pack = { heads: [], spans: [], options: { aligner: 'hybrid', audio: { samples: new Float32Array(10), sampleRate: 22050 } } };
     expect(clicksOfPack(pack)).toEqual([]);
