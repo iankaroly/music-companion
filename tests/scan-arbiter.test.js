@@ -61,11 +61,15 @@ describe('arbitrate (scan-clicks.js): the second answer takes a disputed run whe
     expect(arbitrate({ mine, other, pitchesOf, evidence: F, pitches: PITCHES, near: 0 }).clicks[1].start).toBe(1.0);
   });
 
-  it('leaves a head with no pitch as it was, inside a run that changes hands', () => {
+  it('a head with no pitch rides with a run that changes hands, and never stands out of time order', () => {
     const mine = at(0.2, 2.6, 2.8, 3.0, 5.0);
-    const other = at(0.2, 1.0, null, 1.5, 5.0);
-    const { clicks } = arbitrate({ mine, other, pitchesOf: [[57], [60], [], [62], [64]], evidence: F, pitches: PITCHES });
-    expect(clicks.map((c) => c?.start ?? null)).toEqual([0.2, 1.0, 2.8, 1.5, 5.0]);
+    const pitchesOf5 = [[57], [60], [], [62], [64]];
+    // the path left it out: the hybrid's 2.8 lies past the run's new 1.5, so it goes
+    const { clicks } = arbitrate({ mine, other: at(0.2, 1.0, null, 1.5, 5.0), pitchesOf: pitchesOf5, evidence: F, pitches: PITCHES });
+    expect(clicks.map((c) => c?.start ?? null)).toEqual([0.2, 1.0, null, 1.5, 5.0]);
+    // the path timed it: it takes the path's time
+    const both = arbitrate({ mine, other: at(0.2, 1.0, 1.2, 1.5, 5.0), pitchesOf: pitchesOf5, evidence: F, pitches: PITCHES });
+    expect(both.clicks.map((c) => c?.start ?? null)).toEqual([0.2, 1.0, 1.2, 1.5, 5.0]);
   });
 
   it('a head one answer gives no time counts nothing for it', () => {

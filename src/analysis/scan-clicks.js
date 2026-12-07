@@ -295,7 +295,7 @@ function arbitrated(pack) {
   // (about 17 s of a frozen page) to throw again. And where it gave no time at all (the path refused the take: jumpsOfPack
   // `nothing()`) there is nothing to weigh, so the hybrid's answer stands as it is.
   let other;
-  try { other = clicksOfPack({ ...pack, options: { ...own, ...arbiter } }); } catch { return mine; }
+  try { other = clicksOfPack({ ...pack, options: { ...own, ...arbiter } }); } catch { own.onStats?.({ arbiter: 'threw' }); return mine; }
   if (!other?.some((c) => Number.isFinite(c?.start))) return mine;
   const shift = own.shift ?? 0;
   const heardAt = new Map();
@@ -387,7 +387,20 @@ export function arbitrate({ mine, other, pitchesOf, evidence: F, pitches, near =
     // a time `mine` has is never traded for none (a weak run scores below zero, and none scores zero: it deleted the
     // hybrid's times wherever the path left heads out; code review of 6ce970d)
     const taken = !drops && b > a && inside >= near;
-    if (taken) for (let i = from; i < to; i++) if (pitchesOf[i].length) out[i] = other[i];
+    if (taken) {
+      for (let i = from; i < to; i++) if (pitchesOf[i].length) out[i] = other[i];
+      // A HEAD WITH NO PITCH rides with the run (second review): kept at the hybrid's time inside a run moved elsewhere, it
+      // stood out of time order (hybrid [.2, 2.6, 2.8, 3.0, 5] path [.2, 1.0, -, 1.5, 5] gave [.2, 1.0, 2.8, 1.5, 5]). It takes
+      // the path's time; where the path has none, the hybrid's stays only if it still sits between its new neighbours.
+      const at = (i, step) => { for (; i >= 0 && i < out.length; i += step) if (timed(out[i])) return out[i].start; return null; };
+      for (let i = from; i < to; i++) {
+        if (pitchesOf[i].length) continue;
+        if (timed(other[i])) { out[i] = other[i]; continue; }
+        if (!timed(mine[i])) continue;
+        const lo = at(i - 1, -1); const hi = at(i + 1, 1);
+        if ((lo !== null && mine[i].start < lo) || (hi !== null && mine[i].start > hi)) out[i] = null;
+      }
+    }
     runs.push({ from, to, mine: a, other: b, near: inside, taken });
   };
   let from = -1;
