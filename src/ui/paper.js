@@ -913,6 +913,9 @@ async function openImages(blobs, known = {}, key = null) {
   // another second. Waiting on that is the white screen. This is the set of
   // pages that have finished.
   const ready = new Set();
+  // Who is waiting for a page to become pixels WITHOUT asking for it (the reader's dimmed peeks: see whenDecoded).
+  const waits = new Map();
+  const settle = (index) => { const w = waits.get(index); if (w) { waits.delete(index); w.go(); } };
   const load = (index) => {
     if (cache.has(index)) {
       // Looked at again: back to the front of the queue.
@@ -993,6 +996,7 @@ async function openImages(blobs, known = {}, key = null) {
       return { el: image, w, h, missing: false };
     })();
     cache.set(index, promise);
+    promise.then(() => settle(index), () => settle(index));
     // A Map keeps its insertion order, so the oldest key is the first one.
     while (cache.size > DECODED_PAGES) {
       const oldest = cache.keys().next().value;
@@ -1087,6 +1091,24 @@ async function openImages(blobs, known = {}, key = null) {
       return sizes.get(index);
     },
     measured() { return measuredSoFar(blobs.length, crops, sizes); },
+    // Is this page pixels now (no decode needed to draw it)?
+    decoded(index) { return ready.has(index); },
+    // When it is (or when a decode somebody else asked for gives up), WITHOUT asking for it: the reader's dimmed peeks wait
+    // on the look-ahead's decode instead of starting one of their own beside it (review 2026-12-07).
+    whenDecoded(index) {
+      if (ready.has(index)) return Promise.resolve();
+      if (!waits.has(index)) {
+        let go;
+        const p = new Promise((r) => { go = r; });
+        waits.set(index, { p, go });
+        // a decode already held in the cache (a page with no photograph resolves at once and is never decoded again) would
+        // never settle this wait: the peek above such a page stayed blank until the next turn (second review)
+        if (cache.has(index)) cache.get(index).then(() => settle(index), () => settle(index));
+      }
+      return waits.get(index).p;
+    },
+    // Decode it (the look-ahead asking, in its own queue), drawing nothing.
+    decode(index) { return load(index).then(() => {}); },
     /** Did the last draw put up a card instead of a page, and clear that. */
     drewACard() { const was = drewCard; drewCard = false; return was; },
     /**
@@ -1207,6 +1229,8 @@ async function openImages(blobs, known = {}, key = null) {
       }
       cache.clear();
       ready.clear();
+      for (const w of waits.values()) w.go();
+      waits.clear();
       // THE DECODES GO AND THE SMALL COPIES STAY. They are the whole of what a
       // page falls back to, they belong to the score rather than to this
       // instance, and the commonest reason this runs is a re-layout that is

@@ -136,6 +136,26 @@ const spaceOf = async (page, id, flags) => {
     return { top: r.top, bottom: r.bottom, h: r.height, op: Number(getComputedStyle(e).opacity), cw: e.querySelector('canvas').width };
   });
   check('phone: the next screen is shown dimmed under the band (fills the grey), on the glass', !!peek && peek.op < 0.6 && peek.top >= a.top + a.h && peek.bottom <= 844 && peek.h > 40 && peek.cw > 0, JSON.stringify(peek));
+  // WAVE 7 PHONEFILL: the grey below the band is filled with the next 2-3 screens, dimmed in order, untouchable, moving with the turn
+  const peeksOf = () => page.evaluate(() => {
+    const node = [...document.querySelectorAll('#reader-sheet .reader-paper')].find((n) => !n.hidden);
+    return [...(node?.querySelectorAll('.line-peek') ?? [])].map((e) => {
+      const r = e.getBoundingClientRect();
+      const mx = r.left + r.width / 2, my = r.top + Math.min(r.height, 30) / 2;
+      const hit = document.elementFromPoint(mx, my);
+      return { of: Number(e.dataset.of), top: r.top, bottom: r.bottom, h: r.height, op: Number(getComputedStyle(e).opacity),
+        pe: getComputedStyle(e).pointerEvents, hitsPeek: !!hit?.closest('.line-peek'), cw: e.querySelector('canvas').width };
+    });
+  });
+  const peeks = await peeksOf();
+  const lastBottom = peeks.length ? Math.max(...peeks.map((x) => x.bottom)) : a.top + a.h;
+  check('phone: 2-3 next screens are shown below the band', peeks.length >= 2 && peeks.length <= 3 && peeks.every((x) => x.cw > 0), `${peeks.length} peeks`);
+  check('phone: the peeks are dimmed in order (nearest ~30%, each further one lighter)',
+    peeks.length >= 2 && Math.abs(peeks[0].op - 0.3) < 0.02 && peeks.every((x, i) => i === 0 || x.op < peeks[i - 1].op), JSON.stringify(peeks.map((x) => x.op)));
+  check('phone: the peeks follow the band in order, none overlapping, none off the glass',
+    peeks.every((x, i) => x.top >= (i ? peeks[i - 1].bottom : a.top + a.h) - 0.5 && x.bottom <= 844 + 0.5 && x.of === peeks[0].of + i), JSON.stringify(peeks.map((x) => [x.of, Math.round(x.top), Math.round(x.bottom)])));
+  check('phone: empty grey below the last peek is <= 10% of the screen height', 844 - lastBottom <= 84.4, `${Math.round(844 - lastBottom)} px of 844 (${((844 - lastBottom) / 8.44).toFixed(1)}%)`);
+  check('phone: the peeks take no touch (pointer-events none, nothing under a finger on them is a peek)', peeks.length > 0 && peeks.every((x) => x.pe === 'none' && !x.hitsPeek), JSON.stringify(peeks.map((x) => [x.pe, x.hitsPeek])));
   check('phone: the counter says which line and which half', /^line 1 of 12 · 1st half$/.test(a.count ?? ''), a.count);
   // REVIEW ITEM 2: the band under the bar, not centred with a third of grey above it (52da202: top 284 px at 390x844)
   const bb = await barBottom(page);
@@ -160,6 +180,8 @@ const spaceOf = async (page, id, flags) => {
   await tapAt(page, 390 * 0.9, 420);
   const b2 = await look(page);
   check('phone: next tap is the first half of the next line', /^line 2 of 12 · 1st half$/.test(b2.count ?? ''), b2.count);
+  const pk2 = await peeksOf();
+  check('phone: two turns move the peeks on two screens (the first peek is the old third screen, still the nearest dimming)', pk2.length >= 2 && pk2[0].of === peeks[0].of + 2 && pk2[0].op === peeks[0].op, `${peeks.map((x) => x.of)} -> ${pk2.map((x) => x.of)}`);
   await tapAt(page, 390 * 0.1, 420);
   await tapAt(page, 390 * 0.1, 420);
   const c = await look(page);
@@ -438,6 +460,121 @@ const spaceOf = async (page, id, flags) => {
   await page.close();
 }
 
+// ------------------- REVIEW FIXES 2026-12-07 (peeks: memory, landscape inset, speed) -------------------
+// The getComputedStyle answer for the reader's safe-area probe, stubbed: headless Chrome has no home indicator (env() = 0).
+const stubInset = (page, px) => page.evaluate((v) => {
+  const real = window.__realCS ?? window.getComputedStyle;
+  window.__realCS = real;
+  window.getComputedStyle = function (e, ...r) {
+    const cs = real.call(window, e, ...r);
+    if (!e?.style?.cssText?.includes('safe-area-inset-bottom')) return cs;
+    return new Proxy(cs, { get: (t, k) => (k === 'paddingBottom' ? `${v}px` : Reflect.get(t, k)) });
+  };
+}, px);
+const peeksNow = (page) => page.evaluate(() => {
+  const node = [...document.querySelectorAll('#reader-sheet .reader-paper')].find((n) => !n.hidden);
+  return [...(node?.querySelectorAll('.line-peek') ?? [])].map((e) => {
+    const r = e.getBoundingClientRect();
+    return { of: Number(e.dataset.of), top: r.top, bottom: r.bottom, h: r.height, cw: e.querySelector('canvas').width };
+  });
+});
+{
+  const { page, id } = await session(390, 844, true);
+  // every decode started from inside showPeek, and every distinct peek canvas drawn into
+  await page.evaluate(() => {
+    Error.stackTraceLimit = 200;
+    window.__peekDecodes = [];
+    const note = (what) => { if (/showPeek/.test(new Error().stack ?? '')) window.__peekDecodes.push(what); };
+    const cou = URL.createObjectURL;
+    URL.createObjectURL = function (b) { if (b instanceof Blob) note('objectURL'); return cou.call(URL, b); };
+    const cib = window.createImageBitmap;
+    window.createImageBitmap = function (...a) { note('bitmap'); return cib.apply(window, a); };
+    window.__peekCanvases = new Set();
+    const di = CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage = function (...a) {
+      if (this.canvas?.closest?.('.line-peek')) window.__peekCanvases.add(this.canvas);
+      return di.apply(this, a);
+    };
+  });
+  await openIt(page, id);
+  await wait(1200);
+  // SPEED: one turn forward draws only the one new peek (two of the three already show their screen)
+  await page.evaluate(() => window.__peekCanvases.clear());
+  await tapAt(page, 390 * 0.9, 420);
+  await wait(1200);
+  const drewOnTurn = await page.evaluate(() => window.__peekCanvases.size);
+  const after1 = await peeksNow(page);
+  check('review fix 3: a turn forward draws only the new peek (the two already showing their screens are kept, not redrawn)', drewOnTurn <= 1 && after1.length === 3 && after1.every((x) => x.cw > 0), `${drewOnTurn} peek canvases drawn on the turn; ${after1.length} peeks shown`);
+  // MEMORY: turn through the part (to the end and back), counting the peek canvases that hold pixels, anywhere
+  let turns = 1;
+  const counts = [null, (await look(page)).count];
+  for (let i = 0; i < 22; i++) {
+    await tapAt(page, 390 * 0.9, 420);
+    turns += 1;
+    counts.push((await look(page)).count ?? '');
+  }
+  for (let i = 0; i < 3; i++) { await tapAt(page, 390 * 0.1, 420); turns += 1; }
+  await wait(1500);
+  const live = await page.evaluate(() => {
+    const all = [...document.querySelectorAll('.line-peek')];
+    return { els: all.length, withPixels: all.filter((e) => e.querySelector('canvas')?.width > 0).length };
+  });
+  results.livePeeks = live;
+  console.log(`LIVEPEEKS after ${turns} turns: ${JSON.stringify(live)}`);
+  check(`review fix 1: after ${turns} turns at most 3 peek canvases hold pixels in the whole document (the old screens' are freed)`, turns >= 20 && live.withPixels <= 3 && live.els <= 3, JSON.stringify(live));
+  results.counts = counts;
+  // UPRIGHT keeps the home-indicator inset clear (unchanged): stubbed 34 px, the last peek ends above it
+  await stubInset(page, 34);
+  await tapAt(page, 390 * 0.1, 420);
+  await wait(1200);
+  const up = await peeksNow(page);
+  check('review fix 2: upright the last peek still ends above a (stubbed) 34 px home-indicator inset', up.length >= 2 && Math.max(...up.map((x) => x.bottom)) <= 844 - 34 + 0.5, JSON.stringify(up.map((x) => [x.of, Math.round(x.top), Math.round(x.bottom)])));
+  await page.close();
+}
+{
+  // A JUMP to the last screen of page 1 (all its peeks are cut from page 2, which nobody has decoded yet): the peeks must
+  // not start that decode themselves, and must still come once the look-ahead has it.
+  const { page, id } = await session(390, 844, true);
+  await page.evaluate(() => {
+    Error.stackTraceLimit = 200;
+    window.__peekDecodes = [];
+    const note = (what) => { if (/showPeek/.test(new Error().stack ?? '')) window.__peekDecodes.push(what); };
+    const cou = URL.createObjectURL;
+    URL.createObjectURL = function (b) { if (b instanceof Blob) note('objectURL'); return cou.call(URL, b); };
+    const cib = window.createImageBitmap;
+    window.createImageBitmap = function (...a) { note('bitmap'); return cib.apply(window, a); };
+  });
+  await openIt(page, id);
+  const lastOfPage1 = results.counts.reduce((at, c, i) => (/^line 6 of 12/.test(c ?? '') ? i : at), -1);
+  await page.evaluate(async (k) => { const r = await import('/src/ui/reader.js'); r.showPage(k); }, lastOfPage1);
+  await wait(2500);
+  const cnt = (await look(page)).count;
+  const pk = await peeksNow(page);
+  const decodes = await page.evaluate(() => window.__peekDecodes);
+  check('review fix 3: a jump onto peeks from an undecoded photograph starts no decode from the peek (the look-ahead queue decodes it)', lastOfPage1 > 0 && decodes.length === 0, `screen ${lastOfPage1} (${cnt}): ${decodes.length} decodes from showPeek ${decodes.slice(0, 3).join(',')}`);
+  check('review fix 3: ...and those peeks still come, drawn, down to the foot of the glass', pk.length >= 2 && pk.every((x) => x.cw > 0) && 844 - Math.max(...pk.map((x) => x.bottom)) <= 84.4, JSON.stringify(pk.map((x) => [x.of, Math.round(x.top), Math.round(x.bottom), x.cw])));
+  await page.close();
+}
+{
+  // LANDSCAPE: the one peek is not cut by a bottom inset (viewport-fit=cover, ~21 px on a notched iPhone on its side)
+  const { page, id } = await session(844, 390, true);
+  // whole systems on its side (readerHalves off): a band short enough for its one peek to show at all
+  await spaceOf(page, id, { readerHalves: 'off' });
+  await wait(800);
+  await tapAt(page, 844 * 0.9, 200);
+  await wait(1200);
+  const p0 = await peeksNow(page);
+  await stubInset(page, 21);
+  await tapAt(page, 844 * 0.9, 200);
+  await tapAt(page, 844 * 0.1, 200);
+  await wait(1200);
+  const p1 = await peeksNow(page);
+  check('review fix 2: on its side a (stubbed) 21 px bottom inset leaves the one peek as it was (not shrunk, not lost)',
+    p0.length === 1 && p1.length === 1 && p0[0].of === p1[0].of && Math.abs(p1[0].h - p0[0].h) < 0.5 && p1[0].cw > 0,
+    `no inset ${JSON.stringify(p0.map((x) => [x.of, Math.round(x.h)]))}, 21 px inset ${JSON.stringify(p1.map((x) => [x.of, Math.round(x.h)]))}`);
+  await page.close();
+}
+
 // ------------------------------- desktop ----------------------------------
 {
   const { page, id } = await session(1280, 800, false);
@@ -446,6 +583,16 @@ const spaceOf = async (page, id, flags) => {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/1280-${TAG}-open.png` });
   check('desktop: still whole pages (no per-system bands)', a.bands === 4 && !a.lines, `${a.bands} bands (the same 4 as before this change: 2 per page)`);
   check('desktop: the counter is the old one', /^p\. 1 of 4$/.test(a.count ?? ''), a.count);
+  await page.close();
+}
+
+// ------------------------------- tablet (iPad upright) --------------------
+{
+  const { page, id } = await session(820, 1180, true);
+  await openIt(page, id);
+  const a = await look(page);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/820-${TAG}-open.png` });
+  check('tablet 820x1180: whole pages, no dimmed screens below (phone-only)', !a.lines && !(await page.evaluate(() => !!document.querySelector('.line-peek'))), `${a.bands} bands, lines ${a.lines}`);
   await page.close();
 }
 
