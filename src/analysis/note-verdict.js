@@ -407,7 +407,11 @@ export function trustedName(head) {
  *              whose press goes to a sound OF THE HEAD'S OWN PITCH, a solid one before a guessed one (never one at another
  *              pitch: that would put a 'played X' mark where the first time said nothing). A ring that had a sound keeps it.
  *              The length test (stretchOf) and the window a note is read in (nextStartOf) take the neighbours' sounds of
- *              that same time through. Wave 6 presses (~/data/sync-bench/wave6/presses/REPORT.md).
+ *              that same time through. Wave 6 presses (~/data/sync-bench/wave6/presses/REPORT.md), design 2217-2222, app
+              routes, every page kind, sure heads whose press goes to no sound: hybrid (shapes pages) 27.0 -> 21.0 %; with
+              scan-clicks.js keep 'each' on the path with jumps (strips pages) 40.8 -> 21.4 %; colours 2.70 -> 3.72 % on the
+              strips pages, 0 wrong-way, but the colours added read |p90| 11.6 c vs SwiftF0 where the base's read 10.1 c
+              (bootstrap over notes: +0.8 c, 95 % -1.7..+5.4): over the scan tuning rule's bar, so it stays off.
  */
 export const SCAN_PLAYING = 'first';
 

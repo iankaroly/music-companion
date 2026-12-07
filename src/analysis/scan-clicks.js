@@ -708,8 +708,10 @@ function jumpsOfPack(pack) {
 // above leaves those heads out: it knows one sound per head (the first the pairing heard it at). Here each time through
 // that is a guess is matched to the sound of the head's own pitch the pairing heard it at that BEGINS within the reach after
 // it (one of the head's spans, any pass): the time stays, the time through carries `toward`, and note-verdict.js judges
-// the sound it plays into (unsure), as for a head played once. Wave 6 presses (~/data/sync-bench/wave6/presses/REPORT.md):
-// on the strip reader's design pages 12 % of the heads played twice had a first time 0-93 ms before their own sound.
+// the sound it plays into (unsure), as for a head played once. No time moves (design e2e: every press time identical).
+// Wave 6 presses (~/data/sync-bench/wave6/presses/REPORT.md), design 2217-2222, strip reader, five page kinds, sure heads whose
+// press goes to no sound: 40.8 -> 30.1 % ('each' alone), 21.4 % with scanVerdicts playing 'sounded'. OFF (KEEP above): with
+// 'sounded' the colours it adds read |p90| 11.6 c against the base's 10.1 c, over the scan tuning rule's bar.
 function reachingEach(out, spans, heads, reach = REACH) {
   for (const [i, c] of out.entries()) {
     if (!c?.times) continue;
