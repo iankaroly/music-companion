@@ -291,6 +291,9 @@ function arbitrated(pack) {
   const { arbiter, ...own } = pack.options;
   const mine = clicksOfPack({ ...pack, options: own });
   const other = clicksOfPack({ ...pack, options: { ...own, ...arbiter } });
+  // where the second answer gave no time at all (the path refused the take: jumpsOfPack `nothing()`) there is nothing to
+  // weigh, and the hybrid's answer stands as it is (code review of 6ce970d)
+  if (!other?.some((c) => Number.isFinite(c?.start))) return mine;
   const shift = own.shift ?? 0;
   const heardAt = new Map();
   for (const s of pack.spans) if (Number.isFinite(s.midi)) (heardAt.get(s.headIndex) ?? heardAt.set(s.headIndex, new Set()).get(s.headIndex)).add(s.midi);
@@ -356,18 +359,22 @@ export function arbitrate({ mine, other, pitchesOf, evidence: F, pitches, near =
   const settle = (from, to) => {
     let a = 0; let b = 0;
     const own = []; const theirs = [];
+    let drops = false;
     for (let i = from; i < to; i++) {
       if (!pitchesOf[i].length) continue;
       a += worth(i, mine[i]?.start); b += worth(i, other[i]?.start);
       if (timed(mine[i])) own.push(mine[i].start);
       if (timed(other[i])) theirs.push(other[i].start);
+      if (timed(mine[i]) && !timed(other[i])) drops = true;
     }
     let inside = 1;
     if (own.length && theirs.length) {
       const lo = Math.min(...own); const hi = Math.max(...own); const pad = Math.max(room, hi - lo);
       inside = theirs.filter((t) => t >= lo - pad && t <= hi + pad).length / theirs.length;
     }
-    const taken = b > a && inside >= near;
+    // a time `mine` has is never traded for none (a weak run scores below zero, and none scores zero: it deleted the
+    // hybrid's times wherever the path left heads out; code review of 6ce970d)
+    const taken = !drops && b > a && inside >= near;
     if (taken) for (let i = from; i < to; i++) if (pitchesOf[i].length) out[i] = other[i];
     runs.push({ from, to, mine: a, other: b, near: inside, taken });
   };

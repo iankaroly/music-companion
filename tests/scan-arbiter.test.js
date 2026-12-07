@@ -77,6 +77,30 @@ describe('arbitrate (scan-clicks.js): the second answer takes a disputed run whe
     expect(arbitrate({ mine: at(0.2, null, null, 5.0), other: off, pitchesOf, evidence: F, pitches: PITCHES }).clicks[1]).toBeNull();
   });
 
+  // CODE REVIEW OF 6ce970d (each of these fails on that commit)
+  it('never trades a time the hybrid has for none: a run the path left out keeps the hybrid\'s times', () => {
+    // the hybrid's run sits on nothing (worth below zero), the path gives it no time (worth zero): it used to be deleted
+    const mine = at(0.2, 3.2, 3.6, 5.0);
+    const { clicks, runs } = arbitrate({ mine, other: at(0.2, null, null, 5.0), pitchesOf, evidence: F, pitches: PITCHES });
+    expect(clicks).toEqual(mine);
+    expect(runs[0]).toMatchObject({ taken: false });
+    // and a run where the path drops only some of the hybrid's times is not taken either, however well the rest sounds
+    expect(arbitrate({ mine: at(0.2, 2.6, 3.0, 5.0), other: at(0.2, 1.0, null, 5.0), pitchesOf, evidence: F, pitches: PITCHES }).clicks[2].start).toBe(3.0);
+  });
+
+  it('the hybrid\'s answer stands where the path refuses the whole take', () => {
+    const SR = 8000;
+    const samples = new Float32Array(SR * 3);
+    const heads = [0, 1, 2, 3].map((k) => ({ page: 0, staff: 0, x: 100 + 60 * k, space: 10, aspect: 1, midi: 57 + 2 * k }));
+    const spans = heads.map((h, k) => ({ headIndex: k, start: 0.3 + 0.6 * k, verdict: 'good', midi: h.midi }));
+    const heard = heads.map((h, k) => ({ midi: h.midi, start: 0.3 + 0.6 * k, end: 0.8 + 0.6 * k }));
+    const own = { aligner: 'hybrid', audio: { samples, sampleRate: SR }, heard, placed: true, shift: 0 };
+    const mine = clicksOfPack({ heads, spans, options: own });
+    expect(mine.some((c) => Number.isFinite(c?.start))).toBe(true);
+    // the path refuses (no heard notes to follow): nothing to weigh
+    expect(clicksOfPack({ heads, spans, options: { ...own, arbiter: { aligner: 'jumps', heard: [] } } })).toEqual(mine);
+  });
+
   it('is off unless asked: without `arbiter` the pack is answered by the hybrid alone', () => {
     const pack = { heads: [], spans: [], options: { aligner: 'hybrid', audio: { samples: new Float32Array(10), sampleRate: 22050 } } };
     expect(clicksOfPack(pack)).toEqual([]);
