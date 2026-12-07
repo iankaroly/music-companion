@@ -668,14 +668,16 @@ describe('clefs and keys across a page (clefkey option)', () => {
   const names = (read, clefkey, page = null) => notesInOrder(mergeStrips(page, read, 1000, 600, { clefkey })).map((n) => n.midi);
   const bass = (key) => (key ? ['clef-F4', key] : ['clef-F4']);
 
-  it('is chosen and kept like the reader; agree is the default and a stored old choice stays', () => {
+  it('is chosen and kept like the reader; cut is the default and a stored old or agree choice stays', () => {
     const s = box();
-    expect(loadClefKey(s)).toBe('agree');
+    expect(loadClefKey(s)).toBe('cut');
     saveClefKey('old', s);
     expect(loadClefKey(s)).toBe('old');
-    saveClefKey('nonsense', s);
+    saveClefKey('agree', s);
     expect(loadClefKey(s)).toBe('agree');
-    expect(loadClefKey({ getItem: () => { throw new Error('no'); } })).toBe('agree');
+    saveClefKey('nonsense', s);
+    expect(loadClefKey(s)).toBe('cut');
+    expect(loadClefKey({ getItem: () => { throw new Error('no'); } })).toBe('cut');
   });
   it('keeps the key of a line cut through its clef (keepKeys)', () => {
     // every line cut, the clef read wrong on the last, so no opening is believed; the first line ends in a bass clef
