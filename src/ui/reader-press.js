@@ -30,9 +30,55 @@ export const takesTheTap = (hit) => !!hit?.timed;
 export const saysSo = (hit) => !!hit && !hit.timed && !hit.exact;
 
 /** The screenful a place on the paper is shown on. A page may be cut into several. */
-export function sliceShowing(slices, { page, y }) {
-  const on = slices.findIndex((s) => s?.page === page && y >= s.rect.y && y <= s.rect.y + s.rect.h);
-  return on >= 0 ? on : slices.findIndex((s) => s?.page === page);
+// A half-line band (rect.own = the stretch of the system it answers for) answers for a note whose x is in its stretch.
+export const ownsX = (rect, x) => !rect?.own || !Number.isFinite(x) || (x >= rect.own[0] && x < rect.own[1])
+  || (rect.own[1] >= 1 && x >= rect.own[0]);
+
+// SYSTEM FIRST, THEN THE NEAREST BAND (review 2026-12-06). In the staff-line view each band grows into the gap round its
+// system, so a band reaches over the high ledger notes of the system below it; asking for "the first band whose rect holds
+// the head's y" sent every such note to the line ABOVE it (18 of 18 heads 3.5 spaces over their top line, staves 11 spaces
+// apart): follow-along and turn-to-note opened the wrong line. A head carries its stave (`staff`, notesInOrder), a band its
+// system: that is asked first. A place with no stave (a mark) goes to the band whose middle is nearest it.
+export function sliceShowing(slices, { page, y, x, staff }) {
+  if (Number.isInteger(staff)) {
+    const own = slices.findIndex((s) => s?.page === page && s.system === staff && ownsX(s.rect, x));
+    if (own >= 0) return own;
+  }
+  let best = -1;
+  let far = Infinity;
+  for (const inside of [true, false]) {
+    slices.forEach((s, i) => {
+      if (s?.page !== page || !ownsX(s.rect, x)) return;
+      if (inside && (y < s.rect.y || y > s.rect.y + s.rect.h)) return;
+      // the middle of the SYSTEM where the band says where that is: the last band of a page is grown to its foot
+      const d = Math.abs((s.rect.core ? (s.rect.core[0] + s.rect.core[1]) / 2 : s.rect.y + s.rect.h / 2) - y);
+      if (d < far) { far = d; best = i; }
+    });
+    if (best >= 0) return best;
+  }
+  return slices.findIndex((s) => s?.page === page);
+}
+
+/**
+ * The same music after the screens were cut again (a rotation, the whole-page button, a size change): the band that
+ * holds the middle of the one that was showing. The NUMBER of the screen means nothing across a re-cut (24 halves become
+ * 12 lines on a turn of the phone, 4 page-bands become 24 halves), and keeping it landed on another line or another page.
+ * The same system and half where both views have systems; else the band holding the top of the old band (its first half);
+ * else the first band of the same page.
+ */
+export function sameScreen(slices, was) {
+  if (!was) return 0;
+  if (Number.isInteger(was.system)) {
+    const same = slices.findIndex((s) => s?.page === was.page && s.system === was.system
+      && (was.part === null || was.part === undefined || s.part === null || s.part === undefined || s.part === was.part));
+    if (same >= 0) return same;
+  }
+  // Near the TOP of the old band, not its middle (review 2026-12-06): from a whole page, Bigger cut at 0.42 and the
+  // middle (0.5) opened the lower band, skipping the page's top systems; whole page -> lines opened system 4 of 8.
+  // A tenth of the way in clears the few-percent overlap the new bands are grown by.
+  const near = was.rect.y + was.rect.h * 0.1;
+  const holds = sliceShowing(slices.map((s) => (s?.part === 1 ? null : s)), { page: was.page, y: near });
+  return Math.max(0, holds);
 }
 
 /**

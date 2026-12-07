@@ -43,7 +43,7 @@ import {
   FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, oncePerHead, sayAt, settleSay,
 } from './note-press.js';
 import {
-  headPressed, ringStamp, saysSo, sliceShowing, takesTheTap, turnFor,
+  headPressed, ownsX, ringStamp, sameScreen, saysSo, sliceShowing, takesTheTap, turnFor,
 } from './reader-press.js';
 import { shapeFrom } from '../analysis/shape-snap.js';
 import { pageTurn } from './pedal.js';
@@ -121,6 +121,115 @@ function wantsSpread() {
   } catch {
     return false;
   }
+}
+
+// ONE STAFF LINE AT A TIME, on a phone.
+//
+// A scan fitted to a 390 px screen is the whole page shrunk: about thirteen systems with a staff space of a few pixels, under
+// the size the reader can read and a finger can press (wave4 ui-polish item 5). Ian's choice (2026-12-06): after a scan is
+// read, a phone shows ONE system, the full width of the glass, and the existing turns (tap thirds, swipes, the next-page
+// button, the follow-along during playback and recording) move from system to system. The cut is the one the reader already
+// makes for a taller screen — a band of a page is a "page" here (slices) — only one band per system (bands.js `lines`).
+// Where the staves are not known (a page nobody has read) the page is one band, the whole page, as before.
+//
+// Auto: a phone (breakpoints as the stylesheet's: upright max-width 640px, on its side max-height 520px). 'on' / 'off' in storage is the player's own
+// choice from the menu or the bar and wins at every size. Not with two pages side by side.
+const LINES_KEY = 'readerLines';
+const PHONE_WIDE = 640;
+const PHONE_TALL = 520;
+
+function wantsLines() {
+  if (wantsSpread()) return false;
+  let saved = null;
+  try { saved = globalThis.localStorage?.getItem(LINES_KEY); } catch { /* auto */ }
+  if (saved === 'on') return true;
+  if (saved === 'off') return false;
+  // A phone held upright (the app's own max-width 640px), or on its side (its own max-height 520px).
+  const { innerWidth: w, innerHeight: h } = window;
+  return (h > w && w <= PHONE_WIDE) || (w > h && h <= PHONE_TALL);
+}
+
+// Half a line (Ian 2026-12-06): held upright a phone shows each system in two halves, cut at the barline nearest the middle, each
+// the full width of the glass (about 1.8x the notes). On its side a half is used only where it is meaningfully bigger than the
+// whole system there (bands.js HALVES_GAIN, measured as staff-space px in the report). A system with no barline stays whole.
+function halvesMode() {
+  try { if (globalThis.localStorage?.getItem('readerHalves') === 'off') return false; } catch { /* auto */ }
+  return window.innerHeight > window.innerWidth ? true : 'if-bigger';
+}
+
+// THE NEXT SCREEN, DIMMED, BELOW THE BAND. A half-line band is a third of the glass; the rest was grey. The next band (the other
+// half of this line, or the first half of the next one) is drawn under it at the same scale at about a third of its strength,
+// so the line you are playing runs on into the line you are about to play. It is a picture only: no rings, no taps (the sheet
+// takes none), and only when there is room for at least 40% of a band below this one.
+const PEEK_GAP = 10;
+let peekToken = 0;
+async function showPeek(index) {
+  const node = pageEls[index];
+  if (!node || !isPaper()) return;
+  const mine = era;
+  const token = ++peekToken;
+  const old = node.querySelector('.line-peek');
+  const next = slices[index + 1];
+  const main = node.querySelector('canvas');
+  if (!linesNow || !next || !paper || !main || zoom !== 1 || spread) { old?.remove(); return; }
+  const box = main.getBoundingClientRect();
+  const around = node.getBoundingClientRect();
+  const room = window.innerHeight - box.bottom - PEEK_GAP;
+  if (box.width < 1 || box.height < 1 || room < box.height * 0.4) { old?.remove(); return; }
+  const wrap = old ?? document.createElement('div');
+  if (!old) {
+    wrap.className = 'line-peek';
+    wrap.setAttribute('aria-hidden', 'true');
+    wrap.append(document.createElement('canvas'));
+    node.append(wrap);
+  }
+  const place = () => {
+    Object.assign(wrap.style, {
+      left: `${box.left - around.left}px`,
+      top: `${box.bottom - around.top + PEEK_GAP}px`,
+      width: `${box.width}px`,
+      height: `${Math.min(room, box.height)}px`,
+    });
+  };
+  place();
+  wrap.dataset.of = String(index + 1);
+  try {
+    await paper.drawBand(next.page, wrap.firstChild, next.rect, box.width, window.innerHeight * 2, 0.75);
+  } catch { wrap.remove(); return; }
+  if (mine !== era || token !== peekToken || pageIndex !== index) { if (token === peekToken) wrap.remove(); }
+}
+
+// THE BAND STANDS UNDER THE BAR (review 2026-12-06). It was centred on the glass: upright at 390x844 the band sat at
+// y=284-561 with 284 px of grey above it, and on its side (where the band is as tall as the glass) the bar, when it came
+// down, covered the top of the stave. In the staff-line view the paper's room starts under the bar (the tab strip and the
+// tool row, safe area included), whether the bar is showing or not, so nothing ever moves when it comes and goes. Upright
+// that costs nothing (the band is as wide as the glass long before it is as tall); on its side it is the bar's height off
+// the band's (MEASURED in the report). The whole-page view keeps the whole glass, as before.
+const LINE_GAP = 4;
+function linesTop() {
+  if (!linesNow) return 0;
+  const bar = el('reader-top');
+  if (!bar || bar.hidden) return 0;
+  const top = parseFloat(getComputedStyle(bar).top) || 0;
+  return Math.round(top + bar.offsetHeight + LINE_GAP);
+}
+// the height the paper may be drawn to
+function paperHigh() {
+  return Math.max(120, window.innerHeight - linesTop());
+}
+
+// "line 3 of 12 · 1st half": the system among all the systems of the part, and which half of it is on the glass.
+function lineCounter(index) {
+  const first = (j) => j === 0 || slices[j].page !== slices[j - 1].page || slices[j].system !== slices[j - 1].system
+    || slices[j].system === null;
+  let at = 0;
+  let total = 0;
+  for (let j = 0; j < slices.length; j++) {
+    if (first(j)) total += 1;
+    if (j <= index) at = total;
+  }
+  const part = slices[index]?.part;
+  return `line ${at} of ${total}${part === 0 ? ' \u00b7 1st half' : part === 1 ? ' \u00b7 2nd half' : ''}`;
 }
 
 // The pens. Four presets to reach for without thinking, and behind them a
@@ -453,6 +562,7 @@ let spread = false;
 // every turn, and a magnified page has nothing to turn halfway.
 const HALF_KEY = 'readerHalfTurns';
 let halfTurns = false;       // the setting
+let linesNow = false;        // the bands on screen are one system each (set by layOutPaper)
 let half = null;             // { from, to } while the top of `to` is over the top of `from`
 
 function wantsHalfTurns() {
@@ -461,7 +571,7 @@ function wantsHalfTurns() {
 
 // Whether the NEXT turn should be a half one.
 function halfPossible() {
-  return halfTurns && !spread && zoom === 1 && !tool && pageEls.length > 1;
+  return halfTurns && !spread && !linesNow && zoom === 1 && !tool && pageEls.length > 1;
 }
 
 // The half turn, finished: the page whose top you were shown is now the page.
@@ -574,7 +684,8 @@ function armAutoTurn() {
     || (setlist && moveSet && setlist.index + 1 < (setlist.items?.length ?? 0));
   if (!more) return;
   autoDue = Date.now() + autoTurn * 1000;
-  autoTimer = setTimeout(() => { autoTimer = null; nextPage(); }, autoTurn * 1000);
+  // the clock's turn is not a hand's: it must not take the page from follow-along (handTurned)
+  autoTimer = setTimeout(() => { autoTimer = null; nextPage({ byHand: false }); }, autoTurn * 1000);
   const chip = el('reader-countdown');
   const show = () => {
     if (!chip) return;
@@ -967,7 +1078,7 @@ function anchorOnPaper(px, py) {
 
 // A place on the paper → where it is on the screen, or null when that part of
 // the page is not being shown.
-function pageToScreen(p, x, y) {
+function pageToScreen(p, x, y, head = null) {
   for (const index of visiblePages()) {
     const slice = slices[index];
     const box = boxOfPage(index);
@@ -977,6 +1088,16 @@ function pageToScreen(p, x, y) {
     // a band belongs to that band, not to nothing.
     const air = rect.h * 0.04;
     if (y < rect.y - air || y > rect.y + rect.h + air) continue;
+    // Half a line: the other half of the system is not on this screen.
+    if (rect.own && (x < rect.x - 0.002 || x > rect.x + rect.w + 0.002)) continue;
+    // A NOTEHEAD belongs to ONE screen (review 2026-12-06): the half that owns its x, of its own stave's band. The halves
+    // overlap by 0.8 of a space at the cut, and a band reaches over the next system's high ledger notes, so a head was
+    // ringed on two screens, and a lit note seen at the foot of the line above counted as "on the glass" and did not turn.
+    // Ink marks are not heads and are drawn wherever they show (a stroke across the cut is on both halves).
+    if (head) {
+      if (!ownsX(rect, x)) continue;
+      if (Number.isInteger(head.staff) && Number.isInteger(slice.system) && head.staff !== slice.system) continue;
+    }
     return {
       x: box.left + ((x - rect.x) / rect.w) * box.width,
       y: box.top + ((y - rect.y) / rect.h) * box.height,
@@ -2356,7 +2477,7 @@ function redrawPaperAtZoom() {
     if (!canvas || !slice) return;
     try {
       await paper.drawBand(slice.page, canvas, slice.rect,
-        window.innerWidth * zoom, window.innerHeight * zoom);
+        window.innerWidth * zoom, paperHigh() * zoom);
     } catch {
       return;   // the page on screen is the page that was already there
     }
@@ -3413,6 +3534,10 @@ export async function showPage(index) {
   // a tap at the last page asks for one and does not get one, and a detent for
   // a page that did not move is the reader lying about what it did.
   if (next !== wantedPage) tap('turn');
+  // A PILL IS ABOUT A NOTE ON THE SCREEN IT WAS PUT UP ON (review 2026-12-06). A press plays the take from the note, and
+  // follow-along turns to the next line a moment later; the pill, placed clear of the old line's heads, then sat over the
+  // new line's (390x844, "G3 · not judged, too short" across two heads of line 2). It goes when the screen changes.
+  if (next !== wantedPage) root?.querySelector(':scope > .note-say:not(.busy)')?.classList.add('gone');
   wantedPage = next;
   const token = ++turnToken;
 
@@ -3487,7 +3612,9 @@ export async function showPage(index) {
     }
   }
   const count = el('reader-count');
-  if (count) count.textContent = `p. ${pageIndex + 1} of ${pageEls.length}`;
+  // Line view: "line 3 of 12 · 1st half", N = the LINES (systems) of the part, not the screens (two to a halved line; see
+  // lineCounter). Whole-page view: "p. 2 of 4", N = the screens, as ever.
+  if (count) count.textContent = linesNow ? lineCounter(pageIndex) : `p. ${pageIndex + 1} of ${pageEls.length}`;
   invalidateGeometry();     // different music, in different places
   refreshUpNext();
   placeHalfLine();
@@ -3500,7 +3627,7 @@ export async function showPage(index) {
   // Nothing waits on this except the mark in the corner, and a turn that has
   // been superseded asks for nothing at all — ten taps are one render of the
   // page you stopped on, not ten renders of the nine you went past.
-  if (shown.every((i) => drawn.has(i))) { keepNeighboursReady(shown); return; }
+  if (shown.every((i) => drawn.has(i))) { keepNeighboursReady(shown); showPeek(pageIndex).catch(() => {}); return; }
   const slow = setTimeout(() => {
     if (token === turnToken) root?.classList.add('waiting');
   }, SAY_TURNING);
@@ -3526,6 +3653,7 @@ export async function showPage(index) {
     clearTimeout(slow);
     if (token === turnToken) root?.classList.remove('waiting');
   }
+  if (token === turnToken) showPeek(pageIndex).catch(() => {});
   if (token !== turnToken) return;
   placeHalfLine();   // the page has its picture now, and with it its size
   keepNeighboursReady(shown);
@@ -3754,7 +3882,18 @@ const step = () => (spread ? 2 : 1);
 // Counted from where the reader is HEADING, never from what is currently on the
 // glass — see wantedPage. Two taps is two pages even if the first one is still
 // being drawn.
-function nextPage() {
+// THE HAND TAKES THE PAGE (review 2026-12-06). While a take plays, follow-along turns to the lit note's screen each time a
+// note starts, so a turn by hand lasted until the next note (~0.35 s on the fixture) and was turned straight back: one
+// right-third tap after a press "did nothing" (390x844, line 2 1st half before and after). A turn by hand during playback
+// now keeps the page; a press on a note, Play, or the take stopping gives the page back to the music (the review's own
+// follower does the same with its scroll; review:follow).
+let handHasPage = false;
+function handTurned() {
+  if (takeIsPlaying()) handHasPage = true;
+}
+
+function nextPage({ byHand = true } = {}) {
+  if (byHand) handTurned();
   // Halfway already: this turn finishes the page.
   if (half) { finishHalf(); return; }
   // Or halfway now: the top of the next page comes in over this one.
@@ -3774,6 +3913,7 @@ function nextPage() {
 }
 
 function previousPage() {
+  handTurned();
   // Halfway through a turn, back is "not yet": the page you were on comes
   // back whole.
   if (half) {
@@ -4554,10 +4694,18 @@ function toggleMenu() {
   }
 }
 
-function menuRow(sheet, { label, detail = '', glyph = '', danger = false, onPick }) {
+function menuRow(sheet, { label, detail = '', glyph = '', danger = false, onPick, off = '' }) {
   const row = document.createElement('button');
   row.type = 'button';
   row.className = danger ? 'reader-menu-row danger' : 'reader-menu-row';
+  // A row that cannot do anything here says so and why, rather than doing nothing when pressed. aria-disabled, not
+  // `disabled`: a disabled button takes no focus and no tap, and the reason is then unreadable on a phone.
+  if (off) {
+    row.classList.add('off');
+    row.setAttribute('aria-disabled', 'true');
+    row.title = off;
+    detail = detail || off;
+  }
   const mark = document.createElement('span');
   mark.className = 'reader-menu-glyph';
   // Drawn rather than typed — see ICONS. A name that is not in the set falls
@@ -4575,7 +4723,7 @@ function menuRow(sheet, { label, detail = '', glyph = '', danger = false, onPick
     text.append(sub);
   }
   row.append(mark, text);
-  row.addEventListener('click', () => { closeMenu(); onPick(); });
+  row.addEventListener('click', () => { if (off) return; closeMenu(); onPick(); });
   sheet.append(row);
 }
 
@@ -4666,8 +4814,11 @@ function buildMenu(sheet) {
   }
   {
     menuGroup(sheet, 'size');
-    menuRow(sheet, { label: 'Bigger', glyph: 'bigger', onPick: () => resize(ZOOM_STEP) });
-    menuRow(sheet, { label: 'Smaller', glyph: 'smaller', onPick: () => resize(1 / ZOOM_STEP) });
+    // In the staff-line view the size is the glass's width (bands.js ignores the reading zoom there), so Bigger and Smaller
+    // did nothing at all. They say so, and work again in the whole-page view.
+    const off = linesNow ? 'Size is set by the staff-line view; show the whole page to change it' : '';
+    menuRow(sheet, { label: 'Bigger', glyph: 'bigger', onPick: () => resize(ZOOM_STEP), off });
+    menuRow(sheet, { label: 'Smaller', glyph: 'smaller', onPick: () => resize(1 / ZOOM_STEP), off });
   }
   if (isPaper()) {
     menuGroup(sheet, 'pages');
@@ -4728,6 +4879,13 @@ function buildMenu(sheet) {
     glyph: spread ? 'onePage' : 'spread',
     onPick: toggleSpread,
   });
+  if (isPaper() && layout?.some((page) => page?.staves?.length > 1)) {
+    menuRow(sheet, {
+      label: linesNow ? 'Show the whole page' : 'One staff line at a time',
+      glyph: linesNow ? 'onePage' : 'half',
+      onPick: toggleLines,
+    });
+  }
   menuRow(sheet, {
     label: halfTurns ? 'Whole-page turns' : 'Half-page turns',
     glyph: 'half',
@@ -5647,7 +5805,10 @@ function buildTopBar() {
     iconButton('reader-bookmarks', 'bookmark', 'Bookmarks', openBookmarks),
     // Only while the page is magnified — applyZoom shows and hides it.
     iconButton('reader-reset-zoom', 'fit', 'Back to the whole page', resetZoom),
+    // Scans only (refreshLinesButton): the whole page, or one staff line at a time.
+    iconButton('reader-lines', 'half', 'One staff line at a time', toggleLines),
   );
+  left.querySelector('#reader-lines').hidden = true;
   left.querySelector('#reader-reset-zoom').hidden = true;
 
   const tools = group('reader-bar-tools');
@@ -6484,20 +6645,44 @@ function build() {
 // music.
 async function resize(factor) {
   if (!score) return;
+  if (isPaper() && linesNow) return;   // the staff-line view's size is the glass's width (the menu rows say so)
   setReadingZoom(readingZoom() * factor);
   if (isPaper()) {
     // Bigger music on a scan means less of the paper on screen at once: the
     // page is split at another system gap and each half fills the glass.
-    const first = pageIndex;
+    const was = slices[pageIndex];
     drawn.clear();
   forgetSharpened();  // …and the band that was sharpened went with them
     await render();
-    showPage(Math.min(first, pageEls.length - 1));
+    showPage(Math.min(sameScreen(slices, was), pageEls.length - 1));
     return;
   }
   const anchorBar = firstBarOnPage();
   await engrave();
   showPage(bars.get(anchorBar)?.page ?? 0);
+}
+
+// One system at a time, or the whole page: the player's choice, remembered, and the same screenful stays on screen.
+async function toggleLines() {
+  if (!score || !isPaper()) return;
+  const was = slices[pageIndex];
+  try { globalThis.localStorage?.setItem(LINES_KEY, linesNow ? 'off' : 'on'); } catch { /* fine */ }
+  drawn.clear();
+  forgetSharpened();
+  await render();
+  showPage(Math.min(sameScreen(slices, was), pageEls.length - 1));
+  refreshLinesButton();
+}
+
+// Whether the bar's button can mean anything: only on a scan, and it says what pressing it would do.
+function refreshLinesButton() {
+  const button = el('reader-lines');
+  if (!button) return;
+  button.hidden = !isPaper() || !layout?.some((page) => page?.staves?.length > 1);
+  const label = linesNow ? 'Show the whole page' : 'One staff line at a time';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  button.classList.toggle('is-on', linesNow);
 }
 
 // The lowest-numbered bar on the page being read.
@@ -6519,12 +6704,15 @@ function relayout() {
   relayoutTimer = setTimeout(async () => {
     if (root.hidden || !score) return;
     const wasOn = pageIndex;
+    // On paper the screens are re-cut, and their number changes with the shape (24 halves upright, 12 lines on its side,
+    // 4 page-bands on a desktop): the screen to come back to is the one with the same music, not the same number.
+    const was = isPaper() ? slices[pageIndex] : null;
     spread = wantsSpread();
     root.classList.toggle('spread', spread);
     drawn.clear();
   forgetSharpened();  // …and the band that was sharpened went with them           // the screen changed shape; so does every page
     await render();
-    showPage(Math.min(wasOn, pageEls.length - 1));
+    showPage(Math.min(was && isPaper() ? sameScreen(slices, was) : wasOn, pageEls.length - 1));
   }, 200);
 }
 
@@ -6549,6 +6737,8 @@ async function render() {
   invalidateGeometry();     // new pages; every measurement of the old ones is void
   const out = score.kind === 'pages' ? await layOutPaper() : await engrave();
   invalidateGeometry();
+  if (!isPaper()) { linesNow = false; root?.classList.remove('lines'); }
+  refreshLinesButton();
   return out;
 }
 
@@ -6561,6 +6751,7 @@ async function render() {
 // that argument. Here it is only asked, page by page, of the paper in hand.
 async function bandPages(target) {
   const out = [];
+  const perLine = wantsLines();
   // A PDF nobody has read yet has no staves, so every page is one band whatever
   // its crop turns out to be — and asking for the true crop would render every
   // page before the first one appears. The guess is the whole page; the first
@@ -6575,8 +6766,10 @@ async function bandPages(target) {
       size: await paper.sizeOf(p),
       target,
       zoom: readingZoom(),
+      lines: perLine,
+      halves: perLine ? halvesMode() : false,
     });
-    for (const rect of rects) out.push({ page: p, rect });
+    for (const rect of rects) out.push({ page: p, rect, system: rect.system ?? null, part: rect.part ?? null });
   }
   return out;
 }
@@ -6615,7 +6808,18 @@ async function layOutPaper() {
   sheet.replaceChildren();
   pageEls = [];
   const across = window.innerWidth / (spread ? 2 : 1);
-  slices = await bandPages(across / window.innerHeight);
+  linesNow = wantsLines();
+  // An older layout still finishing must not write ITS screens over a newer one's pages (a rotation during a toggle).
+  let cut = await bandPages(across / paperHigh());
+  if (mine !== era) return null;
+  if (linesNow && !cut.some((one) => one.rect.h < 0.9 || one.part !== null)) {
+    linesNow = false;   // nothing was cut: the page is whole, and the whole glass is its room again
+    cut = await bandPages(across / paperHigh());
+    if (mine !== era) return null;
+  }
+  slices = cut;
+  root?.classList.toggle('lines', linesNow);
+  root?.style.setProperty('--line-top', `${linesTop()}px`);
   rememberMeasurements(payload);
   for (let i = 0; i < slices.length; i++) {
     const node = document.createElement('div');
@@ -6644,6 +6848,7 @@ async function layOutPaper() {
   // before making a new one, so a rotation does not leave two.
   if (take?.notes?.length && layout) followTake();
   await drawPaperPage(pageIndex);
+  showPeek(pageIndex).catch(() => {});
   return null;
 }
 
@@ -6864,7 +7069,7 @@ async function drawOnePage(index, quick = false, ahead = false) {
     // showed the copy and sharpened it a moment later. Nobody is waiting on
     // the look-ahead; it renders the real page.
     const instant = cold && !(ahead && paper.kind === 'pdf');
-    drew = await paper.drawBand(slice.page, canvas, slice.rect, across, window.innerHeight,
+    drew = await paper.drawBand(slice.page, canvas, slice.rect, across, paperHigh(),
       soft ? ROUGH : 1, { instant });
   } catch (err) {
     // The pages were rebuilt underneath this one — rotated, resized, a page
@@ -7509,7 +7714,7 @@ export function paperPairing() {
     headIndices: state.marks.map((m) => m.headIndex),
     // head index -> where a press on it goes (null: nowhere), and where each head is on the glass.
     clicks: state.clicks ?? null,
-    screen: state.heads.map((h) => pageToScreen(h.page, h.x, h.y)),
+    screen: state.heads.map((h) => pageToScreen(h.page, h.x, h.y, h)),
     screenOf: pageToScreen,
     lit: soundingMark >= 0 && state.marks[soundingMark]
       ? state.marks[soundingMark].headIndex : null,
@@ -7540,7 +7745,7 @@ function drawScanMarks(ctx) {
   for (const [i, head] of state.marks.entries()) {
     // The same page-to-screen mapping the ink uses, so a ring and a fingering
     // written on the same note stay on the same note.
-    const place = pageToScreen(head.page, head.x, head.y);
+    const place = pageToScreen(head.page, head.x, head.y, head);
     if (place) {
       const verdict = state.verdicts?.get(head.headIndex);
       drawOneMark(ctx, { ...head, tone: verdict?.tone ?? null, mark: MARK[verdict?.kind] ?? null }, place, style, colours, i === soundingMark);
@@ -7560,7 +7765,7 @@ function drawGuesses(ctx, state, style) {
   for (const [at, click] of state.clicks.entries()) {
     if (!click?.estimated) continue;
     const head = state.heads[at];
-    const place = pageToScreen(head.page, head.x, head.y);
+    const place = pageToScreen(head.page, head.x, head.y, head);
     if (!place) continue;
     const r = Math.max(3, head.space * place.unit * 0.62);
     const dot = Math.max(1.5, Math.min(3.4, r * 0.45));
@@ -7609,7 +7814,7 @@ function clicksSoonOf(state) {
     if (scanPair === state || !scanPair) settleSay(root);
     if (scanPair !== state) return;
     const head = Number.isInteger(state.wanted) ? state.heads[state.wanted] : null;
-    const place = head ? pageToScreen(head.page, head.x, head.y) : null;
+    const place = head ? pageToScreen(head.page, head.x, head.y, head) : null;
     if (place) sayAt(root, FIND_FAILED, place.x, place.y, { clear: paperClear(state, head, place) });
     state.wanted = null;
   });
@@ -7637,7 +7842,7 @@ function noteUnder(e) {
   const points = [];
   let space = 0;
   for (const [at, head] of state.heads.entries()) {
-    const place = pageToScreen(head.page, head.x, head.y);
+    const place = pageToScreen(head.page, head.x, head.y, head);
     if (!place) continue;
     space = Math.max(space, head.space * place.unit);
     // Until the times are in no note has one, and a turn stays a turn.
@@ -7651,7 +7856,7 @@ function noteUnder(e) {
 function pressHead(at) {
   const state = scanPairing();
   const head = state.heads[at];
-  const place = head ? pageToScreen(head.page, head.x, head.y) : null;
+  const place = head ? pageToScreen(head.page, head.x, head.y, head) : null;
   if (!place) return;
   if (!state.clicks) {
     // The sound has to be unlocked by the finger, and the finger is here now.
@@ -7664,6 +7869,7 @@ function pressHead(at) {
   const click = state.clicks[at];
   if (!click) { sayAt(root, NOT_FOUND, place.x, place.y, { clear: paperClear(state, head, place) }); return; }
   ping(place, Math.max(8, head.space * place.unit * 1.3));
+  handHasPage = false;   // a press is a seek: the music has the page again
   if (playTakeFrom(state.turns(at, click)) === false) { sayAt(root, NO_RECORDING, place.x, place.y, { clear: paperClear(state, head, place) }); return; }
   // What the press found, in the review's own short words (note-press.js pillWords), clear of the staff it stands on.
   const said = pillWords(state.verdicts?.get(at), { name: Number.isFinite(head.midi) ? midiToName(head.midi) : null, estimated: !!click.estimated });
@@ -7681,7 +7887,7 @@ function paperClear(state, head, place) {
   let bottom = -Infinity;
   for (const [i, h] of state.heads.entries()) {
     if (h.page !== head.page) continue;
-    const p = pageToScreen(h.page, h.x, h.y);
+    const p = pageToScreen(h.page, h.x, h.y, h);
     if (!p) continue;
     obstacles.push({ left: p.x - r * 1.3, top: p.y - r, right: p.x + r * 1.3, bottom: p.y + r });
     // the mark beside a ring (drawOneMark) stands above and right of it
@@ -7724,7 +7930,7 @@ function buildNoteKeys() {
   const heads = () => scanPairing().heads;
   const onScreen = (at) => {
     const head = heads()[at];
-    return head ? pageToScreen(head.page, head.x, head.y) : null;
+    return head ? pageToScreen(head.page, head.x, head.y, head) : null;
   };
   const stand = (at, button) => {
     const place = onScreen(at);
@@ -7829,6 +8035,8 @@ let soundingMark = -1;
 // the page can do that a graph cannot — say WHICH note you are hearing —
 // simply did not happen.
 function followOnPaper(note, t) {
+  // the take stopped (report.js tells its followers (null, null)): whatever plays next has the page again
+  if (!note && !Number.isFinite(t)) handHasPage = false;
   const { bridge, marks, byHead } = scanPairing();
   // THE TIME BRIDGE, not `marks[played.indexOf(note)]`.
   //
@@ -7865,9 +8073,9 @@ function followOnPaper(note, t) {
   // The page the note is on comes to the front, so a part plays through
   // without a finger on it — the same promise the engraved side makes.
   const mark = next >= 0 ? marks[next] : null;
-  // …and only where it is not already on the glass.
-  if (mark) {
-    const there = turnFor(slices, mark, { onGlass: !!pageToScreen(mark.page, mark.x, mark.y), showing: pageIndex });
+  // …and only where it is not already on the glass, and not while the hand has the page.
+  if (mark && !handHasPage) {
+    const there = turnFor(slices, mark, { onGlass: !!pageToScreen(mark.page, mark.x, mark.y, mark), showing: pageIndex });
     if (there >= 0) showPage(there);
   }
   redraw();
@@ -7875,6 +8083,7 @@ function followOnPaper(note, t) {
 
 function followTake() {
   unfollow?.();
+  handHasPage = false;   // a hand turn held the page of the follower being replaced; a reopened part follows again
   clearSounding();
   soundingMark = -1;
   unfollow = followPlayback((note, t) => {
@@ -7909,6 +8118,7 @@ function followTake() {
 // review's panel happened to be borrowed or hidden. report.js owns the player;
 // it can be asked and it can be told.
 function togglePlayback() {
+  handHasPage = false;
   toggleTakePlayback();
   // The engine flips its own controls; catch up a moment later so this button
   // agrees with them.
@@ -8058,6 +8268,20 @@ export function readerState() {
     zoom,
     panX,
     panY,
+    // One staff line to a band (the phone view), and the band on screen, in the page's own 0-1 terms (tools/reader-lines-check.mjs).
+    lines: linesNow,
+    band: slices[pageIndex]?.rect ?? null,
+    part: slices[pageIndex]?.part ?? null,
+    system: slices[pageIndex]?.system ?? null,
+    // the ends of the system on screen as the page reader found them (the stave's left end, its barlines, its first and
+    // last notehead), so a check can see that a half shows the clef and the final barline (tools/reader-lines-check.mjs)
+    stave: (() => {
+      const one = slices[pageIndex];
+      const st = one && Number.isInteger(one.system) ? layout?.[one.page]?.staves?.[one.system] : null;
+      if (!st) return null;
+      const xs = (st.heads ?? []).map((h) => h.x).filter(Number.isFinite);
+      return { edge: st.edge ?? null, bars: [...(st.bars ?? [])], first: xs.length ? Math.min(...xs) : null, last: xs.length ? Math.max(...xs) : null, space: st.space };
+    })(),
     // What the reader says about each note (note-verdict.js kinds, by score note id on notation and by head on paper),
     // so a check can hold it beside the review's (tools/tuning-display-check.mjs).
     verdicts: Object.fromEntries([...((isPaper() ? scanPair?.verdicts : view?.verdicts) ?? new Map())]
