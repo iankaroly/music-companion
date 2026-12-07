@@ -418,7 +418,9 @@ export function arbitrateTime({
   const take = new Set();
   const lost = new Map(); const gained = new Set(); // per head, over the stretches taken so far
   const stretches = [];
-  for (const [k, { A: a, B: b }] of open) {
+  // with no head the two answers agree on anywhere there is no stretch to hold the path to (`room` has no ends to measure
+  // from) and the whole take would be weighed as one: refused, as `arbitrate` refuses a run with neither neighbour agreed
+  for (const [k, { A: a, B: b }] of anchors.length ? open : []) {
     if (!b.length) continue;
     const left = k > 0 ? anchors[k - 1] : null;
     const right = k < anchors.length ? anchors[k] : null;
@@ -482,14 +484,45 @@ export function arbitrateTime({
     changed.add(b.i);
     put(b.i, { start: b.obj.start, estimated: !!b.obj.estimated });
   }
+  const clickOf = (list) => {
+    const [first] = list;
+    return { start: first.start, estimated: !!first.estimated, ...(first.toward !== undefined ? { toward: first.toward } : {}), ...(list.length > 1 ? { times: list } : {}) };
+  };
   const out = clicks.map((c, i) => {
     if (!changed.has(i)) return c;
     const list = [];
     for (const x of (kept.get(i) ?? []).sort((p, q) => p.start - q.start)) if (!list.length || x.start - list[list.length - 1].start >= AGREE) list.push(x);
     if (!list.length) return c; // unreachable while the guard above holds; a head is never left with nothing by this
-    const [first] = list;
-    return { start: first.start, estimated: !!first.estimated, ...(first.toward !== undefined ? { toward: first.toward } : {}), ...(list.length > 1 ? { times: list } : {}) };
+    return clickOf(list);
   });
+  // A HEAD WITH NO PITCH is on no answer's timeline (nothing to weigh it by), so it rode with neither: kept at the hybrid's
+  // time inside a stretch handed to the path, its first time sat in the repeat's opening before its printed neighbour's
+  // (code review of f9194fd: heads 4-X-5, hybrid [3.0, 5.0] [3.2, 5.2] [3.5, 5.5], path [5.0] - [5.5] gave X [3.2, 5.2]
+  // between 4 [5.0] and 5 [5.5]). `arbitrate`'s rule, stretch by stretch: in a stretch taken it takes the path's times
+  // there; where the path has none there, the hybrid's stay only if they still sit between its printed neighbours' times.
+  const near_ = (i, step) => { for (let j = i + step; j >= 0 && j < out.length; j += step) if (pitchesOf[j]?.length && timed(out[j])) return timesOf(out[j]).map((x) => x.start); return null; };
+  const between = (t, lo, hi) => {
+    if (lo && !lo.some((x) => x <= t)) return false;
+    if (!hi) return true;
+    if (!lo) return hi.some((x) => x >= t);
+    // the playing it belongs to: the latest neighbour time before it, and the first time after that one on the other side
+    const l = Math.max(...lo.filter((x) => x <= t));
+    const after = hi.filter((x) => x >= l);
+    return after.length > 0 && t <= Math.min(...after);
+  };
+  for (let i = 0; i < out.length; i++) {
+    if (pitchesOf[i]?.length) continue;
+    const mineT = timesOf(clicks[i]); const theirs = timesOf(other[i]);
+    const hit = (x) => take.has(stretchOf(x.start));
+    if (!mineT.some(hit) && !theirs.some(hit)) continue;
+    const lo = near_(i, -1); const hi = near_(i, 1);
+    const list = mineT.filter((x) => !hit(x) || (!theirs.some((y) => hit(y) && stretchOf(y.start) === stretchOf(x.start)) && between(x.start, lo, hi)));
+    for (const y of theirs) if (hit(y)) list.push({ start: y.start, estimated: !!y.estimated });
+    list.sort((p, q) => p.start - q.start);
+    const dedup = [];
+    for (const x of list) if (!dedup.length || x.start - dedup[dedup.length - 1].start >= AGREE) dedup.push(x);
+    out[i] = dedup.length ? clickOf(dedup) : null;
+  }
   return { clicks: out, stretches };
 }
 
