@@ -399,6 +399,55 @@ export function trustedName(head) {
 }
 
 /**
+ * WHICH TIME THROUGH A HEAD PLAYED MORE THAN ONCE IS JUDGED (`playing`, scanVerdicts). A repeat or a jump back plays a head
+ * twice: the click route gives it every time (`times`, scan-clicks.js) and a press on it goes to the first, then the next.
+ *   'first'    (default) the first time through, as before: where that press is a guess into nothing, the ring says nothing,
+ *              even where a later time through is the head's own sound.
+ *   'sounded'  the first time through, unless its press goes to no sound or only to a guessed one: then the first LATER time
+ *              whose press goes to a sound OF THE HEAD'S OWN PITCH, a solid one before a guessed one (never one at another
+ *              pitch: that would put a 'played X' mark where the first time said nothing). A ring that had a sound keeps it.
+ *              The length test (stretchOf) and the window a note is read in (nextStartOf) take the neighbours' sounds of
+ *              that same time through. Wave 6 presses (~/data/sync-bench/wave6/presses/REPORT.md), design 2217-2222, app
+              routes, every page kind, sure heads whose press goes to no sound: hybrid (shapes pages) 27.0 -> 21.0 %; with
+              scan-clicks.js keep 'each' on the path with jumps (strips pages) 40.8 -> 21.4 %; colours 2.70 -> 3.72 % on the
+              strips pages, 0 wrong-way, but the colours added read |p90| 11.6 c vs SwiftF0 where the base's read 10.1 c
+              (bootstrap over notes: +0.8 c, 95 % -1.7..+5.4): over the scan tuning rule's bar, so it stays off.
+ */
+export const SCAN_PLAYING = 'first';
+
+// The sound each time through goes to, its own pairing per time: the mark that holds the press, else the one it reaches
+// (`toward`, scan-clicks.js 'reach'), else the head's first mark (as before).
+function playingsOf(click, all, played) {
+  return (click.times?.length > 1 ? click.times : [click]).map((t) => {
+    const holds = all.find((m) => m.note && t.start >= m.note.start - SAME && t.start < m.note.end)?.note;
+    const reached = Number.isFinite(t.toward) ? all.find((m) => m.note && Math.abs(m.note.start - t.toward) < SAME)?.note : null;
+    return pressSound(t, played, { paired: holds ?? reached ?? all[0].note ?? null });
+  });
+}
+
+// The playing judged under 'sounded' (above): k into `ps`, or 0.
+function soundedPlaying(ps, own) {
+  const rank = (p) => (!p ? 0 : p.sound.midi !== own ? -1 : p.sure ? 2 : 1);
+  const first = rank(ps[0]);
+  if (first === -1 || first === 2) return 0;
+  let best = 0;
+  for (let k = 1; k < ps.length; k += 1) if (rank(ps[k]) > Math.max(first, rank(ps[best]))) best = k;
+  return best;
+}
+
+// stretchOf / nextStartOf for a head judged on a later time through: the first later column one of whose times through
+// has a sound beginning after this one (`ok` filters which), and of that column the earliest such.
+function laterSound(i, at, cols, soundsOf, ok = () => true) {
+  for (let j = i + 1; j < cols.length; j += 1) {
+    if (!(cols[j] > cols[i] + 1e-6)) continue;
+    let best = null;
+    for (const p of soundsOf(j)) if (p?.sound && ok(p, j) && p.sound.start > at + 0.02 && (!best || p.sound.start < best.sound.start)) best = p;
+    if (best) return { j, press: best };
+  }
+  return null;
+}
+
+/**
  * Every ringed head of a scanned page (ui/scan-view.js). `marks` = the pairing's marks ({ headIndex, note, estimated }),
  * `clicks` = one entry per head from the click route (clickTimesOfPasses: { start, estimated, times }) or null,
  * `played` every heard note, `octaveShift` the pairing's whole-take octave. Returns Map headIndex -> judgeNote's answer.
@@ -406,7 +455,7 @@ export function trustedName(head) {
  */
 export function scanVerdicts({
   heads = [], marks = [], clicks = null, played = [], readings = null, a4 = 440, family = null, octaveShift = 0, goodWithin = 5,
-  tuning = null,
+  tuning = null, playing = SCAN_PLAYING,
 } = {}) {
   const byHead = new Map();
   for (const m of marks ?? []) {
@@ -427,12 +476,43 @@ export function scanVerdicts({
     return pressSound(click, played, { paired });
   });
   const cols = columnsOf(heads);
+  // 'sounded' (SCAN_PLAYING above): every time through of each head, and the one each head is judged on
+  const later = new Map();   // head -> its sound on a later time through, where that one is judged
+  const every = playing === 'sounded' ? heads.map((h, i) => {
+    const all = byHead.get(i);
+    const click = clicks?.[i];
+    return all && click?.times?.length > 1 && Number.isFinite(click.start) ? playingsOf(click, all, played) : null;
+  }) : null;
+  if (every) {
+    every.forEach((ps, i) => {
+      const own = Number.isFinite(heads[i]?.midi) ? heads[i].midi - shift : Number.isFinite(heads[i]?.matchMidi) ? heads[i].matchMidi - shift : null;
+      const k = ps && own !== null ? soundedPlaying(ps, own) : 0;
+      if (k > 0) later.set(i, ps[k]);
+    });
+  }
+  const soundsOf = (j) => every?.[j] ?? [presses[j]];
   // `tuning` (tuning-option.js): the same two options as a notation page; a head's name must be sure before either applies
-  const judged = tuning?.a2 ? presses.map((p, i) => (Number.isFinite(heads[i]?.midi) ? guessedAsSure(p, heads[i].midi - shift) : p)) : presses;
+  const chosen = later.size ? presses.map((p, i) => later.get(i) ?? p) : presses;
+  const judged = tuning?.a2 ? chosen.map((p, i) => (Number.isFinite(heads[i]?.midi) ? guessedAsSure(p, heads[i].midi - shift) : p)) : chosen;
   const stretch = stretchOf(heads.map((h, i) => ({
     beats: cols[i], pair: Number.isFinite(h?.midi) ? pairOf(presses[i], h.midi - shift) : null,
     own: Number.isFinite(h?.midi) ? pairOf(judged[i], h.midi - shift) : null,
   })));
+  // a head judged on a later time through: its length against the tempo of that same time through (stretchOf's rule, with
+  // the neighbours' sounds of every time through), and the note read up to the next sound of that time through
+  const nextStart = (i) => nextStartOf(i, cols, presses);
+  const laterNext = new Map();
+  for (const [i, p] of later) {
+    const h = judged[i] ?? p;
+    const want = (j) => (Number.isFinite(heads[j]?.midi) ? heads[j].midi - shift : null);
+    let ioi = null;
+    for (let j = i + 1; j < cols.length; j += 1) if (cols[j] > cols[i] + 1e-6) { ioi = cols[j] - cols[i]; break; }
+    const next = laterSound(i, h.sound.start, cols, soundsOf, (q, j) => q.sure && want(j) !== null && q.sound.midi === want(j));
+    stretch[i] = h.sure && ioi !== null && next && Number.isFinite(heads[i]?.midi)
+      ? (1000 * (h.sound.end - h.sound.start)) / (1000 * ioi * ((next.press.sound.start - h.sound.start) / (cols[next.j] - cols[i])))
+      : null;
+    laterNext.set(i, laterSound(i, h.sound.start, cols, soundsOf)?.press.sound.start ?? null);
+  }
   const out = new Map();
   for (const i of byHead.keys()) {
     const h = heads[i];
@@ -442,7 +522,7 @@ export function scanVerdicts({
     out.set(i, judgeNote({
       printed, intended, nameSure: sureName(i), press,
       feature: press ? features.get(press.sound) : null, stretch: stretch[i], a4, family, lowPart, nearMiss: true, goodWithin,
-      measure: press?.sound && sureName(i) ? centsMeasure(tuning, { sound: press.sound, midi: intended, nextStart: nextStartOf(i, cols, presses), a4 }) : null,
+      measure: press?.sound && sureName(i) ? centsMeasure(tuning, { sound: press.sound, midi: intended, nextStart: laterNext.has(i) ? laterNext.get(i) : nextStart(i), a4 }) : null,
     }));
   }
   return out;

@@ -699,6 +699,30 @@ function jumpsOfPack(pack) {
   if (placed && (options.keep ?? KEEP).split('+').includes('reach')) {
     const firstSpan = (i) => pack.spans.find((sp) => sp.headIndex === i && exact(sp, heads[i])) ?? null;
     reachingOwn(out.map((c, i) => (c?.estimated && !c.times ? firstSpan(i) : null)), out, null, options.reach);
+    if ((options.keep ?? KEEP).split('+').includes('each')) reachingEach(out, pack.spans, heads, options.reach);
   }
   return out;
+}
+
+// 'each' (with 'reach'; the path with jumps): THE REACH RULE ON EVERY TIME THROUGH OF A HEAD PLAYED MORE THAN ONCE. 'reach'
+// above leaves those heads out: it knows one sound per head (the first the pairing heard it at). Here each time through
+// that is a guess is matched to the sound of the head's own pitch the pairing heard it at that BEGINS within the reach after
+// it (one of the head's spans, any pass): the time stays, the time through carries `toward`, and note-verdict.js judges
+// the sound it plays into (unsure), as for a head played once. No time moves (design e2e: every press time identical).
+// Wave 6 presses (~/data/sync-bench/wave6/presses/REPORT.md), design 2217-2222, strip reader, five page kinds, sure heads whose
+// press goes to no sound: 40.8 -> 30.1 % ('each' alone), 21.4 % with scanVerdicts playing 'sounded'. OFF (KEEP above): with
+// 'sounded' the colours it adds read |p90| 11.6 c against the base's 10.1 c, over the scan tuning rule's bar.
+function reachingEach(out, spans, heads, reach = REACH) {
+  for (const [i, c] of out.entries()) {
+    if (!c?.times) continue;
+    const own = spans.filter((sp) => sp.headIndex === i && exact(sp, heads[i]));
+    if (!own.length) continue;
+    for (const t of c.times) {
+      if (!t.estimated || Number.isFinite(t.toward)) continue;
+      const to = own.filter((sp) => sp.start > t.start + SAME_SOUND && sp.start - t.start <= (reach ?? REACH))
+        .sort((a, b) => a.start - b.start)[0];
+      if (to) t.toward = to.start;
+    }
+    if (Number.isFinite(c.times[0].toward)) c.toward = c.times[0].toward;
+  }
 }
