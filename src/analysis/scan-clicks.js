@@ -289,6 +289,7 @@ const ARB_NEAR = 0.8;
 const ARB_ROOM = 2;
 function arbitrated(pack) {
   const { arbiter, ...own } = pack.options;
+  const playings = arbiter.playings; // (the path is handed it too, and reads nothing of it)
   const mine = clicksOfPack({ ...pack, options: own });
   // THE SECOND ANSWER IS A SECOND OPINION, NEVER A REASON TO LOSE THE FIRST (code review of 6ce970d). It failing throws
   // nothing out of here: a throw rejected the whole answer and ui/scan-times.js then worked BOTH out again on the main thread
@@ -318,7 +319,57 @@ function arbitrated(pack) {
   const evidence = own.evidenceOf?.(pitches) ?? frameEvidence(own.audio.samples, own.audio.sampleRate, pitches);
   const { clicks, runs } = arbitrate({ mine, other, pitchesOf, evidence, pitches });
   own.onStats?.({ arbiter: runs });
-  return clicks;
+  if (!playings) return clicks;
+  const later = arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open: playings === 'open' });
+  own.onStats?.({ arbiterLater: later.runs });
+  return later.clicks;
+}
+
+// EVERY TIME THROUGH, NOT ONLY THE FIRST (`arbiter.playings`, playings track, wave 7; off unless asked). `arbitrate` weighs
+// the two answers by each head's FIRST time (`start`), and a head whose first time both agree on keeps the hybrid's later
+// times whatever they are. The hybrid has a head's later times from the pairing's passes; where the pairing missed a pass,
+// or placed it on the wrong sounds, the press on the second time through goes wrong while the path with jumps, which finds
+// its passes in the audio, had it. Design e2e (2217-2220 shapes vector, per playing): later times through right 80.1 % for
+// 'hybrid+jumps', 85.3 % for the path alone, with first times equal (87.5 / 87.4).
+// So the same rule runs again for the k-th time through (k = 1, 2, ...): the k-th of each head's times, earliest first,
+// from both answers, over the heads whose answer is still the hybrid's (a head handed whole to the path has the path's
+// times already). A head the hybrid gives no k-th time and the path does is a run `mine` gives no time: held to the stretch
+// between the nearest heads both agree on, as there; `open` takes such a run on the audio alone where no head agrees.
+// What it never does: move a head's first time (the press, the ring and its colour are the first time's), put two times of
+// one head within AGREE of each other, or take a time away.
+export function arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open = false }) {
+  const timed = (c) => Number.isFinite(c?.start);
+  const sorted = (c) => (c?.times?.length ? [...c.times] : timed(c) ? [{ start: c.start, estimated: !!c.estimated }] : [])
+    .filter(timed).sort((a, b) => a.start - b.start);
+  const mineAt = mine.map(sorted);
+  const otherAt = other.map(sorted);
+  // a head whose times are not earliest first (its `start` not the earliest) is left as it is: its press turns stay its own
+  const ascending = (c) => !c?.times || (c.times[0].start === c.start && c.times.every((t, k) => k === 0 || t.start >= c.times[k - 1].start));
+  const stands = clicks.map((c, i) => timed(c) && c === mine[i] && ascending(c));
+  let most = 0;
+  for (let i = 0; i < clicks.length; i++) if (stands[i]) most = Math.max(most, mineAt[i].length, otherAt[i].length);
+  const now = clicks.map((c, i) => (stands[i] ? mineAt[i] : null));
+  const runs = [];
+  for (let k = 1; k < most; k++) {
+    const a = now.map((t, i) => (t ? (mineAt[i][k] ?? null) : null));
+    const b = now.map((t, i) => (t ? (otherAt[i][k] ?? null) : null));
+    const r = arbitrate({ mine: a, other: b, pitchesOf, evidence, pitches, open });
+    for (const run of r.runs) runs.push({ k, ...run });
+    r.clicks.forEach((c, i) => {
+      if (!now[i] || !timed(c) || c === a[i]) return;
+      const at = now[i];
+      if (!(c.start > at[0].start + AGREE)) return; // never the first time through
+      const rest = at.filter((t) => t !== a[i]);
+      if (rest.some((t) => Math.abs(t.start - c.start) < AGREE)) return; // a time this head has already
+      now[i] = [...rest, c].sort((x, y) => x.start - y.start);
+    });
+  }
+  const out = clicks.map((c, i) => {
+    if (!now[i] || now[i] === mineAt[i]) return c;
+    const same = now[i].length === mineAt[i].length && now[i].every((t, k) => t === mineAt[i][k]);
+    return same ? c : { ...c, times: now[i] };
+  });
+  return { clicks: out, runs };
 }
 
 // `mine` and `other`: one answer per head ({ start, ... } or null) from two aligners; `pitchesOf[i]`: the pitches head i may
@@ -333,7 +384,7 @@ function arbitrated(pack) {
 //   widened each side by that stretch's own length and at least ARB_ROOM s: a run moved there, not taken from elsewhere.
 //   Rule chosen on design 2217/2219/2221 alone (per-run dumps, plain vector + photo-soft, x0.5, rb0.5): photo-soft +7 -> +43
 //   heads, vector -16 -> +1, slow 364 -> 318; on 2218/2220/2222: photo-soft -53 -> +10, vector 46 -> 25, slow 73 -> 75.
-export function arbitrate({ mine, other, pitchesOf, evidence: F, pitches, near = ARB_NEAR, room = ARB_ROOM }) {
+export function arbitrate({ mine, other, pitchesOf, evidence: F, pitches, near = ARB_NEAR, room = ARB_ROOM, open = false }) {
   const row = new Map(pitches.map((m, r) => [m, r]));
   const reach = Math.max(1, Math.round(ARB_REACH / F.hop));
   const whole = Math.ceil(F.frameSeconds / F.hop);
@@ -380,7 +431,9 @@ export function arbitrate({ mine, other, pitchesOf, evidence: F, pitches, near =
     // neighbour there is no stretch to hold it to and the run is not taken
     if (!own.length) for (const t of [agreed(from - 1, -1), agreed(to, 1)]) if (t !== null) own.push(t);
     let inside = 0;
-    if (own.length && theirs.length) {
+    // `open` (arbitrateLater): a run with no stretch to hold it to is held to nothing; the audio alone decides
+    if (open && !own.length && theirs.length) inside = 1;
+    else if (own.length && theirs.length) {
       const lo = Math.min(...own); const hi = Math.max(...own); const pad = Math.max(room, hi - lo);
       inside = theirs.filter((t) => t >= lo - pad && t <= hi + pad).length / theirs.length;
     }
