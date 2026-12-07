@@ -53,14 +53,35 @@ export function samplesOf(recording) {
   return samples;
 }
 
-export function clickOptionsFor(recording, aligner = loadAligner()) {
+export function clickOptionsFor(recording, aligner = loadAligner(), { a4 = null, listen = PATH_LISTEN } = {}) {
   const chosen = ALIGNERS[known(aligner)];
   if (!chosen || typeof recording?.extract !== 'function') return null;
   const samples = samplesOf(recording);
   if (!samples?.length) return null;
   // a new options object each time (the samples shared): the route may add to its options (heard, pins), and the table
   // above stays as it is
-  return { ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps } } : {}), audio: { samples, sampleRate: recording.sampleRate } };
+  return listenAt({ ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps } } : {}), audio: { samples, sampleRate: recording.sampleRate } }, a4, listen);
+}
+
+// WHERE THE PATH LISTENS FOR EACH PRINTED PITCH (wave 6 keepcolour; ~/data/sync-bench/wave6/keepcolour/REPORT.md). The path with
+// jumps and the hybrid confirm a note's place by the rise of its pitch's evidence (gap-path.js frameEvidence: the strongest
+// harmonic peak within `halfCents` of where the pitch is, at `a4`). Their defaults are A 440 and +-25 c, whatever A the player
+// set. A note played 30 c sharp on a part tuned to A 448 (+31 c: urmp is tuned 437.5-448) sits ~60 c above where it is listened
+// for: its evidence never rises, its place is refused as a guess and the note goes grey ('its place in the recording is a guess').
+// Known-detune bench, fit half, jumps+attack+repeats: of the coloured notes that lost their colour once shifted, 69 % went that way.
+//   'a440'  as before: A 440, +-25 c.
+//   'a4'    the A the player set (the one the colours are judged against), and +-PATH_HALF_CENTS.
+// Notation only: a scanned page's routes (scanClickOptionsFor) are unchanged.
+export const PATH_LISTENS = Object.freeze(['a440', 'a4']);
+export const PATH_LISTEN = 'a440';
+export const PATH_HALF_CENTS = 40;
+/** The click options with the path's evidence listening at `a4` (+-PATH_HALF_CENTS) under 'a4'; as given under 'a440' or for 'old'. */
+export function listenAt(options, a4, listen = PATH_LISTEN) {
+  if (!options || listen !== 'a4') return options;
+  const at = { ...(Number.isFinite(a4) && a4 > 0 ? { a4 } : {}), halfCents: PATH_HALF_CENTS };
+  if (options.aligner === 'jumps') return { ...options, jumps: { ...(options.jumps ?? {}), gap: { ...(options.jumps?.gap ?? {}), ...at } } };
+  if (options.aligner === 'hybrid') return { ...options, hybrid: { ...(options.hybrid ?? {}), ...at } };
+  return options;
 }
 
 // How a take is found on a scanned page: the note aligner with its agreement floor ('old'), or one path through the page

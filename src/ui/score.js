@@ -1865,7 +1865,7 @@ async function renderScoreTabOnce() {
     // fix). The strip that says a fix was made stays, with its Undo.
     onPickNote: (attempt, pick) => { closeQuestionOf(fixer); onPick?.(attempt.played, pick?.atTime ?? null, !!pick?.estimated); },
     // null unless the hybrid aligner is chosen (the `aligner` setting) and the take's audio can be read back
-    clickOptions: clickOptionsFor(pending?.recording),
+    clickOptions: clickOptionsFor(pending?.recording, undefined, { a4: pending?.a4 }),
     // the tuning rules chosen (tuning-option.js): null = today's gate
     tuning: tuningFor(pending?.recording),
     pins,
@@ -2026,7 +2026,7 @@ export async function readCurrentScore() {
         aligned: ready.aligned, timing: ready.timing, readings: pending?.readings ?? null, a4: pending?.a4 ?? 440,
         nearMiss: current.readFromPages === true,
         // the review's own click route, so the reader judges each note on the sound the review's press plays
-        clickOptions: clickOptionsFor(pending?.recording),
+        clickOptions: clickOptionsFor(pending?.recording, undefined, { a4: pending?.a4 }),
         tuning: tuningFor(pending?.recording),
         // …and the notes the player set by hand on the review, so both screens colour a fixed note alike
         pins: pins.size ? pins : null,

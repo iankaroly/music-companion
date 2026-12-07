@@ -12,6 +12,7 @@
 //   --rounds 3   --shifts -30,-20,-12,-6,6,12,20,30   --cond vector (scan page kind, any of vector,raster,photo-soft,photo)
 //   --cache <dir>  the shifted copies (default <dir of --out>/detune-cache; `none` = shift again)   --ramp 0.01 (s)
 //   --jumps-a4     DIAGNOSTIC, not the app: the path with jumps (route jar) is also handed the take's A4
+//   --listen a440|a4   where the notation path listens (aligner-option.js PATH_LISTEN; default the app's)
 //   --window label|slot  the span a shift covers: the note's label window (default), or on to the next label's onset (keepcolour)
 //   --no-null      leave out the null control (round 0's notes through the shifter at ratio 1: resynthesis alone)
 //
@@ -56,7 +57,7 @@ import { segmentation, setInstrument, instrumentById, INSTRUMENTS } from '../src
 import { alignScore } from '../src/analysis/align-score.js';
 import { clicksFromAlignment, syncTake } from '../src/analysis/scan-sync.js';
 import { notationVerdicts, scanVerdicts } from '../src/analysis/note-verdict.js';
-import { ALIGNERS, scanClickOptionsFor, pairingOptions } from '../src/analysis/aligner-option.js';
+import { ALIGNERS, scanClickOptionsFor, pairingOptions, listenAt, PATH_LISTEN } from '../src/analysis/aligner-option.js';
 import { scanClicks } from '../src/analysis/scan-clicks.js';
 import { headsOf, pairNotes } from '../src/ui/scan-view.js';
 import { intonationBounds } from '../src/ui/chart-utils.js';
@@ -116,10 +117,15 @@ export function hear(samples, sr, a4) {
 const tuningOf = (audio) => ({ a2: false, cents: true, audio }); // tuning-option.js 'cents', read whole
 // `jumpsA4` (--jumps-a4, a DIAGNOSTIC, not the app): the path with jumps also told the take's A4. The app hands it none
 // (aligner-option.js clickOptionsFor), so it listens at its default 440 whatever A4 the player set.
-export function notationRoute(id, { notes, readings }, score, audio, family, a4, { jumpsA4 = false } = {}) {
+// `gap` (--gap '<json>', a DIAGNOSTIC for fitting, not the app): merged into the path's gap options (gap-path.js GAP_DEFAULTS:
+// the frame evidence the path listens with); "a4": "take" = the take's own A4.
+// `listen` (--listen a440|a4): where the path's evidence listens (aligner-option.js PATH_LISTEN, listenAt: the app's own helper,
+// handed the take's A4 as score.js hands it the player's).
+export function notationRoute(id, { notes, readings }, score, audio, family, a4, { jumpsA4 = false, gap = null, listen = PATH_LISTEN } = {}) {
   const aligned = alignScore(notes, score, { nearMiss: false });
   const chosen = ALIGNERS[id];
-  const options = chosen ? { ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps, ...(jumpsA4 ? { a4 } : {}) } } : {}), audio } : null;
+  const gapHere = gap ? { ...gap, ...(gap.a4 === 'take' ? { a4 } : {}) } : null;
+  const options = listenAt(chosen ? { ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps, ...(jumpsA4 ? { a4 } : {}), ...(gapHere ? { gap: { ...(chosen.jumps.gap ?? {}), ...gapHere } } : {}) } } : {}), audio } : null, a4, listen);
   const everySound = [...new Set([...(aligned?.attempts ?? []).map((a) => a?.played), ...(aligned?.extras ?? [])])]
     .filter((n) => Number.isFinite(n?.start)).sort((a, b) => a.start - b.start);
   const clicks = clicksFromAlignment(aligned.attempts, options ? { ...options, ...(options.aligner === 'jumps' ? { heard: everySound } : {}) } : undefined);
@@ -287,7 +293,7 @@ function runItem(job) {
     const heard = hear(take, sr, a4);
     for (const route of routes) {
       if (NOTATION[route]) {
-        const { vm, clickOf } = notationRoute(NOTATION[route], heard, score, audio, profile, a4, { jumpsA4: job.jumpsA4 });
+        const { vm, clickOf } = notationRoute(NOTATION[route], heard, score, audio, profile, a4, { jumpsA4: job.jumpsA4, gap: job.gap, listen: job.listen });
         got[route].push(clean.map((r) => (vm.has(r.id) ? cellOf(vm.get(r.id), clickOf(r.id)) : null)));
       } else {
         const { vm, clickOf } = scanRoute(route, heard, scan[route].layout, audio, profile, a4);
@@ -495,7 +501,7 @@ function jobsOf() {
   const jobs = [];
   const base = {
     routes: flag('routes', ALL_ROUTES.join(',')).split(','), rounds: Number(flag('rounds', 3)),
-    shifts: flag('shifts', '-30,-20,-12,-6,6,12,20,30').split(',').map(Number), cond: flag('cond', 'vector'), ramp: Number(flag('ramp', 0.01)), null: !has('no-null'), jumpsA4: has('jumps-a4'), window: flag('window', 'label'),
+    shifts: flag('shifts', '-30,-20,-12,-6,6,12,20,30').split(',').map(Number), cond: flag('cond', 'vector'), ramp: Number(flag('ramp', 0.01)), null: !has('no-null'), jumpsA4: has('jumps-a4'), window: flag('window', 'label'), gap: has('gap') ? JSON.parse(flag('gap')) : null, listen: flag('listen', PATH_LISTEN),
   };
   if (!['label', 'slot'].includes(base.window)) throw new Error('--window: label or slot');
   for (const r of base.routes) if (!ALL_ROUTES.includes(r)) throw new Error(`--routes: one of ${ALL_ROUTES.join(', ')}`);
