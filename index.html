@@ -1868,6 +1868,9 @@
       place-items: center;
     }
     .reader-paper canvas { display: block; border-radius: 2px; }
+    /* The staff-line view: the band stands under the bar, never centred with a third of grey above it, never under the bar
+       (reader.js linesTop sets --line-top from the bar's own height, safe area included). */
+    #reader.lines .reader-paper { top: var(--line-top, 0px); place-items: start center; }
     /* The next screen of the staff-line view, dimmed under the band (reader.js showPeek). A picture; it takes no touch. */
     .reader-paper .line-peek { position: absolute; overflow: hidden; opacity: .3; pointer-events: none; border-radius: 2px; }
     .reader-paper .line-peek canvas { display: block; }
@@ -3654,6 +3657,9 @@
     .reader-menu-row:hover { background: var(--fill); }
     .reader-menu-row:active { background: var(--fill-2, var(--fill)); }
     .reader-menu-row.danger { color: var(--bad); }
+    /* a row that does nothing in this view (Bigger/Smaller in the staff-line view): dimmed, its reason under its name */
+    .reader-menu-row.off { opacity: 0.45; cursor: default; }
+    .reader-menu-row.off:hover, .reader-menu-row.off:active { background: none; }
     .reader-menu-glyph {
       width: 1.35rem; flex: none;
       display: grid; place-items: center;

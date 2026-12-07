@@ -72,6 +72,14 @@ function everyGap(staves) {
 const EDGE_SPACES = 2.5;       // the music's own edge, as bar-map.js counts it
 const STEM_SPACES = 1;         // a barline this near a notehead's centre is its stem, not a barline
 const OVERLAP_SPACES = 0.8;    // how far each half shows past the cut, so the barline and its neighbours are not at the glass edge
+// THE WHOLE SYSTEM IS SHOWN, ends included (review 2026-12-06). The first half began 2.5 spaces before the first notehead,
+// which is after the clef, the key signature and the time signature: a half you could not read the key of. It now starts at
+// the stave's own left end (`edge`, from the page reader) less half a space, or at the left of the cropped page where the
+// reader did not say. The second half ended 2.5 spaces past the last notehead, short of a final double bar or the dots of a
+// repeat; it now runs to the last barline past the music plus END_SPACES (a final bar is a thin and a thick line), or to the
+// right of the cropped page where no barline was found there.
+const LEFT_SPACES = 0.5;
+const END_SPACES = 1.2;
 export function halfCut(stave) {
   if (!stave) return null;
   const space = stave.space ?? 0.01;
@@ -80,12 +88,18 @@ export function halfCut(stave) {
   const bars = [...(stave.bars ?? [])].filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
   const known = xs.length ? xs : bars;
   if (!known.length) return null;
-  const from = Math.max(0, Math.min(...known) - pad);
-  const to = Math.min(1, Math.max(...known) + pad);
+  // the music: first notehead to last (where a barline may be a divider, not an end)
+  const musicFrom = Math.max(0, Math.min(...known) - pad);
+  const musicTo = Math.min(1, Math.max(...known) + pad);
+  // what is shown: the stave's ends, clef to final barline
+  const from = Number.isFinite(stave.edge) ? Math.max(0, Math.min(musicFrom, stave.edge - space * LEFT_SPACES)) : 0;
+  const last = bars.length ? bars[bars.length - 1] : null;
+  const to = last !== null && last >= Math.max(...known) ? Math.min(1, Math.max(musicTo, last + space * END_SPACES)) : 1;
   // A barline stands between notes. A "bar" within a staff space of a notehead's centre is that note's stem, which the page
   // reader sometimes takes for one: cutting there would slice a note in two.
-  const inner = bars.filter((x) => x > from + pad && x < to - pad && xs.every((hx) => Math.abs(hx - x) >= space * STEM_SPACES));
+  const inner = bars.filter((x) => x > musicFrom + pad && x < musicTo - pad && xs.every((hx) => Math.abs(hx - x) >= space * STEM_SPACES));
   if (!inner.length) return null;
+  // nearest the middle of what is SHOWN, so the two halves are as near the same width (the same size on the glass) as can be
   const mid = (from + to) / 2;
   const cut = inner.reduce((best, x) => (Math.abs(x - mid) < Math.abs(best - mid) ? x : best), inner[0]);
   const over = space * OVERLAP_SPACES;
@@ -133,7 +147,8 @@ export function fillScreen(band, room, crop, size, target) {
 //            glass. true = always (portrait phone); 'if-bigger' = only where the half would be at least HALVES_GAIN times
 //            the whole system's size on this screen (a phone on its side). A system with no barline stays one band.
 //            Each band then carries `system` (its line on the page) and `part` (0 = first half, 1 = second, null = whole)
-//            and, for a half, `own` = [x0, x1], the part of the system it answers for (a note at the cut belongs to one).
+//            and, for a half, `own` = [x0, x1], the part of the system it answers for (a note at the cut belongs to one),
+//            and `core` = [y0, y1], the system itself before the band was grown into the gaps (where its middle is).
 export const HALVES_GAIN = 1.3;
 export function bandsOfPage({ staves = [], crop, size, target, zoom = 1, lines: perLine = false, halves = false }) {
   const out = [];
@@ -175,13 +190,13 @@ export function bandsOfPage({ staves = [], crop, size, target, zoom = 1, lines: 
             // widened into the other one.
             const grown = fillScreen({ ...band, x: x0, w: x1 - x0 }, room, crop, size, target);
             const rect = { x: x0, y: grown.y, w: x1 - x0, h: grown.h };
-            Object.assign(rect, { system: i, part, own: part === 0 ? [0, cut.cut] : [cut.cut, 1], gain });
+            Object.assign(rect, { system: i, part, own: part === 0 ? [0, cut.cut] : [cut.cut, 1], gain, core: staves[i] ? [staves[i].top, staves[i].bottom] : [band.y, band.y + band.h] });
             out.push(rect);
           });
           continue;
         }
         const rect = fillScreen(band, room, crop, size, target);
-        Object.assign(rect, { system: i, part: null });
+        Object.assign(rect, { system: i, part: null, core: staves[i] ? [staves[i].top, staves[i].bottom] : [band.y, band.y + band.h] });
         out.push(rect);
         continue;
       }
