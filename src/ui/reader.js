@@ -176,52 +176,110 @@ function bottomInset() {
   probe.remove();
   return px;
 }
+// THE PEEKS ARE FREED, EVERYWHERE (review 2026-12-07). They were made per screen and never let go: each screen you had
+// been on kept its three peek canvases, and keepNeighboursReady's sweep only zeroes each screen's FIRST canvas. A 40-screen
+// part held ~120 of them (~200 MB on an iPhone, against ~65 before), which is past what WebKit gives canvases, and past that
+// it blanks pages. So there are never more than PEEK_MAX: every showPeek takes them all back from every screen, keeps the
+// ones already showing a screen it wants (moved, not redrawn: a turn forward reuses two of three), and frees the rest with
+// their pixels (0 x 0 before removal, which is how a canvas gives its memory back).
+function freePeek(wrap) {
+  const cv = wrap.querySelector('canvas');
+  if (cv) { cv.width = 0; cv.height = 0; }
+  wrap.remove();
+}
+function allPeeks() {
+  return pageEls.flatMap((n) => [...n.querySelectorAll('.line-peek')]);
+}
+// which screen, at which width, in which layout: a peek drawn for this key is the right picture
+const peekKey = (i, w) => `${era}:${i}:${Math.round(w)}`;
 async function showPeek(index) {
   const node = pageEls[index];
   if (!node || !isPaper()) return;
   const mine = era;
   const token = ++peekToken;
-  const olds = [...node.querySelectorAll('.line-peek')];
-  const clear = () => { for (const o of node.querySelectorAll('.line-peek')) o.remove(); };
+  const clear = () => { for (const o of allPeeks()) freePeek(o); };
   const main = node.querySelector('canvas');
   if (!linesNow || !slices[index + 1] || !paper || !main || zoom !== 1 || spread) { clear(); return; }
   const box = main.getBoundingClientRect();
   const around = node.getBoundingClientRect();
-  const floor = window.innerHeight - bottomInset();
+  // upright only: on its side the one dimmed screen is all there is room for (landscape unchanged), and the home-indicator
+  // inset is kept clear only upright, where the last peek runs to the foot of the glass. On its side (viewport-fit=cover,
+  // ~21 px on a notched iPhone) taking it off shrank the one peek, or lost it (review 2026-12-07).
+  const upright = window.innerHeight > window.innerWidth;
+  const most = upright ? PEEK_MAX : 1;
+  const floor = window.innerHeight - (upright ? bottomInset() : 0);
   if (box.width < 1 || box.height < 1 || floor - box.bottom - PEEK_GAP < box.height * 0.4) { clear(); return; }
+  // the ones already drawn for a screen wanted now are kept; every other peek, on any screen, is freed now
+  const want = new Set();
+  for (let k = 1; k <= most; k++) want.add(peekKey(index + k, box.width));
+  const have = new Map();
+  for (const o of allPeeks()) {
+    if (o.dataset.done && want.has(o.dataset.done) && !have.has(o.dataset.done) && o.firstChild?.width > 0) have.set(o.dataset.done, o);
+    else freePeek(o);
+  }
   let y = box.bottom + PEEK_GAP;
-  let shown = 0;
-  // upright only: on its side the one dimmed screen is all there is room for (landscape unchanged)
-  const most = window.innerHeight > window.innerWidth ? PEEK_MAX : 1;
-  for (let k = 1; k <= most; k++) {
+  let k = 1;
+  for (; k <= most; k++) {
     const next = slices[index + k];
     const room = floor - y;
     if (!next || room < (k === 1 ? box.height * 0.4 : PEEK_MIN)) break;
-    let wrap = olds[k - 1];
+    const key = peekKey(index + k, box.width);
+    let wrap = have.get(key);
+    have.delete(key);
+    const drawnAlready = !!wrap;
     if (!wrap) {
       wrap = document.createElement('div');
       wrap.className = 'line-peek';
       wrap.setAttribute('aria-hidden', 'true');
-      wrap.append(document.createElement('canvas'));
-      node.append(wrap);
+      const cv = document.createElement('canvas');
+      cv.width = 0;
+      cv.height = 0;
+      wrap.append(cv);
     }
+    if (wrap.parentNode !== node) node.append(wrap);
     Object.assign(wrap.style, {
       left: `${box.left - around.left}px`, top: `${y - around.top}px`, width: `${box.width}px`,
       height: `${Math.min(room, box.height)}px`, opacity: String(PEEK_OPACITY[k - 1]),
     });
     wrap.dataset.of = String(index + k);
-    try {
-      await paper.drawBand(next.page, wrap.firstChild, next.rect, box.width, window.innerHeight * 2, 0.75);
-    } catch { clear(); return; }
-    if (mine !== era || token !== peekToken || pageIndex !== index) { if (token === peekToken) clear(); return; }
     const cv = wrap.firstChild;
+    // SPEED (review 2026-12-07): a peek already showing this screen is not drawn again (every turn, follow-along's own
+    // included, redrew all three). And a peek on a photograph nobody has decoded yet does not start the decode beside the
+    // look-ahead: it waits for the look-ahead's (keepNeighboursReady asks for the peeks' photographs in its own queue).
+    if (!drawnAlready) {
+      delete wrap.dataset.done;
+      try {
+        if (!(paper.decoded?.(next.page) ?? true)) {
+          await paper.whenDecoded(next.page);
+          if (mine !== era || token !== peekToken || pageIndex !== index) { if (!wrap.isConnected) freePeek(wrap); return; }
+          // the decode came back with nothing (a phone short of memory): the screen's own draw puts a card up, not this
+          if (!(paper.decoded?.(next.page) ?? true)) break;
+        }
+        await paper.drawBand(next.page, cv, next.rect, box.width, window.innerHeight * 2, 0.75);
+      } catch { clear(); return; }
+      // superseded while it drew: a newer showPeek has these now (or freed them; then the pixels just drawn go too)
+      if (mine !== era || token !== peekToken || pageIndex !== index) { if (!wrap.isConnected) freePeek(wrap); return; }
+      wrap.dataset.done = key;
+    }
     const own = cv.width ? (cv.height / cv.width) * box.width : box.height;
     wrap.style.height = `${Math.min(room, own)}px`;
     y += Math.min(room, own) + PEEK_GAP;
-    shown = k;
   }
-  // fewer to show than before (the end of the part): drop the rest
-  olds.slice(shown).forEach((o) => o.remove());
+  // fewer to show than before (the end of the part, a photograph not there yet): free the rest
+  for (const o of have.values()) freePeek(o);
+  for (const o of [...node.querySelectorAll('.line-peek')]) if (Number(o.dataset.of) >= index + k) freePeek(o);
+}
+// The photographs the peeks under screen `index` are cut from, for the look-ahead to decode in its own queue (none when
+// there are no peeks: the whole page, a tablet, a desktop).
+function peekPages(index) {
+  if (!linesNow || !paper || zoom !== 1 || spread) return [];
+  const most = window.innerHeight > window.innerWidth ? PEEK_MAX : 1;
+  const out = [];
+  for (let k = 1; k <= most; k++) {
+    const p = slices[index + k]?.page;
+    if (p !== undefined && !out.includes(p)) out.push(p);
+  }
+  return out;
 }
 
 // THE BAND STANDS UNDER THE BAR (review 2026-12-06). It was centred on the glass: upright at 390x844 the band sat at
@@ -3798,6 +3856,18 @@ function keepNeighboursReady(shown) {
       // something to read immediately, sharp before you need the detail.
       await drawPaperPage(i, { quick: true, ahead: true }).catch(() => {});
     }
+    // THE PHOTOGRAPHS UNDER THE BAND, in this queue (review 2026-12-07). The dimmed screens below the band on a phone
+    // (showPeek) wait for their photograph rather than decoding it beside this queue, where it would compete with the
+    // next turn; going forward the pages above have already asked for them, going back this is where they are asked.
+    for (const p of peekPages(pageIndex)) {
+      if (mine !== lookAhead) return;
+      if (paper?.decoded?.(p) ?? true) continue;
+      while (turning > 0) {
+        await new Promise((go) => { setTimeout(go, 30); });
+        if (mine !== lookAhead) return;
+      }
+      await paper?.decode?.(p)?.catch(() => {});
+    }
     if (mine !== lookAhead) return;
     // Again afterwards: a page drawn by the LAST turn's look-ahead finishes
     // after this turn has already swept, and without a second sweep those
@@ -6830,6 +6900,7 @@ async function layOutPaper() {
   import('./score.js').then(({ readingOf }) => { if (score) paintReading(readingOf(score.id)); }).catch(() => {});
   view = null;
   bars = new Map();
+  for (const o of allPeeks()) freePeek(o);   // their pixels go with the screens they were on
   sheet.replaceChildren();
   pageEls = [];
   const across = window.innerWidth / (spread ? 2 : 1);
@@ -8361,6 +8432,7 @@ export function close(opts = null) {
   paper?.destroy?.({ keepSpares: false });
   if (wasReading != null) dropSpares(wasReading);
   paper = null;
+  for (const o of allPeeks()) freePeek(o);
   pageEls = [];
   half = null;
   stopAutoTurn();
