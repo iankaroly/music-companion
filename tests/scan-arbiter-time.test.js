@@ -107,8 +107,9 @@ describe('arbitrateTime (scan-clicks.js): the stretch of take between agreed tim
     expect(clicks.slice(0, 6).map(starts)).toEqual(RIGHT.map(starts));
   });
 
-  it('is off in the app unless switched on (aligner-option.js SCAN_ARBITER_TIME)', () => {
-    expect(SCAN_ARBITER_TIME).toBe(false);
-    expect(SCAN_ALIGNERS['hybrid+jumps'].arbiter.time).toBeUndefined();
+  it('is on in the app (aligner-option.js SCAN_ARBITER_TIME, the laterplay rule met) and only on the hybrid+jumps arbiter', () => {
+    expect(SCAN_ARBITER_TIME).toBe(true);
+    expect(SCAN_ALIGNERS['hybrid+jumps'].arbiter.time).toBe(true);
+    expect(SCAN_ALIGNERS.hybrid.arbiter).toBeUndefined();
   });
 });
