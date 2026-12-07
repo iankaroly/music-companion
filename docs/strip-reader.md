@@ -20,7 +20,8 @@ offline opens use them. `stripsState()` in `src/ui/strip-reader.js` says which. 
 2. In the app's console: `localStorage.setItem('page-reader', 'shapes')` turns it off. Values: `shapes`, `strips` (the model's
    staff finder, then any staff it missed from the app's), `strips:app` (the app's staves only, no finder), `strips:finder`.
 
-3. How each line's clef and key are settled: `localStorage.setItem('clef-key-reading', 'agree')` (or `old`). `agree`
+3. How each line's clef and key are settled: `localStorage.setItem('clef-key-reading', 'old')` goes back to the way before
+   wave 6. `agree` (the default)
    keeps the key of a line cut through its clef, makes the clef and key agree across each line break, takes one mark read
    twice as one, borrows a clef only from a mark read surely, leaves a page whose openings were all refused unnamed (not
    handed to the app's reader), and does not name a line whose key signature it was not sure of. `src/analysis/clefkey-option.js`,
