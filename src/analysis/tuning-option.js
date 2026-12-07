@@ -18,6 +18,8 @@ export const TUNINGS = Object.freeze({
   // + a guessed press within NEAR_S of the start of a sound of the printed pitch the pairing gave it is judged (notation only;
   // note-verdict.js nearAsSure, wave 6 keepcolour)
   'cents+near': Object.freeze({ a2: false, cents: true, near: NEAR_S }),
+  // + the same, but a note judged that way is not coloured by the second opinion (note-verdict.js nearAsSure `second`)
+  'cents+near2': Object.freeze({ a2: false, cents: true, near: NEAR_S, nearSecond: false }),
 });
 // THE DEFAULT: what a viewer who never chose gets (a stored 'today', 'a2' or 'cents+a2' still gets exactly that).
 // 'cents' since wave 4 (~/data/sync-bench/wave4/tunewire/REPORT.md), urmp design, the half of the pieces the +- was NOT fitted on
@@ -50,7 +52,7 @@ export function saveTuning(id, storage = globalThis.localStorage) {
 export function tuningFor(recording, id = loadTuning()) {
   const t = TUNINGS[known(id)];
   if (!t.a2 && !t.cents && !t.near) return null;
-  const near = Number.isFinite(t.near) ? { near: t.near } : {};
+  const near = Number.isFinite(t.near) ? { near: t.near, ...(t.nearSecond === false ? { nearSecond: false } : {}) } : {};
   const readable = t.cents && typeof recording?.extract === 'function' && recording.duration > 0;
   if (!t.cents) return { a2: t.a2, cents: false, audio: null, ...near };
   return { a2: t.a2, cents: !!readable, audio: readable ? { recording, sampleRate: recording.sampleRate } : null, lazy: true, queue: [], ...near };

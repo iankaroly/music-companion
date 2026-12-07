@@ -136,9 +136,13 @@ const guessedAsSure = (press, printed) => (press && !press.sure && press.sound?.
 // between 'heard' and 'a guess' on small changes of the recording (a shift of 1 c through the known-detune bench's shifter took
 // 13.5 % of its colours away, mostly that way): the same sound, the same cents, coloured one time and grey the next.
 // Notation only (scanned pages unchanged).
+// `second` false ('cents+near2', round 2): a note judged this way is not coloured by the second opinion (CENTS): a guessed place
+// AND a sound too short for the gate is one doubt too many. The case (CHECK half, urmp-04-1-fl): a 75 ms G5/F5 trill paired one
+// cycle early by both aligners, each G5's press on the G5 before it; near coloured 13 of them through the second opinion.
 export const NEAR_S = 0.05;
-const nearAsSure = (press, printed, at, within) => (press && !press.sure && press.sound?.midi === printed && Number.isFinite(at)
-  && Number.isFinite(press.sound.start) && Math.abs(at - press.sound.start) <= within ? { ...press, sure: true, guessed: true } : press);
+const nearAsSure = (press, printed, at, within, second = true) => (press && !press.sure && press.sound?.midi === printed && Number.isFinite(at)
+  && Number.isFinite(press.sound.start) && Math.abs(at - press.sound.start) <= within
+  ? { ...press, sure: true, guessed: true, ...(second ? {} : { noSecond: true }) } : press);
 
 export const hzOf = (midi, a4 = 440) => a4 * 2 ** ((midi - 69) / 12);
 
@@ -300,6 +304,7 @@ export function judgeNote({
   // …and not where the same span read whole says otherwise (outvoted, above)
   const zone = (c) => (Math.abs(c) < goodWithin ? 'good' : c > 0 ? 'sharp' : 'flat');
   const again = (route) => {
+    if (press.noSecond) return null;
     const m = route && measure ? measure(route) : null;
     if (m && outvoted(m, zone)) return null;
     return m ? colour(m.cents, { source: 'note-cents', plusMinus: m.plusMinus }) : null;
@@ -350,7 +355,7 @@ export function notationVerdicts({
   const presses = rows.map((a) => pressSound(clicks?.get?.(a.scoreNoteId), heard, { paired: a.played ?? null }));
   // `tuning` (tuning-option.js): { a2, cents, audio }. a2 judges a guessed press that plays into a sound of the printed pitch.
   const judged = tuning?.a2 ? presses.map((p, k) => guessedAsSure(p, rows[k].score.midi))
-    : Number.isFinite(tuning?.near) ? presses.map((p, k) => nearAsSure(p, rows[k].score.midi, clicks?.get?.(rows[k].scoreNoteId)?.start, tuning.near))
+    : Number.isFinite(tuning?.near) ? presses.map((p, k) => nearAsSure(p, rows[k].score.midi, clicks?.get?.(rows[k].scoreNoteId)?.start, tuning.near, tuning.nearSecond !== false))
       : presses;
   const stretch = stretchOf(rows.map((a, k) => ({ beats: a.score.onsetBeats, pair: pairOf(presses[k], a.score.midi), own: pairOf(judged[k], a.score.midi) })));
   const beats = rows.map((a) => a.score.onsetBeats);

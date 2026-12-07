@@ -72,12 +72,18 @@ export function clickOptionsFor(recording, aligner = loadAligner(), { a4 = null,
 //   'a440'  as before: A 440, +-25 c.
 //   'a4'    the A the player set (the one the colours are judged against), and +-PATH_HALF_CENTS.
 // Notation only: a scanned page's routes (scanClickOptionsFor) are unchanged.
-export const PATH_LISTENS = Object.freeze(['a440', 'a4']);
+//   'a4off'  as 'a4' only where the player's A is more than PATH_OFF_CENTS from 440; otherwise exactly 'a440' (wave 6 keepcolour
+//            round 2: the +-40 c band alone cost MusicNet (A 440) 0.5 @100 on the path, 86.1 -> 85.6, free-bench design).
+export const PATH_LISTENS = Object.freeze(['a440', 'a4', 'a4off']);
 export const PATH_LISTEN = 'a440';
 export const PATH_HALF_CENTS = 40;
-/** The click options with the path's evidence listening at `a4` (+-PATH_HALF_CENTS) under 'a4'; as given under 'a440' or for 'old'. */
+export const PATH_OFF_CENTS = 5;
+const offCents = (a4) => (Number.isFinite(a4) && a4 > 0 ? Math.abs(1200 * Math.log2(a4 / 440)) : 0);
+/** The click options with the path's evidence listening at `a4` (+-PATH_HALF_CENTS) under 'a4' (and 'a4off' where the A is off
+ * 440); as given under 'a440' or for 'old'. */
 export function listenAt(options, a4, listen = PATH_LISTEN) {
-  if (!options || listen !== 'a4') return options;
+  if (listen === 'a4off' && offCents(a4) <= PATH_OFF_CENTS) return options;
+  if (!options || (listen !== 'a4' && listen !== 'a4off')) return options;
   const at = { ...(Number.isFinite(a4) && a4 > 0 ? { a4 } : {}), halfCents: PATH_HALF_CENTS };
   if (options.aligner === 'jumps') return { ...options, jumps: { ...(options.jumps ?? {}), gap: { ...(options.jumps?.gap ?? {}), ...at } } };
   if (options.aligner === 'hybrid') return { ...options, hybrid: { ...(options.hybrid ?? {}), ...at } };

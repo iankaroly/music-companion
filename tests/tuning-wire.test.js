@@ -137,9 +137,9 @@ describe('A2: a guessed press that plays into a sound of the printed pitch', () 
 
 describe('the stored choice', () => {
   const store = (v) => ({ getItem: () => v, setItem: () => {} });
-  it('knows its five choices, falls back to the default for anything else, and survives a blocked store', () => {
+  it('knows its six choices, falls back to the default for anything else, and survives a blocked store', () => {
     for (const id of Object.keys(TUNINGS)) { expect(loadTuning(store(id))).toBe(id); }
-    expect(Object.keys(TUNINGS).sort()).toEqual(['a2', 'cents', 'cents+a2', 'cents+near', 'today']);
+    expect(Object.keys(TUNINGS).sort()).toEqual(['a2', 'cents', 'cents+a2', 'cents+near', 'cents+near2', 'today']);
     expect(loadTuning(store(null))).toBe(DEFAULT_TUNING);
     expect(loadTuning(store('an older choice'))).toBe(DEFAULT_TUNING);
     expect(loadTuning({ getItem: () => { throw new Error('blocked'); } })).toBe(DEFAULT_TUNING);

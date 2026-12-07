@@ -42,4 +42,26 @@ describe("tuning 'cents+near': a guessed press at the onset of its own sound is 
     expect(t.near).toBe(0.05); expect(t.cents).toBe(true); expect(t.a2).toBe(false);
     expect(tuningFor(recording, 'cents').near).toBeUndefined();
   });
+
+  it("'cents+near2': a guess judged by near is not coloured by the second opinion (real audio); 'cents+near' colours it", () => {
+    // a trill of 90 ms A4/B4 notes every 100 ms, 14 c sharp: too short for the gate, coloured by the second opinion (tuning-wire.test.js)
+    const RATE = 22050; const n = 10; const gap = 0.1; const heardS = 0.09;
+    const take = Array.from({ length: n }, (_, k) => note(k % 2 ? 71 : 69, 14, 0.3 + k * gap, 0.3 + k * gap + heardS));
+    const out = new Float32Array(Math.ceil((0.3 + n * gap + 0.3) * RATE));
+    for (const x of take) {
+      const a = Math.floor(x.start * RATE); const b = Math.floor(x.end * RATE); const f = hz(x.midi, x.cents);
+      for (let i = a; i < b; i++) { const t = (i - a) / RATE; const env = Math.min(1, t / 0.004) * Math.min(1, (x.end - i / RATE) / 0.004); let v = 0; for (let h = 1; h <= 6; h++) v += Math.sin(2 * Math.PI * f * h * (i / RATE)) / h; out[i] += 0.25 * env * v; }
+    }
+    const sc = take.map((x, k) => ({ id: `n${k}`, midi: x.midi, onsetBeats: k, durBeats: 1, measure: 1 }));
+    const att = alignScore(take, sc).attempts;
+    const clicks = clicksFromAlignment(att); clicks.set('n4', { start: take[4].start + 0.01, estimated: true });
+    const audio = { samples: out, sampleRate: RATE };
+    const run = (extra) => notationVerdicts({ attempts: att, clicks, heard: take, readings: readingsOf(take), tuning: { cents: true, audio, near: NEAR_S, ...extra } });
+    const v1 = run({}); const v2 = run({ nearSecond: false });
+    expect(COLOURED).toContain(v1.get('n4').kind); expect(v1.get('n4').source).toBe('note-cents');
+    expect(v2.get('n4').kind).toBe('grey'); expect(v2.get('n4').why).toBe('too short to read');
+    // the sure presses keep their second-opinion colours under near2
+    expect(COLOURED).toContain(v2.get('n2').kind);
+    expect(TUNINGS['cents+near2']).toEqual({ a2: false, cents: true, near: NEAR_S, nearSecond: false });
+  });
 });

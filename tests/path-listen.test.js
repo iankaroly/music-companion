@@ -2,7 +2,7 @@
 // at the A the player set and +-PATH_HALF_CENTS, so a note played 30 c sharp on a part tuned to A 448 still has its evidence;
 // under 'a440' (today) the options are exactly as before.
 import { describe, it, expect } from 'vitest';
-import { listenAt, clickOptionsFor, PATH_LISTEN, PATH_HALF_CENTS, ALIGNERS } from '../src/analysis/aligner-option.js';
+import { listenAt, clickOptionsFor, PATH_LISTEN, PATH_HALF_CENTS, PATH_OFF_CENTS, ALIGNERS } from '../src/analysis/aligner-option.js';
 import { frameEvidence } from '../src/analysis/gap-path.js';
 
 const RATE = 22050;
@@ -43,5 +43,14 @@ describe('path listens at the player\'s A', () => {
     const own = (F) => F.tops[0] / F.tops[1];
     expect(own(listened)).toBeGreaterThan(1.5 * own(plain));
     expect(own(listened)).toBeGreaterThan(1);
+  });
+
+  it("under 'a4off' the band and the A only where the A is more than PATH_OFF_CENTS from 440; at 440 (or 441) exactly as a440", () => {
+    expect(PATH_OFF_CENTS).toBe(5);
+    const o = { ...ALIGNERS['jumps+attack+repeats'] };
+    for (const a4 of [440, 441, 439, null]) expect(listenAt(o, a4, 'a4off')).toBe(o); // 441 is 3.9 c off
+    expect(listenAt(o, 442, 'a4off').jumps.gap).toEqual({ a4: 442, halfCents: PATH_HALF_CENTS }); // 7.9 c off
+    expect(listenAt({ aligner: 'jumps' }, 437.5, 'a4off').jumps.gap).toEqual({ a4: 437.5, halfCents: PATH_HALF_CENTS });
+    expect(clickOptionsFor(REC, 'jumps+attack+repeats', { a4: 440, listen: 'a4off' }).jumps.gap).toBeUndefined();
   });
 });
