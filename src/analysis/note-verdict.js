@@ -452,16 +452,33 @@ function soundedPlaying(ps, own) {
   return best;
 }
 
-// stretchOf / nextStartOf for a head judged on a later time through: the first later column one of whose times through
-// has a sound beginning after this one (`ok` filters which), and of that column the earliest such.
+// stretchOf / nextStartOf for a head judged on a later time through: the NEAREST LATER SOUND IN TIME of any other column,
+// any time through (`ok` filters which). Not the first later column in PRINT that has a later sound (as before, wave 7
+// sounded, code review of the option): with first and second endings the column printed next after the last head of the
+// repeat is the first ending, played only the first time, and the sound that follows the second time through is the second
+// ending's, two or more columns on in print but one step on in playing.
 function laterSound(i, at, cols, soundsOf, ok = () => true) {
-  for (let j = i + 1; j < cols.length; j += 1) {
-    if (!(cols[j] > cols[i] + 1e-6)) continue;
-    let best = null;
-    for (const p of soundsOf(j)) if (p?.sound && ok(p, j) && p.sound.start > at + 0.02 && (!best || p.sound.start < best.sound.start)) best = p;
-    if (best) return { j, press: best };
+  let best = null;
+  for (let j = 0; j < cols.length; j += 1) {
+    if (cols[j] === cols[i]) continue;
+    for (const p of soundsOf(j)) if (p?.sound && ok(p, j) && p.sound.start > at + 0.02 && (!best || p.sound.start < best.press.sound.start)) best = { j, press: p };
   }
-  return null;
+  return best;
+}
+
+// How many steps of the page, IN PLAYING ORDER, lie from the head judged at `from` (its sound's start) to the sound `to`
+// of column `cols[j]`: one, plus each other column that has a time through between the two (a step played there, heard
+// or not), plus, where `to` is printed after the head, each column printed between them that has no time at all (it was
+// played somewhere, the route could not say where: counted as print counts it, as stretchOf does on the first time).
+function stepsBetween(i, j, from, to, cols, timesOf) {
+  const between = new Set();
+  for (let c = 0; c < cols.length; c += 1) {
+    if (cols[c] === cols[i] || cols[c] === cols[j]) continue;
+    const ts = timesOf(c);
+    if (!ts.length) { if (cols[j] > cols[i] && cols[c] > cols[i] && cols[c] < cols[j]) between.add(cols[c]); continue; }
+    if (ts.some((t) => t > from + 0.02 && t < to - 0.02)) between.add(cols[c]);
+  }
+  return 1 + between.size;
 }
 
 /**
@@ -519,14 +536,16 @@ export function scanVerdicts({
   // the neighbours' sounds of every time through), and the note read up to the next sound of that time through
   const nextStart = (i) => nextStartOf(i, cols, presses);
   const laterNext = new Map();
+  const timesOf = (c) => { const k = clicks?.[c]; return k ? (k.times?.length ? k.times : [k]).map((t) => t?.start).filter(Number.isFinite) : []; };
   for (const [i, p] of later) {
     const h = judged[i] ?? p;
     const want = (j) => (Number.isFinite(heads[j]?.midi) ? heads[j].midi - shift : null);
-    let ioi = null;
-    for (let j = i + 1; j < cols.length; j += 1) if (cols[j] > cols[i] + 1e-6) { ioi = cols[j] - cols[i]; break; }
+    // the written length: one step (a column; the last column of the page has none, as stretchOf)
+    const ioi = cols.some((c) => c > cols[i] + 1e-6) ? 1 : null;
     const next = laterSound(i, h.sound.start, cols, soundsOf, (q, j) => q.sure && want(j) !== null && q.sound.midi === want(j));
+    const steps = next ? stepsBetween(i, next.j, h.sound.start, next.press.sound.start, cols, timesOf) : null;
     stretch[i] = h.sure && ioi !== null && next && Number.isFinite(heads[i]?.midi)
-      ? (1000 * (h.sound.end - h.sound.start)) / (1000 * ioi * ((next.press.sound.start - h.sound.start) / (cols[next.j] - cols[i])))
+      ? (1000 * (h.sound.end - h.sound.start)) / (1000 * ioi * ((next.press.sound.start - h.sound.start) / steps))
       : null;
     laterNext.set(i, laterSound(i, h.sound.start, cols, soundsOf)?.press.sound.start ?? null);
   }
