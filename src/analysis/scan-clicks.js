@@ -416,6 +416,7 @@ export function arbitrateTime({
   const how = new Set(String(score).split('+'));
   const sounds = (heard ?? []).filter((n) => Number.isFinite(n?.start) && Number.isFinite(n?.midi));
   const take = new Set();
+  const lost = new Map(); const gained = new Set(); // per head, over the stretches taken so far
   const stretches = [];
   for (const [k, { A: a, B: b }] of open) {
     if (!b.length) continue;
@@ -439,12 +440,13 @@ export function arbitrateTime({
     // `alone`: where the hybrid has no note of its own in the stretch there is nothing to weigh the path against, and its
     // notes must each be worth this much on average (a path a note late lands on rises as well; 2219 photo)
     if (ok && alone !== null && !a.length) ok = wb / b.length >= alone;
-    // a time the hybrid has is not traded for none
+    // a time the hybrid has is not traded for none, counted over every stretch taken so far: a head with one time in each of
+    // two stretches keeps one by either stretch's count alone and none once both are taken (code review, wave 7)
     if (ok) {
       const losing = new Set(a.map((e) => e.i));
       for (const i of losing) {
-        const keeps = timesOf(clicks[i]).length > a.filter((e) => e.i === i).length;
-        if (!keeps && !b.some((e) => e.i === i)) { ok = false; break; }
+        const keeps = timesOf(clicks[i]).length > (lost.get(i) ?? 0) + a.filter((e) => e.i === i).length;
+        if (!keeps && !gained.has(i) && !b.some((e) => e.i === i)) { ok = false; break; }
       }
     }
     if (ok && room !== null && (left || right)) {
@@ -453,7 +455,11 @@ export function arbitrateTime({
       ok = b.every((e) => e.i >= lo && e.i <= hi);
     }
     stretches.push({ from: from * F.hop, to: to * F.hop, mine: wa, other: wb, a: a.length, b: b.length, taken: ok });
-    if (ok) take.add(k);
+    if (ok) {
+      take.add(k);
+      for (const e of a) lost.set(e.i, (lost.get(e.i) ?? 0) + 1);
+      for (const e of b) gained.add(e.i);
+    }
   }
   if (!take.size) return { clicks, stretches };
   const kept = new Map();
@@ -480,7 +486,7 @@ export function arbitrateTime({
     if (!changed.has(i)) return c;
     const list = [];
     for (const x of (kept.get(i) ?? []).sort((p, q) => p.start - q.start)) if (!list.length || x.start - list[list.length - 1].start >= AGREE) list.push(x);
-    if (!list.length) return null;
+    if (!list.length) return c; // unreachable while the guard above holds; a head is never left with nothing by this
     const [first] = list;
     return { start: first.start, estimated: !!first.estimated, ...(first.toward !== undefined ? { toward: first.toward } : {}), ...(list.length > 1 ? { times: list } : {}) };
   });

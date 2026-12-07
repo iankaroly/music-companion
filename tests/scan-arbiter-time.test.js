@@ -67,6 +67,20 @@ describe('arbitrateTime (scan-clicks.js): the stretch of take between agreed tim
     expect(clicks[4]).toBe(mine[4]);
   });
 
+  it('never trades a time for none across two stretches either', () => {
+    // head 4 has two times (3.0, 3.5), one in each of two stretches split by an agreed 3.25 on head 5: either stretch alone
+    // leaves it one, both together none (code review, wave 7)
+    const F2 = evidence(PITCHES, 8, [
+      { midi: 57, from: 0.2, to: 1.0 }, { midi: 60, from: 1.0, to: 1.5 }, { midi: 62, from: 1.5, to: 2.0 }, { midi: 64, from: 2.0, to: 3.0 },
+      { midi: 57, from: 3.0, to: 3.5 }, { midi: 67, from: 3.25, to: 3.5 }, { midi: 60, from: 3.5, to: 4.0 }, { midi: 62, from: 4.0, to: 4.5 },
+      { midi: 64, from: 4.5, to: 5.0 }, { midi: 65, from: 5.0, to: 5.5 }, { midi: 67, from: 5.5, to: 6.2 },
+    ]);
+    const mine = [head(0.2), head(1.0), head(1.5, 4.0), head(2.0, 4.5), head(3.0, 3.5), head(3.25, 5.5)];
+    const other = [head(0.2, 3.0), head(1.0, 3.5), head(1.5, 4.0), head(2.0, 4.5), null, head(3.25, 5.5)];
+    const { clicks } = arbitrateTime({ clicks: mine, other, pitchesOf, evidence: F2, pitches: PITCHES });
+    expect(starts(clicks[4]).length).toBeGreaterThan(0);
+  });
+
   it('`room`: the path\'s heads must be printed near the agreed heads either side', () => {
     const mine = [head(0.2), head(1.0), head(1.5, 4.0), head(2.0, 4.5), head(3.0, 5.0), head(3.5, 5.5)];
     // agreed either side of the stretch: head 3 (2.0) and head 2 (4.0); the path's heads there are 0-1, within 3 of them
@@ -89,6 +103,8 @@ describe('arbitrateTime (scan-clicks.js): the stretch of take between agreed tim
     const other = [...RIGHT, head(9)];
     const { clicks } = arbitrateTime({ clicks: mine, other, pitchesOf: [...pitchesOf, []], evidence: F, pitches: PITCHES });
     expect(clicks[6]).toBe(mine[6]);
+    // ...and the repeat stretch around it is still taken
+    expect(clicks.slice(0, 6).map(starts)).toEqual(RIGHT.map(starts));
   });
 
   it('is off in the app unless switched on (aligner-option.js SCAN_ARBITER_TIME)', () => {
