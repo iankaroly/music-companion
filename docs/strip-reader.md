@@ -20,6 +20,12 @@ offline opens use them. `stripsState()` in `src/ui/strip-reader.js` says which. 
 2. In the app's console: `localStorage.setItem('page-reader', 'shapes')` turns it off. Values: `shapes`, `strips` (the model's
    staff finder, then any staff it missed from the app's), `strips:app` (the app's staves only, no finder), `strips:finder`.
 
+3. How each line's clef and key are settled: `localStorage.setItem('clef-key-reading', 'agree')` (or `old`). `agree`
+   keeps the key of a line cut through its clef, makes the clef and key agree across each line break, takes one mark read
+   twice as one, borrows a clef only from a mark read surely, leaves a page whose openings were all refused unnamed (not
+   handed to the app's reader), and does not name a line whose key signature it was not sure of. `src/analysis/clefkey-option.js`,
+   `CLEFKEYS` in `strip-merge.js`; measured on the clef/key bench (`~/data/sync-bench/wave6/clefkey/REPORT.md`).
+
 Pieces: `src/analysis/reader-option.js` (the option), `src/ui/strip-reader.js` (the worker's handle), `strip-worker.js`
 (model in plain WASM, one thread), `strip-image.js` (straighten, staves), `strip-tokens.js` (tokens to notes, missing clefs
 carried from neighbour lines), `strip-merge.js` (pairing with the app's heads). Benches: `tools/strip-bench.mjs`, `npm run

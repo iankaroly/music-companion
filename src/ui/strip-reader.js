@@ -1,5 +1,6 @@
 // The page reader's door to the strip reader (analysis/strip-worker.js). Nothing here runs unless the option is on.
 import { loadReader } from '../analysis/reader-option.js';
+import { loadClefKey } from '../analysis/clefkey-option.js';
 import { greyOf } from '../analysis/strip-image.js';
 import { mergeStrips } from '../analysis/strip-merge.js';
 
@@ -155,7 +156,7 @@ async function nameOne(page, sheet, wanted) {
       stopWorker('find'); // its heap goes back before the line reader works
     }
     const { lines, ms } = await ask('read', { base, photo, page, found, staves: wanted.staves });
-    const merged = mergeStrips(page, lines, photo.w, photo.h);
+    const merged = mergeStrips(page, lines, photo.w, photo.h, { clefkey: loadClefKey() });
     if (merged?.names) merged.names.ms = { find: msFind, read: ms };
     return merged;
   } catch (err) {

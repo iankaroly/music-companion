@@ -3,6 +3,7 @@ import { decode, lengthOf, notesOf, carryLines, repaired, placeSteps, accidental
 import { inBands, marksOf, isShapeError, FINDER_BAND, FINDER_MARGIN, straighten, refine, traceStaves, resize, placeOf, staffPath, openingStroke, HEIGHT, WIDTH, PX, LONG, SIDE, MARGIN } from '../src/analysis/strip-image.js';
 import { pairAlong, mergeStrips, isMusic, openingsHold } from '../src/analysis/strip-merge.js';
 import { loadReader, saveReader } from '../src/analysis/reader-option.js';
+import { loadClefKey, saveClefKey } from '../src/analysis/clefkey-option.js';
 import { notesInOrder } from '../src/analysis/scan-read.js';
 import { headsOf } from '../src/ui/scan-view.js';
 
@@ -646,5 +647,87 @@ describe('strip-reader-assets', () => {
     expect(existsSync(join(into, 'keep.txt'))).toBe(true);
     expect(readFileSync(join(into, 'keep.txt'), 'utf8')).toBe('kept');
     void execFileSync;
+  });
+});
+
+describe('clefs and keys across a page (clefkey option)', () => {
+  const lines = [0, 1, 2, 3, 4].map((k) => Array.from({ length: 17 }, (_, i) => [50 + (900 * i) / 16, 150 + k * 10]));
+  // three systems; `edge`: cut on the left, so their openings are in doubt; `end`: tokens after the two notes
+  const three = (opens, { sure = [], end = [], edge = false, tailSure = [] } = {}) => [0, 120, 240].map((down, i) => {
+    const tail = end[i] ?? [];
+    return {
+      lines: lines.map((l) => l.map(([x, y]) => [x - (edge ? 47 : 0), y + down])), source: 'finder',
+      tokens: [...opens[i], 'note-L3_4', 'note-S3_4', ...tail],
+      at: [...opens[i].map((_, k) => 2 + k), 13, 23, ...tail.map((_, k) => 40 + 10 * k)],
+      sure: [...opens[i].map(() => sure[i] ?? 1), 1, 1, ...tail.map(() => tailSure[i] ?? 1)],
+    };
+  });
+  const names = (read, clefkey, page = null) => notesInOrder(mergeStrips(page, read, 1000, 600, { clefkey })).map((n) => n.midi);
+  const bass = (key) => (key ? ['clef-F4', key] : ['clef-F4']);
+
+  it('is chosen and kept like the reader; the old way stays the default and a stored choice stays', () => {
+    const s = box();
+    expect(loadClefKey(s)).toBe('old');
+    saveClefKey('agree', s);
+    expect(loadClefKey(s)).toBe('agree');
+    saveClefKey('nonsense', s);
+    expect(loadClefKey(s)).toBe('old');
+    expect(loadClefKey({ getItem: () => { throw new Error('no'); } })).toBe('old');
+  });
+  it('keeps the key of a line cut through its clef (keepKeys)', () => {
+    // every line cut, the clef read wrong on the last, so no opening is believed; the first line ends in a bass clef
+    const read = three([bass('key-3b'), bass('key-3b'), ['clef-C3', 'key-3b']], { edge: true, end: [['clef-F4']] });
+    expect(names(read, 'old')).toEqual([null, null, 50, 52, 50, 52]);
+    expect(names(read, { keepKeys: true })).toEqual([null, null, 50, 51, 50, 51]);
+  });
+  it('takes the clef the next line opens with for a change along the line that disagrees with it (breaks)', () => {
+    const read = three([bass(), ['clef-C3'], ['clef-C3']], { end: [['clef-C4', 'note-L3_4']] });
+    expect(names(read, 'old')).toEqual([50, 52, 57, 60, 62, 60, 62]);
+    expect(names(read, { breaks: true })).toEqual([50, 52, 60, 60, 62, 60, 62]);
+  });
+  it('takes the key the next line opens with for a key change read as C major (breaks)', () => {
+    const read = three([bass(), bass('key-3b'), bass('key-3b')], { end: [['barline', 'key-0', 'note-S3_4']] });
+    expect(names(read, 'old')).toEqual([50, 52, 52, 50, 51, 50, 51]);
+    expect(names(read, { breaks: true })).toEqual([50, 52, 51, 50, 51, 50, 51]);
+  });
+  it('of two readings of one signature with nothing between them believes the longer (breaks)', () => {
+    const read = three([bass('key-1b'), bass('key-2b'), bass('key-2b')]);
+    expect(names(read, 'old')).toEqual([50, 52, 50, 51, 50, 51]);
+    expect(names(read, { breaks: true })).toEqual([50, 51, 50, 51, 50, 51]);
+    // nor is a half-sure reading believed over a sure one, nor named under once it is copied (with unsureKey)
+    const half = three([['clef-G2', 'key-7b'], ['clef-G2', 'key-5b'], ['clef-G2', 'key-5b']]);
+    half[0].sure[1] = 0.5;
+    expect(names(half, 'agree')).toEqual([70, 72, 70, 72]);
+    // signatures on two sides are not one misread
+    expect(names(three([bass('key-1#'), bass('key-2b'), bass('key-2b')]), { breaks: true })).toEqual([50, 52, 50, 51, 50, 51]);
+  });
+  it('keeps the surer of two clefs read side by side for one mark (oneMark)', () => {
+    const read = three([['clef-G2_8vb', 'clef-G2'], ['clef-G2_8vb'], ['clef-G2_8vb']]);
+    read[0].sure[1] = 0.52;
+    expect(names(read, 'old').slice(0, 2)).toEqual([71, 72]);
+    expect(names(read, { oneMark: true }).slice(0, 2)).toEqual([59, 60]);
+  });
+  it('borrows a clef only from a mark read surely (sureCarry)', () => {
+    const read = three([bass(), bass(), ['clef-C3']], { edge: true, end: [['clef-G2', 'note-L3_4']], tailSure: [0.86] });
+    expect(names(read, 'old')).toEqual([null, null, 71, 71, 72, 71, 72]);
+    expect(names(read, { sureCarry: true })).toEqual([null, null, 71, null, null, null, null]);
+  });
+  it('leaves a page with every opening refused unnamed rather than give it to the app’s reader (wipe)', () => {
+    const staff = (y) => ({ lines: [0, 1, 2, 3, 4].map((k) => new Array(40).fill((y + k * 10) / 600)), space: 10 / 600, top: 0, bottom: 1, bars: [], clef: 'treble', clefConfidence: 1, heads: [{ x: 0.2, y: (y + 20) / 600, step: 4, beats: 1 }] });
+    const page = { staves: [staff(150), staff(270), staff(390)], strips: 40, space: 10 / 600, key: null };
+    const read = three([bass(), bass(), ['clef-C3']], { edge: true });
+    expect(mergeStrips(page, read, 1000, 600, { clefkey: 'old' })).toBe(page);
+    const wiped = mergeStrips(page, read, 1000, 600, { clefkey: { wipe: true } });
+    expect(wiped).not.toBe(page);
+    expect(wiped.names).toMatchObject({ refused: true });
+    expect(wiped.staves.every((s) => s.named && s.heads.every((x) => !x.named))).toBe(true);
+    expect(notesInOrder(wiped).map((n) => n.midi)).toEqual([null, null, null]);
+    expect(page.staves[0].named).toBe(undefined);
+  });
+  it('does not name a line whose signature it is not sure of (unsureKey)', () => {
+    const read = three([bass('key-3b'), bass('key-3b'), bass('key-3b')], { sure: [1, 0.8, 1] });
+    expect(names(read, 'old')).toEqual([50, 51, 50, 51, 50, 51]);
+    // its heads are not named (with no page from the app under it, they are not there at all)
+    expect(names(read, { unsureKey: true })).toEqual([50, 51, 50, 51]);
   });
 });

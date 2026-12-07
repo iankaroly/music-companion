@@ -78,10 +78,72 @@ export function opening(tokens) {
   }
   return found;
 }
-/** The line with its opening clef and key unread; every other token keeps its place. */
-export function withoutOpening(tokens) {
+/**
+ * The line with its opening clef and key unread; every other token keeps its place. `keepKey`: the clef only (see
+ * KEYS STAND WHERE THE CLEF IS CUT in strip-merge.js).
+ */
+export function withoutOpening(tokens, { keepKey = false } = {}) {
   const first = tokens.findIndex((t) => ['note', 'grace', 'rest', 'multirest'].includes(kindOf(t)));
-  return tokens.map((t, i) => ((first < 0 || i < first) && (kindOf(t) === 'clef' || kindOf(t) === 'key') ? 'unread' : t));
+  return tokens.map((t, i) => ((first < 0 || i < first) && (kindOf(t) === 'clef' || (!keepKey && kindOf(t) === 'key')) ? 'unread' : t));
+}
+
+// how many accidentals a key token prints, and which way
+const keyCount = (token) => Math.abs(keySharps(token));
+const keySide = (token) => Math.sign(keySharps(token));
+
+/**
+ * THE CLEF AND KEY IN FORCE AT THE END OF A LINE ARE THE ONES THE NEXT LINE OPENS WITH. A printed page announces a change
+ * at the end of the line before it (a courtesy clef or key there) or makes it part way along a line; either way what is
+ * in force where one line ends is what the next one opens with. Where the reader's tokens disagree across a line break,
+ * one of them is misread, and the next line's opening (full size, read where nothing crowds it) is the one to believe:
+ *   CLEF  line i's last clef after its first note (a change part way along, or the courtesy at its end) that is not the
+ *         clef line i+1 opens with is taken to be that one (a small treble-8vb clef read without its 8, a small C clef
+ *         read on the wrong line).
+ *   KEY   line i's last key after its first note likewise (a key change printed as naturals and then the new signature
+ *         reads as `key-0` with the new signature's accidentals left over). Where line i has no key after its first
+ *         note, its own opening and line i+1's are two readings of one signature with nothing printed between them: of
+ *         two on the same side the LONGER is taken for both (a reader drops accidentals of a long signature, seven flats
+ *         read as five, and does not invent them); on two sides nothing is said.
+ * Only openings that were read (not unread: a refused edge line is no witness) and read surely (`sure` per token, at
+ * least `least`) say anything. Returns new lines [{ tokens, sure }]: a token copied carries the sureness it was read with.
+ */
+export function agreeAtBreaks(lines, least = 0.9) {
+  const out = lines.map((l) => [...l.tokens]);
+  const sures = lines.map((l) => [...l.sure]);
+  const isNote = (t) => kindOf(t) === 'note' || kindOf(t) === 'grace';
+  const openAt = (tokens, test) => {
+    const first = tokens.findIndex((t) => ['note', 'grace', 'rest', 'multirest'].includes(kindOf(t)));
+    const stop = first < 0 ? tokens.length : first;
+    for (let k = 0; k < stop; k++) if (test(tokens[k])) return k;
+    return -1;
+  };
+  // a token copied from one place to another takes the sureness it was read with
+  const copy = (to, k, from, j) => { out[to][k] = out[from][j]; sures[to][k] = sures[from][j]; };
+  for (let i = 0; i + 1 < out.length; i++) {
+    const here = out[i]; const next = out[i + 1]; const sure = sures[i + 1];
+    const first = here.findIndex(isNote);
+    if (first < 0) continue;
+    const lastOf = (test) => { for (let k = here.length - 1; k > first; k--) if (test(here[k])) return k; return -1; };
+    const oc = openAt(next, clefOk);
+    if (oc >= 0 && sure[oc] >= least) {
+      const k = lastOf(clefOk);
+      if (k >= 0 && here[k] !== next[oc]) copy(i, k, i + 1, oc);
+    }
+    const ok = openAt(next, keyOk);
+    if (ok >= 0 && sure[ok] >= least) {
+      const k = lastOf(keyOk);
+      if (k >= 0) {
+        if (here[k] !== next[ok]) copy(i, k, i + 1, ok);
+      } else {
+        // two readings of one signature: both read surely, both on one side (not C major), the longer for both
+        const own = openAt(here, keyOk);
+        if (own >= 0 && sures[i][own] >= least && here[own] !== next[ok] && keySide(here[own]) * keySide(next[ok]) > 0) {
+          if (keyCount(here[own]) > keyCount(next[ok])) copy(i + 1, ok, i, own); else copy(i, own, i + 1, ok);
+        }
+      }
+    }
+  }
+  return out.map((tokens, i) => ({ tokens, sure: sures[i] }));
 }
 
 const closing = (tokens, test, start) => tokens.reduce((now, t) => (test(t) ? t : now), start);
@@ -96,15 +158,18 @@ export const closingOf = (tokens, { clef, key }) => ({ clef: closing(tokens, cle
  *                   force is kept where the line before ends in one and the next line that opens with a clef also
  *                   opens with that same key. A missed key on the LAST line has one witness and takes it.
  */
-export function carryLines(lines) {
+export function carryLines(lines, { sure = null, least = 0 } = {}) {
   const opens = lines.map(opening);
   const out = [];
-  let clef = null; let key = null;
+  let clef = null; let key = null; let clefSure = 1;
   lines.forEach((tokens, i) => {
     const from = [];
     const next = opens.slice(i + 1).find((o) => o.clef);
     let c = opens[i].clef;
-    if (!c) { c = clef ?? next?.clef ?? null; from.push('clef'); }
+    // A CLEF IS BORROWED ONLY FROM A MARK THE READER WAS SURE OF (`sure`: per line, per token; `least`): a line whose own
+    // opening was not believed would otherwise take whatever the line above ended in, a small clef read half-surely
+    // (a courtesy treble-8vb read as treble at 0.86) and name a whole line an octave out.
+    if (!c) { c = clef ? (clefSure >= least ? clef : null) : next?.clef ?? null; from.push('clef'); }
     let k = opens[i].key;
     if (!k) {
       const before = key && key !== 'key-0' ? key : null;
@@ -115,10 +180,35 @@ export function carryLines(lines) {
       if (k !== 'key-0') from.push('key');
     }
     out.push({ clef: c, key: k, from });
+    if (sure) {
+      const at = tokens.reduce((last, t, j) => (clefOk(t) ? j : last), -1);
+      const first = tokens.findIndex((t) => ['note', 'grace', 'rest', 'multirest'].includes(kindOf(t)));
+      // its own opening, or a mark further along: how sure; a borrowed clef keeps the sureness of where it came from
+      if (at >= 0 && at > first && first >= 0) clefSure = sure[i][at];
+      else if (opens[i].clef) clefSure = 1;
+    }
     clef = closing(tokens, clefOk, c);
     key = closing(tokens, keyOk, k);
   });
   return out;
+}
+
+/**
+ * ONE MARK, READ TWICE. CTC now and then writes one printed clef (or key) as two tokens side by side, a treble-8vb as
+ * `clef-G2_8vb clef-G2`; the later one then wins in notesOf. Two clef tokens (or two key tokens) with nothing between
+ * them are one mark: the surer is kept. Returns new token lists; `lines` [{ tokens, sure }].
+ */
+export function oneMark(lines) {
+  return lines.map(({ tokens, sure }) => {
+    const out = [...tokens];
+    for (let k = 0; k + 1 < out.length; k++) {
+      const a = kindOf(out[k]); const b = kindOf(out[k + 1]);
+      if (a === b && ((a === 'clef' && clefOk(out[k]) && clefOk(out[k + 1])) || (a === 'key' && keyOk(out[k]) && keyOk(out[k + 1])))) {
+        if (sure[k] >= sure[k + 1]) out[k + 1] = 'unread'; else out[k] = 'unread';
+      }
+    }
+    return out;
+  });
 }
 
 /**
@@ -129,6 +219,8 @@ export function carryLines(lines) {
 export function notesOf(tokens, start) {
   let sharps = start?.key ? keySharps(start.key) : 0;
   let bottom = start?.clef ? bottomLine(start.clef) : null;
+  // the clef and key each note is named under, as tokens (`under`): what a bench scores a line's clef and key by
+  let clefNow = start?.clef ?? null; let keyNow = start?.key ?? 'key-0';
   const notes = []; const bars = [];
   let marked = new Map(); let held = new Map(); let opens = new Map();
   let pending = null; let last = null; let stacked = false; let tremolo = false; let bar = 0; let column = -1;
@@ -154,7 +246,7 @@ export function notesOf(tokens, start) {
         midi = 12 * (Math.floor(count / 7) + 1) + SEMITONE[((count % 7) + 7) % 7] + alter;
       }
       if (!stacked) { flush(); column += 1; }
-      group.push({ token: i, place, midi, beats: kind === 'note' && tremolo ? beats / 2 : beats, grace: kind === 'grace', acc, bar, chord: column });
+      group.push({ token: i, place, midi, beats: kind === 'note' && tremolo ? beats / 2 : beats, grace: kind === 'grace', acc, bar, chord: column, under: [clefNow, keyNow] });
       if (!stacked) tremolo = false;
       pending = null; stacked = false;
       return;
@@ -163,8 +255,8 @@ export function notesOf(tokens, start) {
     stacked = token === 'chord';
     if (token === 'tremolo') { group.forEach((n) => { n.beats /= 2; }); tremolo = true; }
     else if (token === 'tie') { if (last) opens.set(last.count, last.alter); }
-    else if (kind === 'clef' && clefOk(token)) bottom = bottomLine(token);
-    else if (kind === 'key' && keyOk(token)) sharps = keySharps(token);
+    else if (kind === 'clef' && clefOk(token)) { bottom = bottomLine(token); clefNow = token; }
+    else if (kind === 'key' && keyOk(token)) { sharps = keySharps(token); keyNow = token; }
     else if (kind === 'rest' || kind === 'multirest') { flush(); tremolo = false; }
     else if (BARS.has(token)) { flush(); tremolo = false; marked = new Map(); bars.push(i); bar += 1; }
   });
