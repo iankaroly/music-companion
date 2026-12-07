@@ -279,7 +279,7 @@ function fragmentWeights(notes, fragment) {
 // the scraps path may its passes change. (The one refusal that reads the placed path, `otherClef`, may in principle move with
 // them: checked with the refusal table, wave 5 tempo REPORT.)
 export function scrapsPath(options, o = { ...MATCH, ...options }) {
-  return { ...options, fragmentPick: false, ...(o.fragmentJump > 0 ? { jump: o.fragmentJump } : {}) };
+  return { ...options, fragmentPick: false, ...(Number(o.fragmentJump) > 0 ? { jump: Number(o.fragmentJump) } : {}) };
 }
 
 export function keepScraps(plain, scraps, rule = 'passes') {

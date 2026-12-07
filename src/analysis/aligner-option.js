@@ -86,7 +86,9 @@ export const PAIRINGS = Object.freeze({
   old: Object.freeze({ match: 'old' }),
   path: Object.freeze({ match: 'path' }),
   'path+loops': Object.freeze({ match: 'path+loops' }),
-  'path+scraps': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin' }),
+  // fragmentJump 25 since wave 6 (wave 5 tempo's option, flipped by the slow track as part of the rule above; alone it was
+  // +0.83 on the slow pool, no row worse, refusal unchanged: ~/data/sync-bench/wave5/tempo/REPORT.md)
+  'path+scraps': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25 }),
 });
 const pairingKnown = (id) => (Object.hasOwn(PAIRINGS, id) ? id : DEFAULT_PAIRING);
 
@@ -131,6 +133,13 @@ export const SCAN_ALIGNERS = Object.freeze({
   hybrid: { aligner: 'hybrid', ...(SCAN_REPEATS ? { hybrid: { ...scanRepeats } } : {}) },
   jumps: { aligner: 'jumps', names: 'heard', ...(SCAN_REPEATS ? { jumps: { ...scanRepeats } } : {}) },
   'jumps+attack': { aligner: 'jumps', names: 'heard', jumps: { attack: true, ...scanRepeats } },
+  // BOTH, AND THE AUDIO SAYS WHICH (slow track, wave 6; scan-clicks.js `arbiter`): the hybrid, and the path with jumps asked
+  // as well; each run of heads on which they disagree goes to the one whose times sit on their notes' sounds, where the path
+  // moved that run and did not take it from another passage. Costs both aligners' CPU and one more frame-evidence pass.
+  'hybrid+jumps': {
+    aligner: 'hybrid', ...(SCAN_REPEATS ? { hybrid: { ...scanRepeats } } : {}),
+    arbiter: { aligner: 'jumps', names: 'heard', ...(SCAN_REPEATS ? { jumps: { ...scanRepeats } } : {}) },
+  },
 });
 // THE SCANNED-PAGE ALIGNER DEFAULT FOLLOWS THE READER THAT READ THE PAGES (wave 4, lead's decision after the strip reader
 // became the default reader). The rule, written before the tempo rows were read (~/data/sync-bench/wave4/scan-aligner/
@@ -144,12 +153,25 @@ export const SCAN_ALIGNERS = Object.freeze({
 // A page carries which reader named it: the strip reader's merge leaves `names` on it (analysis/strip-merge.js), the app's
 // own reader does not, and a strip reader that fell back hands the page back untouched. The aligner runs once over all the
 // heads of a score (one path through every page: a repeat may jump back a page), so the choice is made per SCORE, by the
-// reader that read most of its heads; a tie goes to the hybrid (cheaper, and never below old on either reader).
+// reader that read most of its heads; a tie goes to the shapes reader's choice (the hybrid there, with the path
+// with jumps asked as well since wave 6: never below old on either reader).
 // Costs per minute of audio (wave 4, busy machine): hybrid 1.47 s, jumps 2.03 s of CPU (wave 3 quiet: 1.08 / 1.46); a press
 // before the times are in says 'Finding the notes…' for a few seconds; half as many solid rings as old.
 // A viewer who stored a choice keeps it, 'old' included ('old' stays a known choice); anything unknown, or a storage that
 // throws, gets the reader's default. DEFAULT_SCAN_ALIGNER is that default where nothing is known of the pages.
-export const SCAN_DEFAULT_BY_READER = Object.freeze({ strips: 'jumps', shapes: 'hybrid' });
+// PAGES READ BY SHAPES ALONE: 'hybrid+jumps' SINCE WAVE 6 (slow track; the rule pre-written in ~/data/sync-bench/wave6/briefs/
+// slow.md, design 2217-2222, against 7be8ebf, app routes, together with fragmentJump 25 in PAIRINGS below). Pooled right note
+// of sure heads over x0.5 + x0.75 + rb0.5 + rb0.75 (shapes vector + photo on this choice, strips vector on 'jumps'): 83.33 ->
+// 85.67 (shapes 79.43 -> 82.94; fit half 2217/2219/2221 +2.23, check half 2218/2220/2222 +2.51; re-measured after the code
+// review fixes, 0406900). Every other row up, none down: plain vector 85.7 -> 86.6, raster 84.2 -> 86.2, photo 82.2 -> 82.7,
+// photo-soft 40.5 -> 41.9, suite 85.9 -> 87.3; x1.5 83.6 -> 86.1 / 80.0 -> 81.7, x2 82.0 -> 85.1 / 76.0 -> 80.8, rubato
+// 84.6 -> 86.9 / 78.8 -> 81.7, accel 81.3 -> 82.8 / 83.9 -> 84.7 (vector / photo). Within the check half alone accel photo is
+// lower (75.5 -> 74.5, 1211 heads); the fit half has no row lower. Refusal on the app route: no wrong-piece take accepted,
+// right takes accepted unchanged (slow REPORT).
+// Costs: both aligners and one more frame-evidence pass: median design take (about 3.7 min), each computing its own
+// evidence as the app does, 19.4 s against the hybrid's 5.9 and the path's 7.3 (busy machine), so about 5.2 s of CPU per
+// minute of audio against 1.6. A stored 'hybrid' keeps the hybrid alone.
+export const SCAN_DEFAULT_BY_READER = Object.freeze({ strips: 'jumps', shapes: 'hybrid+jumps' });
 export const DEFAULT_SCAN_ALIGNER = 'hybrid';
 
 /** 'strips' where the strip reader named the page, 'shapes' where the app's own reader alone did, null for no page. */
@@ -204,9 +226,11 @@ export function saveScanAligner(id, storage = globalThis.localStorage) {
 export const SCAN_GAP_BY_PAIRING = Object.freeze({ 'path+scraps': Object.freeze({ bandBeats: 8 }) }); // 8 over 4: x0.5 photo hybrid 69.8 vs 68.4, plain within 0.3
 function withGap(chosen, gap) {
   if (!gap) return { ...chosen };
-  return chosen.aligner === 'jumps'
+  const out = chosen.aligner === 'jumps'
     ? { ...chosen, jumps: { ...(chosen.jumps ?? {}), gap: { ...(chosen.jumps?.gap ?? {}), ...gap } } }
     : { ...chosen, hybrid: { ...(chosen.hybrid ?? {}), ...gap } };
+  // the second aligner of 'hybrid+jumps' gets the same room
+  return chosen.arbiter ? { ...out, arbiter: withGap(chosen.arbiter, gap) } : out;
 }
 
 const extracted = new WeakMap();
