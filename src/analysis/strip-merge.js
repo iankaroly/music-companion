@@ -28,6 +28,7 @@ const SURE = 0.8;
 // their neighbours', unless the lines bear each other out (openingsHold below: a clean page cropped tight starts there too).
 // At the edge is: in the first column the staff finder's marks are looked up in, half way to the second and no further.
 const CUT = 1.5 * TRACE_STEP;
+const NEAR = 2.5 * TRACE_STEP; // ...and the second column (option nearEdge, below)
 // all but a handful of whole lines read their clef at 0.99 or more. Higher believes fewer pages cut evenly through their
 // clefs and fewer soft scans; on the photographs and on pages cropped at the staff's start 0.5 to 0.99 gave the same, but
 // not on pages cut a space in or more: 0.99 there costs right names (88 survey pages cut 1 space in, 99.4 -> 97.7%;
@@ -210,6 +211,99 @@ export function openingsHold(lines, atEdge) {
   return !(fit.idle >= IDLE && fit.idle >= IDLE_SHARE * fit.need);
 }
 
+// WHICH CLEF A KEY SIGNATURE STANDS UNDER (option sigCheck). Engravers put a signature's sharps and flats at fixed places,
+// set by the clef: under a treble clef the first flat (B) sits on the middle line, under an alto clef a step lower (the
+// second space), under a bass clef two steps lower (the second line); a tenor clef's flats a step higher, its sharps in
+// their own order. In staff spaces above the middle line, in the order they are printed:
+const SIG = {
+  treble: { '#': [2, 0.5, 2.5, 1, -0.5, 1.5, 0], b: [0, 1.5, -0.5, 1, -1, 0.5, -1.5] },
+  alto: { '#': [1.5, 0, 2, 0.5, -1, 1, -0.5], b: [-0.5, 1, -1, 0.5, -1.5, 0, -2] },
+  bass: { '#': [1, -0.5, 1.5, 0, -1.5, 0.5, -1], b: [-1, 0.5, -1.5, 0, -2, -0.5, -2.5] },
+  tenor: { '#': [-1, 1, -0.5, 1.5, 0, 2, 0.5], b: [0.5, 2, 0, 1.5, -0.5, 1, -1] },
+};
+export const SIG_FAMILY = { 'clef-G2': 'treble', 'clef-G2_8vb': 'treble', 'clef-C3': 'alto', 'clef-F4': 'bass', 'clef-C4': 'tenor' };
+const FAMILY_CLEF = { alto: 'clef-C3', bass: 'clef-F4', tenor: 'clef-C4' };
+// where a mark stands, from its ink: a sharp is about its place (the middle of its extent), a flat's bowl hangs below its
+// place (its bottom, plus SIG_TUNE.lean). SIG_TUNE.fit: how far a mark may be from where its family puts it.
+// MEASURED (median flat bottom under its place, wave 6/7 seen pages): LilyPond 0.52, MuseScore 0.62, verovio Bravura
+// 0.62, Leland 0.63, Gootville 0.58, Leipzig 0.61, Petaluma 0.74 spaces. Tuned on LilyPond alone (0.5, fit 0.25) the
+// Petaluma flats fell a family low: 49 wrong verdicts on the seen verovio pages; at 0.62 and fit 0.2, 2 (both seven
+// tenor flats read as five, which mergeStrips does not ask: half-sure) of about 2300.
+export const SIG_TUNE = { lean: { '#': 0, b: 0.62 }, fit: 0.2, height: [1.5, 3.4], width: [0.5, 1.5], past: 0.6, least: 2, gap: [0.5, 1.7], before: 0.5, even: 0.25 };
+/**
+ * Which clef family (treble, alto, bass, tenor) a line's key signature marks stand under, or null where they do not say:
+ * `sig` the worker's measure (signatureMarks: pieces, and where the reader put its clef, key and next token), `key` the
+ * key token. The marks are pieces of an accidental's size before the token after the key (and a little past it: the
+ * reader marks a token before its ink); the signature is `count` of them side by side. Every run of `count` such pieces
+ * is put against every family's places; a family says so when every mark of a run stands within SIG_TUNE.fit of where
+ * it puts them, and no other family fits any run.
+ */
+export function signatureSays(sig, key, tune = SIG_TUNE) {
+  if (!sig?.pieces?.length || !key) return null;
+  const sharps = Number(key.slice(4, -1)) * (key.endsWith('#') ? 1 : -1);
+  const count = Math.abs(sharps); const kind = sharps > 0 ? '#' : 'b';
+  if (count < tune.least) return null;
+  const until = (sig.next ?? Infinity) + tune.past;
+  const marks = sig.pieces.filter((p) => p.x <= until && p.top - p.bottom >= tune.height[0] && p.top - p.bottom <= tune.height[1]
+    && p.w >= tune.width[0] && p.w <= tune.width[1]);
+  const place = (p) => (kind === '#' ? (p.top + p.bottom) / 2 : p.bottom + tune.lean.b);
+  const fits = new Set();
+  for (let a = 0; a + count <= marks.length; a++) {
+    const run = marks.slice(a, a + count);
+    if (run.some((p, i) => i && (p.x - run[i - 1].x < tune.gap[0] || p.x - run[i - 1].x > tune.gap[1]))) continue;
+    // a longer signature read short (seven flats as five) has its next mark where this family puts the one after
+    // (or the piece after it is a scrap of a mark, two flats that touched and were cut apart badly)
+    const after = marks[a + count];
+    const last = run[count - 1];
+    const scrap = sig.pieces.find((p) => p.x > last.x && p.x - last.x <= tune.gap[1] && p.w >= tune.width[0] && p.w <= tune.width[1] && p.top - p.bottom < tune.height[0]);
+    // ...and one read short may also be the LAST marks of it: seven tenor flats' last five stand where a treble clef puts
+    // five. A signature follows the clef, not another mark of a sharp's or a flat's size.
+    const first = run[0];
+    const before = sig.pieces.some((p) => p.x < first.x && first.x - p.x <= tune.gap[1] && p.w >= tune.width[0] && p.w <= tune.width[1]
+      && p.top - p.bottom >= 0.8 && p.top - p.bottom <= tune.height[1]);
+    if (before) continue;
+    const longer = (f) => count < 7 && (!!scrap || (after && after.x - last.x <= tune.gap[1] && Math.abs(place(after) - SIG[f][kind][count]) <= tune.fit));
+    for (const f of Object.keys(SIG)) if (run.every((p, i) => Math.abs(place(p) - SIG[f][kind][i]) <= tune.fit) && !longer(f)) fits.add(f);
+  }
+  return fits.size === 1 ? [...fits][0] : null;
+}
+
+/**
+ * A SIGNATURE READ SHORT (option sigKey). The reader drops the last marks of a long signature (seven flats read as five,
+ * surely, on clean pages too), and every note of the missing degrees is then named a semitone out. Where the clef's
+ * family is known, the marks are counted: a run of more marks than the key token says, each where `family` puts it,
+ * after the clef and not after another mark, is the signature. Returns the key token it makes, or null.
+ */
+export function signatureLonger(sig, key, family, tune = SIG_TUNE) {
+  if (!sig?.pieces?.length || !key || !SIG[family]) return null;
+  const sharps = Number(key.slice(4, -1)) * (key.endsWith('#') ? 1 : -1);
+  const count = Math.abs(sharps); const kind = sharps > 0 ? '#' : 'b';
+  if (!count) return null;
+  // Only marks before the token read after the key: the first note's own accidental stands just past it (measured on the
+  // design pages: the last mark of every signature read short stands 1.9 spaces or more before that token), and the
+  // marks of a signature are evenly spaced (within a quarter space of their first gap).
+  const until = (sig.next ?? Infinity) - tune.before;
+  const marks = sig.pieces.filter((p) => p.x <= until && p.top - p.bottom >= tune.height[0] && p.top - p.bottom <= tune.height[1]
+    && p.w >= tune.width[0] && p.w <= tune.width[1]);
+  const place = (p) => (kind === '#' ? (p.top + p.bottom) / 2 : p.bottom + tune.lean.b);
+  for (let m = 7; m > count; m--) {
+    for (let a = 0; a + m <= marks.length; a++) {
+      const run = marks.slice(a, a + m);
+      if (run.some((p, i) => i && (p.x - run[i - 1].x < tune.gap[0] || p.x - run[i - 1].x > tune.gap[1]))) continue;
+      const step = run[1].x - run[0].x;
+      if (run.some((p, i) => i && Math.abs(p.x - run[i - 1].x - step) > tune.even)) continue;
+      // the marks it adds stand apart: a piece cut out of a wider one may be a beamed group's heads (wave 6's survey page
+      // 15730717-3, tight: three beamed eighths on the line a third flat would sit on, 5 lines given three flats for two)
+      if (run.some((p, i) => i >= count && p.split)) continue;
+      const before = sig.pieces.some((p) => p.x < run[0].x && run[0].x - p.x <= tune.gap[1] && p.w >= tune.width[0] && p.w <= tune.width[1]
+        && p.top - p.bottom >= 0.8 && p.top - p.bottom <= tune.height[1]);
+      if (before) continue;
+      if (run.every((p, i) => Math.abs(place(p) - SIG[family][kind][i]) <= tune.fit)) return `key-${m}${kind}`;
+    }
+  }
+  return null;
+}
+
 // HOW THE CLEFS AND KEYS OF A PAGE ARE SETTLED (wave 6, clefkey track; clefkey-option.js). 'old': as before. 'agree':
 //   keepKeys   a refused edge line keeps its key (KEYS STAND WHERE THE CLEF IS CUT, below)
 //   oneMark    two clefs (or keys) side by side are one mark read twice: the surer stays (strip-tokens.js oneMark)
@@ -217,10 +311,17 @@ export function openingsHold(lines, atEdge) {
 //   sureCarry  a line borrows a clef only from a mark read surely (carryLines)
 //   wipe       a page whose openings were all refused is left unnamed, not handed to the app's reader
 //   unsureKey  a line whose signature was read half-surely is not named
-// Measured on the clef/key bench: ~/data/sync-bench/wave6/clefkey/REPORT.md.
+// 'cut' (wave 7, clefcut track): 'agree' and
+//   nearEdge   a line a finder column further in than a line at the edge is at the edge too
+//   sigCheck   the key signature's marks say the clef of a line at the edge (signatureSays)
+//   sigKey     the key signature's marks, counted, make a signature read short whole (signatureLonger)
+// Measured on the clef/key bench: ~/data/sync-bench/wave6/clefkey/REPORT.md, ~/data/sync-bench/wave7/clefcut/REPORT.md.
 export const CLEFKEYS = Object.freeze({
   old: Object.freeze({}),
   agree: Object.freeze({ keepKeys: true, breaks: true, oneMark: true, sureCarry: true, wipe: true, unsureKey: true }),
+  // wave 7 (clefcut track): 'agree', and a line a finder column further in than one at the edge is at the edge too
+  // (nearEdge), and the key signature's marks say the clef of a line cut through it (sigCheck)
+  cut: Object.freeze({ keepKeys: true, breaks: true, oneMark: true, sureCarry: true, wipe: true, unsureKey: true, nearEdge: true, sigCheck: true, sigKey: true }),
 });
 
 /**
@@ -235,12 +336,56 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
     .sort((a, b) => middleAt(a.lines, w / 2) - middleAt(b.lines, w / 2));
   if (!lines.length) return page;
   const edge = CUT / Math.min(SIDE / w, LONG / h);
-  const atEdge = lines.map((l) => Math.min(...l.lines.map((k) => k[0][0])) < edge);
+  const startOf = (l) => Math.min(...l.lines.map((k) => k[0][0]));
+  let atEdge = lines.map((l) => startOf(l) < edge);
+  // A LINE A COLUMN FURTHER IN THAN A LINE AT THE EDGE IS AT THE EDGE TOO (option nearEdge). On a page cut through its
+  // clefs the finder now and then starts a line in its SECOND column, and that line was taken as whole: its opening,
+  // read from the same cut remains, vetoed the lines at the edge that read right and lent them its own. Counted on the
+  // clef/key bench (wave 7 design pages and wave 6's pages, every kind; tools of wave 7, nearcount.mjs): 4 such lines,
+  // all on pages cut 1.0 or 1.8 spaces in; the 2 whose truth could be matched had their opening clef read WRONG (wave 6
+  // verovio pages h24 and h39). None on a clean, soft, tight or photo page. Only where another line of the page is at the edge, so a page that simply starts there is as before.
+  if (ck.nearEdge && atEdge.some(Boolean)) atEdge = lines.map((l, i) => atEdge[i] || startOf(l) < NEAR / Math.min(SIDE / w, LONG / h));
+  // THE SIGNATURE SAYS THE CLEF OF A LINE CUT THROUGH IT (option sigCheck; signatureSays above). Only lines at the edge:
+  // further in the reader sees the clef whole. Where the marks stand under another family than the clef read, the
+  // clef read is the cut's remains: an alto, bass or tenor family names its clef outright (read surely: the marks are
+  // the witness), a treble one leaves the opening unread (a treble clef and a treble-8vb clef put their marks alike).
+  // Where they stand under the clef read, that line's opening is confirmed and kept even if the page's are refused.
+  const confirmed = lines.map(() => false);
+  if (ck.sigCheck) {
+    lines.forEach((l, i) => {
+      if (!atEdge[i]) return;
+      const { clef, key } = opening(l.tokens);
+      // a signature read half-surely may be read short (seven flats as five), and its marks then fall at other places
+      const family = key && l.sure[l.tokens.indexOf(key)] >= SURE_CLEF ? signatureSays(l.sig, key) : null;
+      if (!family || !clef) return;
+      if (SIG_FAMILY[clef] === family) { confirmed[i] = family !== 'treble' || clef === 'clef-G2_8vb'; return; }
+      const k = l.tokens.indexOf(clef);
+      const tokens = [...l.tokens]; const sure = [...l.sure];
+      if (family === 'treble') tokens[k] = 'unread';
+      else { tokens[k] = FAMILY_CLEF[family]; sure[k] = 1; confirmed[i] = true; }
+      lines[i] = { ...l, tokens, sure, sigSaid: family };
+    });
+  }
+  // the signature counted (option sigKey): on every line whose clef family is known, a key read short is made whole
+  if (ck.sigKey) {
+    lines.forEach((l, i) => {
+      const { clef, key } = opening(l.tokens);
+      const family = l.sigSaid ?? SIG_FAMILY[clef];
+      const longer = family ? signatureLonger(l.sig, key, family) : null;
+      if (!longer) return;
+      const k = l.tokens.indexOf(key);
+      const tokens = [...l.tokens]; const sure = [...l.sure];
+      tokens[k] = longer; sure[k] = 1;
+      lines[i] = { ...l, tokens, sure, sigLonger: key };
+    });
+  }
+  // a confirmed line is no witness for the rest of the page: one cut line read surely with its courtesy clef misread
+  // made a misread page agree with it (design d13 cut 2.4 spaces in)
   const whole = openingsHold(lines, atEdge);
   // KEYS STAND WHERE THE CLEF IS CUT (option keepKeys). A refused page used to lose its edge lines' keys with their clefs,
   // and every line then took C major from carryLines: a cut or a tight crop takes the clef, which stands at the staff's
   // start, and leaves the signature, which stands two to four spaces further in.
-  let tokens = repaired(lines).map((t, i) => (atEdge[i] && !whole ? withoutOpening(t, { keepKey: !!ck.keepKeys }) : t));
+  let tokens = repaired(lines).map((t, i) => (atEdge[i] && !whole && !confirmed[i] ? withoutOpening(t, { keepKey: !!ck.keepKeys }) : t));
   if (ck.oneMark) tokens = oneMark(tokens.map((t, i) => ({ tokens: t, sure: lines[i].sure })));
   // how sure the reader was of each token, as settled here (a token copied across a line break keeps its own sureness)
   let sures = lines.map((l) => l.sure);
@@ -248,7 +393,19 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
     const agreed = agreeAtBreaks(tokens.map((t, i) => ({ tokens: t, sure: sures[i] })), SURE_CLEF);
     tokens = agreed.map((l) => l.tokens); sures = agreed.map((l) => l.sure);
   }
-  const starts = carryLines(tokens, ck.sureCarry ? { sure: sures, least: SURE_CLEF } : {});
+  // A CLEF THE SIGNATURE SAID IS NOT LENT. On a page whose openings are refused, a line whose signature said its clef is
+  // named under it, and the refused lines around it stay unnamed: clefs change from line to line, and a line borrowing
+  // it named whole lines wrong (design pages cut 2.4 spaces in: 51 lines).
+  const lend = lines.map((l, i) => !(ck.sigCheck && atEdge[i] && !whole && (confirmed[i] || l.sigSaid)));
+  const starts = carryLines(tokens, { ...(ck.sureCarry ? { sure: sures, least: SURE_CLEF } : {}), ...(ck.sigCheck ? { lend } : {}) });
+  // ...and a line whose signature said treble, its clef unread, borrows only a treble or treble-8vb clef (from a whole
+  // line above it, say): its own marks say it is no alto or bass. (Borrowing none cost 7 lines read right on the design
+  // pages cut 2.4 spaces in, a treble-8vb taken from above, and saved none.)
+  if (ck.sigCheck) {
+    lines.forEach((l, i) => {
+      if (l.sigSaid === 'treble' && starts[i].from.includes('clef') && SIG_FAMILY[starts[i].clef] !== 'treble') starts[i] = { ...starts[i], clef: null };
+    });
+  }
   // A SIGNATURE READ HALF-SURELY IS NOT NAMED UNDER (option unsureKey). The reader's wrong opening keys on clean pages are
   // long signatures read short (seven flats as five), and it is never fully sure of them (0.78-0.87 on the bench's design
   // pages, where 97% of its right ones are read at 0.9 or more): such a line keeps its heads and loses its names.
@@ -270,7 +427,22 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
     if (si < 0) { staves.push(madeStaff(line, w, h, strips)); si = staves.length - 1; count.made += 1; }
     const staff = staves[si];
     if (unsure[i]) { count.unsure = (count.unsure ?? 0) + 1; return; }
-    const { notes, bars } = notesOf(tokens[i], starts[i]);
+    let { notes, bars } = notesOf(tokens[i], starts[i]);
+    // A LINE NAMED ON ITS SIGNATURE'S WORD IS NOT NAMED PAST A CHANGE IT DID NOT WITNESS. On a page whose openings are
+    // refused, the signature witnesses the opening and nothing after it: a key changed further along was misread as often
+    // as on a whole page (seven sharps read surely as five), and so was a clef read half-surely; such lines used to be
+    // unnamed up to their next sure clef (which names the rest, as before). Naming past them gave the seen pages 4 + 2
+    // more mid-line changes named wrong (wave 6 verovio h41, design d23). Those heads stay unnamed.
+    if (ck.sigCheck && confirmed[i] && atEdge[i] && !whole) {
+      const first = tokens[i].findIndex((t) => ['note', 'grace', 'rest', 'multirest'].includes(t.split('-')[0]));
+      let keep = true;
+      const kept = tokens[i].map((t, j) => {
+        if (first >= 0 && j > first && t.startsWith('key-')) keep = false;
+        if (first >= 0 && j > first && t.startsWith('clef-')) keep = sures[i][j] >= SURE_CLEF;
+        return keep;
+      });
+      notes = notes.filter((n) => kept[n.token]);
+    }
     if (!notes.length) return;
     if (starts[i].from.length) count.borrowed += 1;
     const spaceMid = staffPath(line.lines).space;

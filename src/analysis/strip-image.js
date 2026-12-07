@@ -419,17 +419,8 @@ export function placeOf(lines, step, place) {
  * there: a barline stops at the top line, a sharp is under three spaces, a stem ends near the middle line.
  */
 export function openingStroke(data, squeeze = 1, reach = 2) {
-  const hist = new Uint32Array(256);
-  for (let i = 0; i < data.length; i += 7) hist[data[i]] += 1;
-  const count = Math.ceil(data.length / 7);
-  let dark = -1; let paper = 255;
-  for (let v = 0, seen = 0; v < 256; v++) {
-    seen += hist[v];
-    if (dark < 0 && seen > 0.01 * count) dark = v;
-    if (seen > 0.5 * count) { paper = v; break; }
-  }
-  const ink = (paper + Math.max(dark, 0)) / 2;
-  if (!(paper - dark > 40)) return null; // no ink to speak of
+  const ink = inkLevel(data);
+  if (ink === null) return null; // no ink to speak of
   const columns = Math.min(WIDTH - 1, Math.round((MARGIN + reach) * PX * squeeze));
   let best = null;
   for (let c = 0; c < columns; c++) {
@@ -449,4 +440,112 @@ export function openingStroke(data, squeeze = 1, reach = 2) {
   if (!best) return null;
   const round = (v) => Math.round(v * 100) / 100;
   return { top: round((HEIGHT / 2 - best.start) / PX), bottom: round((HEIGHT / 2 - best.end) / PX) };
+}
+
+// ink is what is darker than half way from the paper (the picture's middle value) to its darkest hundredth; null: no ink
+function inkLevel(data) {
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < data.length; i += 7) hist[data[i]] += 1;
+  const count = Math.ceil(data.length / 7);
+  let dark = -1; let paper = 255;
+  for (let v = 0, seen = 0; v < 256; v++) {
+    seen += hist[v];
+    if (dark < 0 && seen > 0.01 * count) dark = v;
+    if (seen > 0.5 * count) { paper = v; break; }
+  }
+  return paper - dark > 40 ? (paper + Math.max(dark, 0)) / 2 : null;
+}
+
+/**
+ * THE MARKS OF A KEY SIGNATURE, WHERE THEY STAND UP AND DOWN, in a level picture from `straighten`, between columns
+ * `from` and `to`. The reader says `key-3b` and not where the flats stand; where they stand is fixed by the clef (a
+ * flat B sits on the middle line under a treble clef, on the second line under a bass clef, in the second space under
+ * an alto clef), so the signature is a witness to the clef that is printed two to four spaces further in than the clef
+ * itself, past where a page cut through the clef has lost it (strip-merge.js, signatureSays).
+ * The staff lines are taken out (a row near where a line should be, inked across most of the window, keeps only the
+ * pixels with ink just above and below it: a stroke that crosses the line), and the rest is cut into upright pieces
+ * where they do not touch (see below). Each piece: { x, top, bottom, wide }, `x` its middle in staff spaces from the
+ * picture's left end (along the staff, squeeze undone), `top`/`bottom` its ink's extent and `wide` the middle of its
+ * widest rows, in staff spaces above the staff's middle (the top line at 2), as openingStroke. [] where nothing is.
+ */
+const SIG_ONE = 1.05; const SIG_WIDE = 1.6; const SIG_TALL = 6;
+export function signatureMarks(data, squeeze = 1, from = 0, to = WIDTH) {
+  const ink = inkLevel(data);
+  if (ink === null) return [];
+  const c0 = Math.max(0, Math.floor(from)); const c1 = Math.min(WIDTH, Math.ceil(to));
+  if (c1 - c0 < 3) return [];
+  const dark = (r, c) => data[r * WIDTH + c] < ink;
+  // the staff's rows: near each of the five lines, the rows inked across more than half the window
+  const staffRow = new Uint8Array(HEIGHT);
+  for (let k = -2; k <= 2; k++) {
+    const y = HEIGHT / 2 - 0.5 + k * PX;
+    for (let r = Math.max(0, Math.round(y) - 3); r <= Math.min(HEIGHT - 1, Math.round(y) + 3); r++) {
+      let n = 0; for (let c = c0; c < c1; c++) if (dark(r, c)) n += 1;
+      if (n > 0.5 * (c1 - c0)) staffRow[r] = 1;
+    }
+  }
+  const inked = (r, c) => {
+    if (!dark(r, c)) return false;
+    if (!staffRow[r]) return true;
+    let up = r; while (up > 0 && staffRow[up]) up -= 1;
+    let dn = r; while (dn < HEIGHT - 1 && staffRow[dn]) dn += 1;
+    return dark(up, c) && dark(dn, c);
+  };
+  // the ink in pieces that touch (eight ways round), then pieces that stand over one another for at least half the
+  // narrower one's width taken as one mark (a sharp or a flat the staff lines' removal cut in two): kerned flats, whose
+  // bowl reaches under the next one's stem, overlap less than that and stay apart
+  const W = c1 - c0; const label = new Int32Array(HEIGHT * W).fill(-1);
+  const boxes = [];
+  for (let r = 0; r < HEIGHT; r++) for (let c = 0; c < W; c++) {
+    if (label[r * W + c] >= 0 || !inked(r, c0 + c)) continue;
+    const id = boxes.length; const box = { l: c, r: c, t: r, b: r, px: [] };
+    const stack = [r * W + c]; label[r * W + c] = id;
+    while (stack.length) {
+      const at = stack.pop(); const y = Math.floor(at / W); const x = at - y * W;
+      box.px.push(at); box.l = Math.min(box.l, x); box.r = Math.max(box.r, x); box.t = Math.min(box.t, y); box.b = Math.max(box.b, y);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const yy = y + dy; const xx = x + dx;
+        if (yy < 0 || yy >= HEIGHT || xx < 0 || xx >= W || label[yy * W + xx] >= 0 || !inked(yy, c0 + xx)) continue;
+        label[yy * W + xx] = id; stack.push(yy * W + xx);
+      }
+    }
+    boxes.push(box);
+  }
+  boxes.sort((a, b) => a.l - b.l);
+  const marks = [];
+  for (const box of boxes) {
+    const same = marks.find((m) => Math.min(m.r, box.r) - Math.max(m.l, box.l) + 1 >= 0.5 * Math.min(m.r - m.l + 1, box.r - box.l + 1));
+    if (same) { same.l = Math.min(same.l, box.l); same.r = Math.max(same.r, box.r); same.t = Math.min(same.t, box.t); same.b = Math.max(same.b, box.b); for (const q of box.px) same.px.push(q); } // a loop: a spread of a big piece's pixels overflows the argument limit
+    else marks.push({ ...box, px: [...box.px] });
+  }
+  const round = (v) => Math.round(v * 100) / 100;
+  const up = (r) => round((HEIGHT / 2 - 0.5 - r) / PX);
+  // ACCIDENTALS THAT TOUCH. Sharps in a signature are set close and staggered, and two or three of them can touch and
+  // come out as one piece (looked at on LilyPond's seven sharps: pieces 2.1 spaces wide, 4.2 tall). A piece wider than
+  // SIG_WIDE spaces and no taller than SIG_TALL is cut into as many equal pieces as accidentals fit across it (one is
+  // SIG_ONE wide), each read off the middle half of its columns. A clef that comes out this way only adds pieces that
+  // must then fall at the places of a whole signature to say anything (strip-merge.js, signatureSays).
+  const one = SIG_ONE * PX * squeeze;
+  const parts = [];
+  for (const m of marks.sort((a, b) => a.l - b.l)) {
+    const wide = m.r - m.l + 1; const tall = (m.b - m.t + 1) / PX;
+    const k = wide > SIG_WIDE * PX * squeeze && tall <= SIG_TALL ? Math.max(1, Math.round(wide / one)) : 1;
+    if (k === 1) { parts.push({ ...m, split: false }); continue; }
+    for (let q = 0; q < k; q++) {
+      const l = m.l + (q * wide) / k; const r = m.l + ((q + 1) * wide) / k - 1;
+      const cl = l + (r - l) / 4; const cr = r - (r - l) / 4;
+      const px = m.px.filter((at) => { const x = at % W; return x >= cl && x <= cr; });
+      if (!px.length) continue;
+      const ys = px.map((at) => Math.floor(at / W));
+      parts.push({ l: Math.round(l), r: Math.round(r), t: Math.min(...ys), b: Math.max(...ys), px, split: true });
+    }
+  }
+  const pieces = parts.map((m) => {
+    const width = new Uint16Array(HEIGHT);
+    for (const at of m.px) width[Math.floor(at / W)] += 1;
+    let most = 0; for (let r = m.t; r <= m.b; r++) most = Math.max(most, width[r]);
+    let sum = 0; let n = 0; for (let r = m.t; r <= m.b; r++) if (width[r] >= 0.8 * most) { sum += r; n += 1; }
+    return { x: round(((c0 + (m.l + m.r) / 2) / squeeze) / PX), top: up(m.t), bottom: up(m.b), wide: up(sum / n), w: round((m.r - m.l + 1) / squeeze / PX), ...(m.split ? { split: true } : {}) };
+  });
+  return pieces;
 }

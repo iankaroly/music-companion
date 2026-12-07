@@ -158,18 +158,24 @@ export const closingOf = (tokens, { clef, key }) => ({ clef: closing(tokens, cle
  *                   force is kept where the line before ends in one and the next line that opens with a clef also
  *                   opens with that same key. A missed key on the LAST line has one witness and takes it.
  */
-export function carryLines(lines, { sure = null, least = 0 } = {}) {
+export function carryLines(lines, { sure = null, least = 0, lend = null } = {}) {
   const opens = lines.map(opening);
   const out = [];
-  let clef = null; let key = null; let clefSure = 1;
+  let clef = null; let key = null; let clefSure = 1; let lent = true;
   lines.forEach((tokens, i) => {
     const from = [];
-    const next = opens.slice(i + 1).find((o) => o.clef);
+    // `lend` false: this line's own opening is not lent to a neighbour (a clef changed further along it still is), and
+    // its key is not asked either. As a veto (the line above may carry its key down only if this one agrees) it cost
+    // more than it saved: on the design pages 2 more lines named wrong (a key changed mid-line the reader did not see,
+    // design d35 cut 2.4) and 2 fewer (d31: a C-major line took seven flats from below), against hiding it.
+    // Measured on the design half of the clef/key bench, wave 7.
+    const below = opens.findIndex((o, j) => j > i && o.clef);
+    const next = below >= 0 && (!lend || lend[below]) ? opens[below] : undefined;
     let c = opens[i].clef;
     // A CLEF IS BORROWED ONLY FROM A MARK THE READER WAS SURE OF (`sure`: per line, per token; `least`): a line whose own
     // opening was not believed would otherwise take whatever the line above ended in, a small clef read half-surely
     // (a courtesy treble-8vb read as treble at 0.86) and name a whole line an octave out.
-    if (!c) { c = clef ? (clefSure >= least ? clef : null) : next?.clef ?? null; from.push('clef'); }
+    if (!c) { c = clef ? (clefSure >= least && lent ? clef : null) : next?.clef ?? null; from.push('clef'); }
     let k = opens[i].key;
     if (!k) {
       const before = key && key !== 'key-0' ? key : null;
@@ -189,6 +195,11 @@ export function carryLines(lines, { sure = null, least = 0 } = {}) {
     }
     clef = closing(tokens, clefOk, c);
     key = closing(tokens, keyOk, k);
+    // what the next line may borrow: a clef printed further along this line, or else this line's own opening where it
+    // may be lent, or else what this line itself borrowed
+    const firstNote = tokens.findIndex((t) => ['note', 'grace', 'rest', 'multirest'].includes(kindOf(t)));
+    const along = firstNote >= 0 && tokens.slice(firstNote).some(clefOk);
+    lent = along ? true : opens[i].clef ? !lend || lend[i] : lent;
   });
   return out;
 }
