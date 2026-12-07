@@ -130,6 +130,16 @@ function nextStartOf(k, beats, presses) {
 // |p90| 2.0 (design, ~/data/sync-bench/wave4/gaps/tuning). A guessed press on another pitch stays a wrong note / grey.
 const guessedAsSure = (press, printed) => (press && !press.sure && press.sound?.midi === printed ? { ...press, sure: true, guessed: true } : press);
 
+// NEAR (tuning option 'cents+near', wave 6 keepcolour, ~/data/sync-bench/wave6/keepcolour/REPORT.md): A2 only where the guessed press
+// is within `tuning.near` seconds of the start of the sound of the printed pitch the pairing gave the note, i.e. where the path's
+// guess and the segmenter's heard onset agree which sound it is and when it began. On the path with jumps a note's place flips
+// between 'heard' and 'a guess' on small changes of the recording (a shift of 1 c through the known-detune bench's shifter took
+// 13.5 % of its colours away, mostly that way): the same sound, the same cents, coloured one time and grey the next.
+// Notation only (scanned pages unchanged).
+export const NEAR_S = 0.05;
+const nearAsSure = (press, printed, at, within) => (press && !press.sure && press.sound?.midi === printed && Number.isFinite(at)
+  && Number.isFinite(press.sound.start) && Math.abs(at - press.sound.start) <= within ? { ...press, sure: true, guessed: true } : press);
+
 export const hzOf = (midi, a4 = 440) => a4 * 2 ** ((midi - 69) / 12);
 
 /** The shortest a note of this printed pitch can be heard and still be judged, in ms. */
@@ -339,7 +349,9 @@ export function notationVerdicts({
   const lowPart = isLowPart(rows.map((a) => a.score.midi), family);
   const presses = rows.map((a) => pressSound(clicks?.get?.(a.scoreNoteId), heard, { paired: a.played ?? null }));
   // `tuning` (tuning-option.js): { a2, cents, audio }. a2 judges a guessed press that plays into a sound of the printed pitch.
-  const judged = tuning?.a2 ? presses.map((p, k) => guessedAsSure(p, rows[k].score.midi)) : presses;
+  const judged = tuning?.a2 ? presses.map((p, k) => guessedAsSure(p, rows[k].score.midi))
+    : Number.isFinite(tuning?.near) ? presses.map((p, k) => nearAsSure(p, rows[k].score.midi, clicks?.get?.(rows[k].scoreNoteId)?.start, tuning.near))
+      : presses;
   const stretch = stretchOf(rows.map((a, k) => ({ beats: a.score.onsetBeats, pair: pairOf(presses[k], a.score.midi), own: pairOf(judged[k], a.score.midi) })));
   const beats = rows.map((a) => a.score.onsetBeats);
   const out = new Map();

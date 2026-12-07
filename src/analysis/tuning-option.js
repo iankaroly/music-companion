@@ -7,12 +7,17 @@
 //   cents+a2  both
 // The default is flipped only on the unseen half of the design data (~/data/sync-bench/wave4/tunewire/REPORT.md).
 
+import { NEAR_S } from './note-verdict.js';
+
 const KEY = 'tuning';
 export const TUNINGS = Object.freeze({
   today: Object.freeze({ a2: false, cents: false }),
   a2: Object.freeze({ a2: true, cents: false }),
   cents: Object.freeze({ a2: false, cents: true }),
   'cents+a2': Object.freeze({ a2: true, cents: true }),
+  // + a guessed press within NEAR_S of the start of a sound of the printed pitch the pairing gave it is judged (notation only;
+  // note-verdict.js nearAsSure, wave 6 keepcolour)
+  'cents+near': Object.freeze({ a2: false, cents: true, near: NEAR_S }),
 });
 // THE DEFAULT: what a viewer who never chose gets (a stored 'today', 'a2' or 'cents+a2' still gets exactly that).
 // 'cents' since wave 4 (~/data/sync-bench/wave4/tunewire/REPORT.md), urmp design, the half of the pieces the +- was NOT fitted on
@@ -44,8 +49,9 @@ export function saveTuning(id, storage = globalThis.localStorage) {
 // and `lazy` + `queue` leave the first paint on today's verdicts while ui/tuning-refine.js measures the rest.
 export function tuningFor(recording, id = loadTuning()) {
   const t = TUNINGS[known(id)];
-  if (!t.a2 && !t.cents) return null;
+  if (!t.a2 && !t.cents && !t.near) return null;
+  const near = Number.isFinite(t.near) ? { near: t.near } : {};
   const readable = t.cents && typeof recording?.extract === 'function' && recording.duration > 0;
-  if (!t.cents) return { a2: t.a2, cents: false, audio: null };
-  return { a2: t.a2, cents: !!readable, audio: readable ? { recording, sampleRate: recording.sampleRate } : null, lazy: true, queue: [] };
+  if (!t.cents) return { a2: t.a2, cents: false, audio: null, ...near };
+  return { a2: t.a2, cents: !!readable, audio: readable ? { recording, sampleRate: recording.sampleRate } : null, lazy: true, queue: [], ...near };
 }
