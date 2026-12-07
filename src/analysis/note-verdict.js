@@ -429,6 +429,12 @@ export function trustedName(head) {
               scan-clicks.js keep 'each' on the path with jumps (strips pages) 40.8 -> 21.4 %; colours 2.70 -> 3.72 % on the
               strips pages, 0 wrong-way, but the colours added read |p90| 11.6 c vs SwiftF0 where the base's read 10.1 c
               (bootstrap over notes: +0.8 c, 95 % -1.7..+5.4): over the scan tuning rule's bar, so it stays off.
+              Wave 7 sounded (~/data/sync-bench/wave7/sounded/REPORT.md), after the later playing's length was read against the
+              nearest later sound in time (first/second endings had read 1.92 for 0.96): no sound 34.3 -> 21.2 % pooled, colours
+              2.70 -> 3.71 % on the strips pages, 0 wrong-way, right note identical; added colours |p90| 10.9 c vs SwiftF0
+              against the base's 10.1 (clause 2 still over the bar on 4 of 5 page kinds), and on the known-detune bench the
+              added colours' shift error p90 12.6 c against the base's 3.3 with 2 wrong-sign notes a page kind (a passage the
+              route took for a repeat the player never played; a sound heard 240 ms before its label): still off.
  */
 export const SCAN_PLAYING = 'first';
 
@@ -452,16 +458,45 @@ function soundedPlaying(ps, own) {
   return best;
 }
 
-// stretchOf / nextStartOf for a head judged on a later time through: the first later column one of whose times through
-// has a sound beginning after this one (`ok` filters which), and of that column the earliest such.
-function laterSound(i, at, cols, soundsOf, ok = () => true) {
-  for (let j = i + 1; j < cols.length; j += 1) {
-    if (!(cols[j] > cols[i] + 1e-6)) continue;
-    let best = null;
-    for (const p of soundsOf(j)) if (p?.sound && ok(p, j) && p.sound.start > at + 0.02 && (!best || p.sound.start < best.sound.start)) best = p;
-    if (best) return { j, press: best };
-  }
-  return null;
+// stretchOf / nextStartOf for a head judged on a later time through: the NEAREST LATER SOUND IN TIME of any other column,
+// any time through. Not the first later column in PRINT that has a later sound (as before, wave 7 sounded, code review of
+// the option): with first and second endings the column printed next after the last head of the repeat is the first
+// ending, played only the first time, and the sound that follows the second time through is the second ending's, two or
+// more columns on in print but one step on in playing.
+// How many steps of the page lie between, IN PLAYING ORDER: one, plus each other column that has a time through between
+// the two sounds (a step played there, heard or not), plus, where the later sound is printed after the head, each column
+// printed between them that has no time at all (played somewhere the route could not say: counted as print counts it, as
+// stretchOf does on the first time). A column is all its heads: a chord with one head timed is a timed column.
+// Built once per page (a page has ~3000 heads, and every head judged on a later time asks): sounds sorted by start, the
+// times through sorted by time with their column, the columns with no time sorted.
+function laterIndex(cols, soundsOf, timesOf) {
+  const sounds = [];
+  for (let j = 0; j < cols.length; j += 1) for (const p of soundsOf(j)) if (p?.sound && Number.isFinite(p.sound.start)) sounds.push({ j, p, at: p.sound.start });
+  sounds.sort((a, b) => a.at - b.at);
+  const timed = new Set(); const times = [];
+  for (let c = 0; c < cols.length; c += 1) for (const t of timesOf(c)) { times.push({ t, col: cols[c] }); timed.add(cols[c]); }
+  times.sort((a, b) => a.t - b.t);
+  const untimed = [...new Set(cols)].filter((c) => !timed.has(c)).sort((a, b) => a - b);
+  const firstAbove = (list, x, key) => { let lo = 0; let hi = list.length; while (lo < hi) { const m = (lo + hi) >> 1; if (key(list[m]) <= x) lo = m + 1; else hi = m; } return lo; };
+  return {
+    // the nearest later sound of another column (`ok` filters which): { j, press } or null
+    next(i, at, ok = () => true) {
+      for (let k = firstAbove(sounds, at + 0.02, (s) => s.at); k < sounds.length; k += 1) {
+        const { j, p } = sounds[k];
+        if (cols[j] !== cols[i] && ok(p, j)) return { j, press: p };
+      }
+      return null;
+    },
+    steps(i, j, from, to) {
+      const between = new Set();
+      for (let k = firstAbove(times, from + 0.02, (x) => x.t); k < times.length && times[k].t < to - 0.02; k += 1) {
+        const c = times[k].col;
+        if (c !== cols[i] && c !== cols[j]) between.add(c);
+      }
+      if (cols[j] > cols[i]) for (let k = firstAbove(untimed, cols[i], (c) => c); k < untimed.length && untimed[k] < cols[j]; k += 1) between.add(untimed[k]);
+      return 1 + between.size;
+    },
+  };
 }
 
 /**
@@ -519,16 +554,20 @@ export function scanVerdicts({
   // the neighbours' sounds of every time through), and the note read up to the next sound of that time through
   const nextStart = (i) => nextStartOf(i, cols, presses);
   const laterNext = new Map();
+  const timesOf = (c) => { const k = clicks?.[c]; return k ? (k.times?.length ? k.times : [k]).map((t) => t?.start).filter(Number.isFinite) : []; };
+  const index = later.size ? laterIndex(cols, soundsOf, timesOf) : null;
+  const lastCol = cols.length ? Math.max(...cols) : -Infinity;
   for (const [i, p] of later) {
     const h = judged[i] ?? p;
     const want = (j) => (Number.isFinite(heads[j]?.midi) ? heads[j].midi - shift : null);
-    let ioi = null;
-    for (let j = i + 1; j < cols.length; j += 1) if (cols[j] > cols[i] + 1e-6) { ioi = cols[j] - cols[i]; break; }
-    const next = laterSound(i, h.sound.start, cols, soundsOf, (q, j) => q.sure && want(j) !== null && q.sound.midi === want(j));
+    // the written length: one step (a column; the last column of the page has none, as stretchOf)
+    const ioi = cols[i] < lastCol ? 1 : null;
+    const next = index.next(i, h.sound.start, (q, j) => q.sure && want(j) !== null && q.sound.midi === want(j));
+    const steps = next ? index.steps(i, next.j, h.sound.start, next.press.sound.start) : null;
     stretch[i] = h.sure && ioi !== null && next && Number.isFinite(heads[i]?.midi)
-      ? (1000 * (h.sound.end - h.sound.start)) / (1000 * ioi * ((next.press.sound.start - h.sound.start) / (cols[next.j] - cols[i])))
+      ? (1000 * (h.sound.end - h.sound.start)) / (1000 * ioi * ((next.press.sound.start - h.sound.start) / steps))
       : null;
-    laterNext.set(i, laterSound(i, h.sound.start, cols, soundsOf)?.press.sound.start ?? null);
+    laterNext.set(i, index.next(i, h.sound.start)?.press.sound.start ?? null);
   }
   const out = new Map();
   for (const i of byHead.keys()) {

@@ -149,3 +149,98 @@ describe("scanVerdicts playing 'sounded': a head played twice is judged on the t
     expect(v.get(2).sound).toBe(two[2]);
   });
 });
+
+// THE LENGTH TEST OF A LATER TIME THROUGH TAKES ITS TEMPO FROM THE NEAREST LATER SOUND (wave 7 sounded; code review of the
+// option). First and second endings: A B C D | E (1st) :| A B C D | F (2nd). D's second time through is followed in TIME by
+// F, one step on, but in PRINT by E (played only the first time) and then F, two columns on. Counting columns in print made
+// the tempo twice too fast and D's heard length read 1.92 of the written one where it is 0.96, so the ring went grey.
+describe("scanVerdicts playing 'sounded': first and second endings", () => {
+  const midis = [60, 62, 64, 65, 67, 69];   // A B C D, E = 1st ending, F = 2nd ending
+  const heads = midis.map((midi, k) => ({ page: 0, staff: 0, x: 0.1 + k * 0.1, y: 0.5, space: 0.01, midi, matchMidi: midi }));
+  const note = (midi, start) => ({ midi, cents: 8, start, end: start + 0.48 });
+  const one = [0, 1, 2, 3, 4].map((k) => note(midis[k], 0.5 + k * 0.5));          // A B C D E
+  const two = [0, 1, 2, 3, 5].map((k, s) => note(midis[k], 4.0 + s * 0.5));      // A B C D F
+  const played = [...one, ...two];
+  const readings = [];
+  for (const n of played) for (let t = n.start; t <= n.end; t += 0.01) readings.push({ time: t, frequency: hz(n.midi, n.cents), confidence: 0.95, rms: 0.1 });
+  readings.sort((a, b) => a.time - b.time);
+  const marks = [
+    ...[0, 1, 2, 3, 4].map((k) => ({ headIndex: k, note: one[k], estimated: false })),
+    ...[0, 1, 2, 3, 5].map((k, s) => ({ headIndex: k, note: two[s], estimated: false })),
+  ];
+  const sure = (n) => ({ start: n.start, estimated: false });
+  // D's first time is a guess into the silence between the two passes; its second time is its own sound
+  const clicks = heads.map((h, k) => {
+    if (k === 4) return sure(one[4]);
+    if (k === 5) return sure(two[4]);
+    const times = [k === 3 ? { start: 3.2, estimated: true } : sure(one[k]), sure(two[k])];
+    return { ...times[0], times };
+  });
+
+  it("D is judged on its second time through and coloured: its length is read against F, the next sound in time", () => {
+    const v = scanVerdicts({ heads, marks, clicks, played, readings, playing: 'sounded' });
+    expect(v.get(3).sound).toBe(two[3]);
+    expect(v.get(3).why).not.toBe('heard longer or shorter than written');
+    expect(COLOURED).toContain(v.get(3).kind);
+    expect(Math.round(v.get(3).cents)).toBe(8);
+  });
+
+  it('every other ring is what it was', () => {
+    const v = scanVerdicts({ heads, marks, clicks, played, readings, playing: 'sounded' });
+    for (const k of [0, 1, 2, 4, 5]) expect(v.get(k)).toEqual(scanVerdicts({ heads, marks, clicks, played, readings }).get(k));
+  });
+});
+
+describe("scanVerdicts playing 'sounded': a step played in between with no sound of its own still counts", () => {
+  // A B C D E played twice; the second time D is not heard (a guess in the gap): C's length is read against E, TWO steps on
+  const midis = [60, 62, 64, 65, 67];
+  const heads = midis.map((midi, k) => ({ page: 0, staff: 0, x: 0.1 + k * 0.1, y: 0.5, space: 0.01, midi, matchMidi: midi }));
+  const note = (midi, start) => ({ midi, cents: 8, start, end: start + 0.48 });
+  const one = midis.map((m, k) => note(m, 0.5 + k * 0.5));
+  const two = midis.map((m, k) => note(m, 4.0 + k * 0.5)).filter((n, k) => k !== 3);
+  const played = [...one, ...two];
+  const readings = [];
+  for (const n of played) for (let t = n.start; t <= n.end; t += 0.01) readings.push({ time: t, frequency: hz(n.midi, n.cents), confidence: 0.95, rms: 0.1 });
+  readings.sort((a, b) => a.time - b.time);
+  const second = [two[0], two[1], two[2], null, two[3]];
+  const marks = [...one.map((n, k) => ({ headIndex: k, note: n, estimated: false })), ...second.map((n, k) => (n ? { headIndex: k, note: n, estimated: false } : null)).filter(Boolean)];
+  const sure = (n) => ({ start: n.start, estimated: false });
+  const clicks = heads.map((h, k) => {
+    const times = [k === 2 ? { start: 3.2, estimated: true } : sure(one[k]), k === 3 ? { start: 5.5, estimated: true } : sure(second[k])];
+    return { ...times[0], times };
+  });
+
+  it('C, judged on its second time, is coloured (0.48 s heard of 0.5 s written), not called short', () => {
+    const v = scanVerdicts({ heads, marks, clicks, played, readings, playing: 'sounded' });
+    expect(v.get(2).sound).toBe(two[2]);
+    expect(COLOURED).toContain(v.get(2).kind);
+  });
+});
+
+describe("scanVerdicts playing 'sounded': a first ending that is a chord with one head never timed", () => {
+  // as the endings case above, but E is a chord E+G (one column) whose upper head the route gave no time at all: the column
+  // was played (its other head has a time), so it is not a step printed between and never placed (code review, 2 steps -> 1)
+  const heads = [60, 62, 64, 65, 67, 71, 69].map((midi, k) => ({ page: 0, staff: 0, x: 0.1 + (k > 4 ? k - 1 : k) * 0.1, y: k === 5 ? 0.45 : 0.5, space: 0.01, midi, matchMidi: midi }));
+  const note = (midi, start) => ({ midi, cents: 8, start, end: start + 0.48 });
+  const one = [60, 62, 64, 65, 67].map((m, k) => note(m, 0.5 + k * 0.5));
+  const two = [60, 62, 64, 65, 69].map((m, k) => note(m, 4.0 + k * 0.5));
+  const played = [...one, ...two];
+  const readings = [];
+  for (const n of played) for (let t = n.start; t <= n.end; t += 0.01) readings.push({ time: t, frequency: hz(n.midi, n.cents), confidence: 0.95, rms: 0.1 });
+  readings.sort((a, b) => a.time - b.time);
+  const marks = [...[0, 1, 2, 3, 4].map((k) => ({ headIndex: k, note: one[k], estimated: false })), ...[0, 1, 2, 3, 6].map((k, s) => ({ headIndex: k, note: two[s], estimated: false }))];
+  const sure = (n) => ({ start: n.start, estimated: false });
+  const clicks = heads.map((h, k) => {
+    if (k === 4) return sure(one[4]);
+    if (k === 5) return null;
+    if (k === 6) return sure(two[4]);
+    const times = [k === 3 ? { start: 3.2, estimated: true } : sure(one[k]), sure(two[k])];
+    return { ...times[0], times };
+  });
+
+  it('D is coloured on its second time through, read against F one step on', () => {
+    const v = scanVerdicts({ heads, marks, clicks, played, readings, playing: 'sounded' });
+    expect(v.get(3).sound).toBe(two[3]);
+    expect(COLOURED).toContain(v.get(3).kind);
+  });
+});

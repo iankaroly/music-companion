@@ -8,7 +8,8 @@
 //   node tools/detune-bench.mjs --out /tmp/detune.json [--workers 6] every design take, all four routes
 //   node tools/detune-bench.mjs --report /tmp/detune.json            the tables again from saved rows, nothing is heard
 //
-//   --sets cello,urmp (default both)   --only <text in the id>,...   --routes old,jar,strips-jumps,shapes-hybrid
+//   --sets cello,urmp (default both)   --only <text in the id>,...   --routes old,jar,strips-jumps,shapes-hybrid (default;
+//   also shapes-hj, strips-jumps-snd, shapes-hj-snd)   --cond vector (or several: vector,raster,photo-soft,photo,suite)
 //   --rounds 3   --shifts -30,-20,-12,-6,6,12,20,30   --cond vector (scan page kind, any of vector,raster,photo-soft,photo)
 //   --cache <dir>  the shifted copies (default <dir of --out>/detune-cache; `none` = shift again)   --ramp 0.01 (s)
 //   --jumps-a4     DIAGNOSTIC, not the app: the path with jumps (route jar) is also handed the take's A4
@@ -76,9 +77,17 @@ const READS = { strips: join(BENCH, 'wave4/gaps/scan/reads-strips'), shapes: joi
 const CELLO = ['2217', '2218', '2219', '2220', '2221', '2222'];
 const SPENT = /229[3-8]|fresh/;
 const GOOD = 8;
-const ALL_ROUTES = ['old', 'jar', 'strips-jumps', 'shapes-hybrid'];
+const ALL_ROUTES = ['old', 'jar', 'strips-jumps', 'shapes-hybrid', 'shapes-hj', 'strips-jumps-snd', 'shapes-hj-snd'];
+const DEFAULT_ROUTES = ['old', 'jar', 'strips-jumps', 'shapes-hybrid']; // a plain run as before; the wave 7 routes by name
 const NOTATION = { old: 'old', jar: 'jumps+attack+repeats' };
-const SCAN = { 'strips-jumps': { reader: 'strips', choice: 'jumps' }, 'shapes-hybrid': { reader: 'shapes', choice: 'hybrid' } };
+const SCAN = {
+  'strips-jumps': { reader: 'strips', choice: 'jumps' }, 'shapes-hybrid': { reader: 'shapes', choice: 'hybrid' },
+  // wave 7 sounded: the shapes pages' app route since wave 6 ('hybrid+jumps'), and both app routes with a head played more
+  // than once judged on the time through that has a sound (scan-clicks.js keep 'each' + note-verdict.js playing 'sounded')
+  'shapes-hj': { reader: 'shapes', choice: 'hybrid+jumps' },
+  'strips-jumps-snd': { reader: 'strips', choice: 'jumps', keep: 'repeat+reach+each', playing: 'sounded' },
+  'shapes-hj-snd': { reader: 'shapes', choice: 'hybrid+jumps', keep: 'repeat+reach+each', playing: 'sounded' },
+};
 const TAP = 0.75;
 
 // the bands are copies (detune-lib.mjs BANDS); a bench whose bands drifted from the app's says so and stops
@@ -136,15 +145,15 @@ export function notationRoute(id, { notes, readings }, score, audio, family, a4,
   return { vm, clickOf: (id) => clicks.get(id) ?? null };
 }
 export function scanRoute(route, { notes, readings }, layout, audio, family, a4) {
-  const { choice } = SCAN[route];
+  const { choice, keep = null, playing = null } = SCAN[route];
   const heads = headsOf(layout);
   const played = notes;
   const pairing = pairNotes(heads, played, pairingOptions('path+scraps'));
   const bridge = syncTake({ heads, played, pairing });
   const recording = { duration: audio.samples.length / audio.sampleRate, sampleRate: audio.sampleRate, extract: () => audio.samples };
   const options = scanClickOptionsFor(recording, choice, 'path+scraps');
-  const clicks = scanClicks({ heads, bridge, pairing, options: { ...options, heard: played } });
-  const vm = scanVerdicts({ heads, marks: pairing.marks, clicks, played, readings, a4, family, octaveShift: pairing.octaveShift ?? 0, goodWithin: GOOD, tuning: tuningOf(audio) });
+  const clicks = scanClicks({ heads, bridge, pairing, options: { ...options, heard: played, ...(keep ? { keep } : {}) } });
+  const vm = scanVerdicts({ heads, marks: pairing.marks, clicks, played, readings, a4, family, octaveShift: pairing.octaveShift ?? 0, goodWithin: GOOD, tuning: tuningOf(audio), ...(playing ? { playing } : {}) });
   return { vm, clickOf: (i) => clicks?.[i] ?? null };
 }
 
@@ -191,7 +200,8 @@ function match(truthHeads, placed, heads) {
 export function scanMaps(rec, rows, cond) {
   const truth = JSON.parse(readFileSync(join(SHEETS, 'truth.json'), 'utf8'));
   const R = truth.recs[rec]; const S = truth.suites[R.suite];
-  const pages = R.pages; const mine = new Set(R.mvs);
+  // 'suite' (wave 7 sounded): the whole suite's pages read as one (tools/e2e-gaps.mjs), the take one movement of it
+  const pages = cond === 'suite' ? Array.from({ length: S.pages }, (_, i) => i) : R.pages; const mine = new Set(R.mvs);
   const truthHeads = S.heads.filter((h) => pages.includes(h.page)).map((h) => ({ ...h, p: pages.indexOf(h.page), mine: mine.has(h.mv) }));
   // a label row is one playing of a printed head of this movement: sure, the same pitch, one of its occurrences starting within
   // 2 ms. A head played twice (2218-2222 repeat most of their music) has two rows: both are shifted in the same round by the
@@ -204,7 +214,7 @@ export function scanMaps(rec, rows, cond) {
   const firstRow = new Map(); tiOfRow.forEach((ti, i) => { if (ti !== null && !firstRow.has(ti)) firstRow.set(ti, i); });
   const out = {};
   for (const [route, { reader }] of Object.entries(SCAN)) {
-    const file = join(READS[reader], `read-${rec}-${cond}.json`);
+    const file = join(READS[reader], cond === 'suite' ? `read-${R.suite}-suite.json` : `read-${rec}-${cond}.json`);
     if (!existsSync(file)) throw new Error(`detune: no stored reading ${file}`);
     const read = JSON.parse(readFileSync(file, 'utf8'));
     if (read.placed.length !== truthHeads.length) throw new Error(`detune: ${file} places ${read.placed.length} heads, truth has ${truthHeads.length}`);
@@ -261,8 +271,11 @@ function runItem(job) {
   const score = item.scoreNotes.map((n, k) => ({ n, k })).sort((a, b) => a.n.onsetBeats - b.n.onsetBeats || a.n.midi - b.n.midi || a.k - b.k)
     .map(({ n }) => ({ id: n.id, midi: n.midi, onsetBeats: n.onsetBeats, durBeats: n.durBeats }));
   const routes = job.routes.filter((r) => NOTATION[r] || (SCAN[r] && job.cello));
-  const maps = job.cello ? scanMaps(job.rec, clean, job.cond) : null;
-  const scan = maps?.routes ?? null;
+  // --cond may name several page kinds (wave 7 sounded): one hearing per pass, every scan route on each kind's stored reading.
+  // The first kind's verdicts are stored under the route's name (the tables), the others under 'route@kind'.
+  const conds = String(job.cond).split(',');
+  const mapsBy = job.cello ? conds.map((c) => scanMaps(job.rec, clean, c)) : null;
+  const maps = mapsBy?.[0] ?? null;
   // THE UNIT A ROUND SHIFTS: a printed note. On notation every row is its own note; on the cello takes the rows that are
   // playings of one printed head (a repeat) go together, so the scan route's one verdict for that head has one shift behind it.
   const groupOf = clean.map((r, i) => (maps && maps.tiOfRow[i] !== null ? `h${maps.tiOfRow[i]}` : `r${i}`));
@@ -288,7 +301,8 @@ function runItem(job) {
   const passes = [{ round: -1, samples: () => samples }, ...rounds.map((pick, r) => ({ round: r, samples: () => splice(samples, sr, pick.map((p) => ({ ...spanOf(clean[p.index]), cents: p.cents })), copies, { ramp: job.ramp }) }))];
   // per route, per pass: for each clean row [kind, cents] (null: no verdict for that note on this route)
   const got = {};
-  for (const route of routes) got[route] = [];
+  const keyOf = (route, k) => (k === 0 ? route : `${route}@${conds[k]}`);
+  for (const route of routes) { if (NOTATION[route]) got[route] = []; else conds.forEach((c, k) => { if (mapsBy) got[keyOf(route, k)] = []; }); }
   if (nullPick) passes.push({ round: 'null', samples: () => splice(samples, sr, nullPick.map((p) => ({ ...spanOf(clean[p.index]), cents: 0 })), copies, { ramp: job.ramp }) });
   for (const pass of passes) {
     const take = pass.samples();
@@ -299,8 +313,11 @@ function runItem(job) {
         const { vm, clickOf } = notationRoute(NOTATION[route], heard, score, audio, profile, a4, { jumpsA4: job.jumpsA4, gap: job.gap, listen: job.listen, tuning: job.tuning });
         got[route].push(clean.map((r) => (vm.has(r.id) ? cellOf(vm.get(r.id), clickOf(r.id)) : null)));
       } else {
-        const { vm, clickOf } = scanRoute(route, heard, scan[route].layout, audio, profile, a4);
-        got[route].push(clean.map((r, i) => { const di = scan[route].di[i]; return di === null || !vm.has(di) ? null : cellOf(vm.get(di), clickOf(di)); }));
+        mapsBy.forEach((m, k) => {
+          const scan = m.routes;
+          const { vm, clickOf } = scanRoute(route, heard, scan[route].layout, audio, profile, a4);
+          got[keyOf(route, k)].push(clean.map((r, i) => { const di = scan[route].di[i]; return di === null || !vm.has(di) ? null : cellOf(vm.get(di), clickOf(di)); }));
+        });
       }
     }
   }
@@ -503,7 +520,7 @@ function jobsOf() {
   const only = has('only') ? flag('only').split(',') : null;
   const jobs = [];
   const base = {
-    routes: flag('routes', ALL_ROUTES.join(',')).split(','), rounds: Number(flag('rounds', 3)),
+    routes: flag('routes', DEFAULT_ROUTES.join(',')).split(','), rounds: Number(flag('rounds', 3)),
     shifts: flag('shifts', '-30,-20,-12,-6,6,12,20,30').split(',').map(Number), cond: flag('cond', 'vector'), ramp: Number(flag('ramp', 0.01)), null: !has('no-null'), jumpsA4: has('jumps-a4'), window: flag('window', 'label'), gap: has('gap') ? JSON.parse(flag('gap')) : null, listen: flag('listen', PATH_LISTEN), tuning: flag('tuning', DEFAULT_TUNING),
   };
   if (!['label', 'slot'].includes(base.window)) throw new Error('--window: label or slot');
