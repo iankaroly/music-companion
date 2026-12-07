@@ -101,6 +101,23 @@ describe('arbitrate (scan-clicks.js): the second answer takes a disputed run whe
     expect(clicksOfPack({ heads, spans, options: { ...own, arbiter: { aligner: 'jumps', heard: [] } } })).toEqual(mine);
   });
 
+  it('a run the hybrid gave no time is held to the stretch between the nearest heads both agree on', () => {
+    // 60 and 62 sound again at 9.0 / 9.5 (another passage); the agreed neighbours are at 0.2 and 1.8
+    const G = evidence(PITCHES, 12, [
+      { midi: 57, from: 0.2, to: 1.0 }, { midi: 60, from: 9.0, to: 9.5 }, { midi: 62, from: 9.5, to: 10.0 }, { midi: 64, from: 1.8, to: 2.4 },
+    ]);
+    const mine = at(0.2, null, null, 1.8);
+    const far = arbitrate({ mine, other: at(0.2, 9.0, 9.5, 1.8), pitchesOf, evidence: G, pitches: PITCHES });
+    expect(far.clicks).toEqual(mine);
+    expect(far.runs[0]).toMatchObject({ taken: false, near: 0 });
+    // the same run found between them is taken
+    const close = arbitrate({ mine, other: at(0.2, 1.0, 1.5, 1.8), pitchesOf, evidence: F, pitches: PITCHES });
+    expect(close.clicks.map((c) => c?.start ?? null)).toEqual([0.2, 1.0, 1.5, 1.8]);
+    // with no agreed head on either side there is no stretch, and the run is not taken
+    expect(arbitrate({ mine: at(null, null, null, null), other: at(0.2, 1.0, 1.5, 5.0), pitchesOf, evidence: F, pitches: PITCHES }).clicks)
+      .toEqual(at(null, null, null, null));
+  });
+
   it('is off unless asked: without `arbiter` the pack is answered by the hybrid alone', () => {
     const pack = { heads: [], spans: [], options: { aligner: 'hybrid', audio: { samples: new Float32Array(10), sampleRate: 22050 } } };
     expect(clicksOfPack(pack)).toEqual([]);

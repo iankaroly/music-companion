@@ -356,6 +356,11 @@ export function arbitrate({ mine, other, pitchesOf, evidence: F, pitches, near =
   const same = (a, b) => (!timed(a) && !timed(b)) || (timed(a) && timed(b) && Math.abs(a.start - b.start) < AGREE);
   const out = [...mine];
   const runs = [];
+  // the time of the nearest head before `from` (step -1) or from `to` on (step +1) that both answers give the same time
+  const agreed = (i, step) => {
+    for (; i >= 0 && i < mine.length; i += step) if (pitchesOf[i].length && timed(mine[i]) && same(mine[i], other[i])) return mine[i].start;
+    return null;
+  };
   const settle = (from, to) => {
     let a = 0; let b = 0;
     const own = []; const theirs = [];
@@ -367,7 +372,11 @@ export function arbitrate({ mine, other, pitchesOf, evidence: F, pitches, near =
       if (timed(other[i])) theirs.push(other[i].start);
       if (timed(mine[i]) && !timed(other[i])) drops = true;
     }
-    let inside = 1;
+    // where `mine` gives the run no time, its stretch is the one between the nearest heads both agree on (code review: an
+    // untimed run counted as wholly inside, so a run the path found in another passage went in unchecked); with neither
+    // neighbour there is no stretch to hold it to and the run is not taken
+    if (!own.length) for (const t of [agreed(from - 1, -1), agreed(to, 1)]) if (t !== null) own.push(t);
+    let inside = 0;
     if (own.length && theirs.length) {
       const lo = Math.min(...own); const hi = Math.max(...own); const pad = Math.max(room, hi - lo);
       inside = theirs.filter((t) => t >= lo - pad && t <= hi + pad).length / theirs.length;
