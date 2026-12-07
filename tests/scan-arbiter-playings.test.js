@@ -79,6 +79,18 @@ describe('arbitrateLater (scan-clicks.js): the later times through are weighed a
     expect(arbitrateLater({ clicks, mine, other, pitchesOf, evidence: F, pitches: PITCHES }).clicks[1]).toBe(other[1]);
   });
 
+  it('with `both`, a head handed whole to the path has its later times weighed against the hybrid\'s', () => {
+    // the first-time rule gave heads 1-2 to the path (their first times were the path's); its second times sit on nothing
+    const mine = [head(0.2, 4.2), head(3.0, 5.0), head(3.3, 5.5), head(2.0, 6.0)];
+    const other = [head(0.2, 4.2), head(1.0, 6.6), head(1.5, 6.9), head(2.0, 6.0)];
+    const clicks = [mine[0], other[1], other[2], mine[3]];
+    const one = arbitrateLater({ clicks, mine, other, pitchesOf, evidence: F, pitches: PITCHES });
+    expect(one.clicks.map(starts)).toEqual([[0.2, 4.2], [1.0, 6.6], [1.5, 6.9], [2.0, 6.0]]);
+    const two = arbitrateLater({ clicks, mine, other, pitchesOf, evidence: F, pitches: PITCHES, both: true });
+    expect(two.clicks.map(starts)).toEqual([[0.2, 4.2], [1.0, 5.0], [1.5, 5.5], [2.0, 6.0]]);
+    expect(two.clicks[1].start).toBe(1.0); // the first time is still the path's
+  });
+
   it('is off unless asked: arbiter without `playings` answers as before', () => {
     const SR = 8000;
     const samples = new Float32Array(SR * 3);

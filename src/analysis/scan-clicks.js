@@ -320,7 +320,8 @@ function arbitrated(pack) {
   const { clicks, runs } = arbitrate({ mine, other, pitchesOf, evidence, pitches });
   own.onStats?.({ arbiter: runs });
   if (!playings) return clicks;
-  const later = arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open: playings === 'open' });
+  const how = String(playings).split('+');
+  const later = arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open: how.includes('open'), both: how.includes('both') });
   own.onStats?.({ arbiterLater: later.runs });
   return later.clicks;
 }
@@ -337,7 +338,9 @@ function arbitrated(pack) {
 // between the nearest heads both agree on, as there; `open` takes such a run on the audio alone where no head agrees.
 // What it never does: move a head's first time (the press, the ring and its colour are the first time's), put two times of
 // one head within AGREE of each other, or take a time away.
-export function arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open = false }) {
+// `both`: a head the first-time rule handed whole to the path is weighed the other way round (its later times are the
+// path's, and the hybrid's are the second opinion): taking a run on its first times took the path's later times with it.
+export function arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open = false, both = false }) {
   const timed = (c) => Number.isFinite(c?.start);
   const sorted = (c) => (c?.times?.length ? [...c.times] : timed(c) ? [{ start: c.start, estimated: !!c.estimated }] : [])
     .filter(timed).sort((a, b) => a.start - b.start);
@@ -345,14 +348,16 @@ export function arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitch
   const otherAt = other.map(sorted);
   // a head whose times are not earliest first (its `start` not the earliest) is left as it is: its press turns stay its own
   const ascending = (c) => !c?.times || (c.times[0].start === c.start && c.times.every((t, k) => k === 0 || t.start >= c.times[k - 1].start));
-  const stands = clicks.map((c, i) => timed(c) && c === mine[i] && ascending(c));
+  const stands = clicks.map((c, i) => timed(c) && (c === mine[i] || (both && c === other[i] && c !== mine[i])) && ascending(c));
+  const ownAt = clicks.map((c, i) => (c === mine[i] ? mineAt[i] : otherAt[i]));
+  const altAt = clicks.map((c, i) => (c === mine[i] ? otherAt[i] : mineAt[i]));
   let most = 0;
-  for (let i = 0; i < clicks.length; i++) if (stands[i]) most = Math.max(most, mineAt[i].length, otherAt[i].length);
-  const now = clicks.map((c, i) => (stands[i] ? mineAt[i] : null));
+  for (let i = 0; i < clicks.length; i++) if (stands[i]) most = Math.max(most, ownAt[i].length, altAt[i].length);
+  const now = clicks.map((c, i) => (stands[i] ? ownAt[i] : null));
   const runs = [];
   for (let k = 1; k < most; k++) {
-    const a = now.map((t, i) => (t ? (mineAt[i][k] ?? null) : null));
-    const b = now.map((t, i) => (t ? (otherAt[i][k] ?? null) : null));
+    const a = now.map((t, i) => (t ? (ownAt[i][k] ?? null) : null));
+    const b = now.map((t, i) => (t ? (altAt[i][k] ?? null) : null));
     const r = arbitrate({ mine: a, other: b, pitchesOf, evidence, pitches, open });
     for (const run of r.runs) runs.push({ k, ...run });
     r.clicks.forEach((c, i) => {
@@ -365,8 +370,8 @@ export function arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitch
     });
   }
   const out = clicks.map((c, i) => {
-    if (!now[i] || now[i] === mineAt[i]) return c;
-    const same = now[i].length === mineAt[i].length && now[i].every((t, k) => t === mineAt[i][k]);
+    if (!now[i] || now[i] === ownAt[i]) return c;
+    const same = now[i].length === ownAt[i].length && now[i].every((t, k) => t === ownAt[i][k]);
     return same ? c : { ...c, times: now[i] };
   });
   return { clicks: out, runs };
