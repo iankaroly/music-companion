@@ -171,6 +171,15 @@ const scanRepeats = SCAN_REPEATS ? { repeats: true } : {};
 // there. OFF: the pre-written rule asked +2.0 points per playing on the plain pool and this is well short of it.
 // The first time through never moves, so right note as measured so far, the rings and their colours are unchanged.
 export const SCAN_ARBITER_PLAYINGS = false;
+// EVERY TIME THROUGH WEIGHED ON THE TAKE'S OWN TIMELINE (laterplay track, wave 7; scan-clicks.js `arbitrateTime`, option
+// `arbiter.time`): between two times both answers give, the stretch of take goes to the answer whose notes there sound
+// better, the path's heads held to `room` printed heads of the agreed ones. Mends the pairing that ran on past a repeat and
+// came back late. Numbers: ~/data/sync-bench/wave7/laterplay/REPORT.md.
+// ON BY DEFAULT (lead, 2026-12-07, the pre-written rule met in full): design e2e, app routes, PER PLAYING on shapes pages, plain
+// rows pooled, CHECK half 2218/2220/2222 66.33 -> 68.44 (+2.11, bar +2.0; later playings +2.91), fit half +0.89; any-playing
+// right and w100 within 0.3 on every row (worst fit photo -0.28); all 16 tempo rows up per playing (worst any-playing x0.75
+// photo -0.298); strips identical; refusal table clean (0 wrong piece); CPU 0.57 ms per minute of take. false = the arbiter as before.
+export const SCAN_ARBITER_TIME = true;
 export const SCAN_ALIGNERS = Object.freeze({
   hybrid: { aligner: 'hybrid', ...(SCAN_REPEATS ? { hybrid: { ...scanRepeats } } : {}) },
   jumps: { aligner: 'jumps', names: 'heard', ...(SCAN_REPEATS ? { jumps: { ...scanRepeats } } : {}) },
@@ -183,6 +192,7 @@ export const SCAN_ALIGNERS = Object.freeze({
     arbiter: {
       aligner: 'jumps', names: 'heard', ...(SCAN_REPEATS ? { jumps: { ...scanRepeats } } : {}),
       ...(SCAN_ARBITER_PLAYINGS ? { playings: SCAN_ARBITER_PLAYINGS } : {}),
+      ...(SCAN_ARBITER_TIME ? { time: SCAN_ARBITER_TIME } : {}),
     },
   },
 });
