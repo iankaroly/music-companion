@@ -347,12 +347,14 @@ function arbitrated(pack) {
 // `near` (default arbitrate's ARB_NEAR): how much of the path's run must lie in the hybrid's own stretch for it ('free': 0).
 export function arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open = false, both = false, near = ARB_NEAR }) {
   const timed = (c) => Number.isFinite(c?.start);
-  const sorted = (c) => (c?.times?.length ? [...c.times] : timed(c) ? [{ start: c.start, estimated: !!c.estimated }] : [])
+  // a head with one time keeps its `toward` (the reach pairing note-verdict's playingsOf reads; review of the option)
+  const sorted = (c) => (c?.times?.length ? [...c.times]
+    : timed(c) ? [{ start: c.start, estimated: !!c.estimated, ...(c.toward !== undefined ? { toward: c.toward } : {}) }] : [])
     .filter(timed).sort((a, b) => a.start - b.start);
   const mineAt = mine.map(sorted);
   const otherAt = other.map(sorted);
   // a head whose times are not earliest first (its `start` not the earliest) is left as it is: its press turns stay its own
-  const ascending = (c) => !c?.times || (c.times[0].start === c.start && c.times.every((t, k) => k === 0 || t.start >= c.times[k - 1].start));
+  const ascending = (c) => !c?.times?.length || (c.times[0].start === c.start && c.times.every((t, k) => k === 0 || t.start >= c.times[k - 1].start));
   const stands = clicks.map((c, i) => timed(c) && (c === mine[i] || (both && c === other[i] && c !== mine[i])) && ascending(c));
   const ownAt = clicks.map((c, i) => (c === mine[i] ? mineAt[i] : otherAt[i]));
   const altAt = clicks.map((c, i) => (c === mine[i] ? otherAt[i] : mineAt[i]));
