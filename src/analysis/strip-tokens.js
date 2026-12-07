@@ -129,6 +129,8 @@ export function carryLines(lines) {
 export function notesOf(tokens, start) {
   let sharps = start?.key ? keySharps(start.key) : 0;
   let bottom = start?.clef ? bottomLine(start.clef) : null;
+  // the clef and key each note is named under, as tokens (`under`): what a bench scores a line's clef and key by
+  let clefNow = start?.clef ?? null; let keyNow = start?.key ?? 'key-0';
   const notes = []; const bars = [];
   let marked = new Map(); let held = new Map(); let opens = new Map();
   let pending = null; let last = null; let stacked = false; let tremolo = false; let bar = 0; let column = -1;
@@ -154,7 +156,7 @@ export function notesOf(tokens, start) {
         midi = 12 * (Math.floor(count / 7) + 1) + SEMITONE[((count % 7) + 7) % 7] + alter;
       }
       if (!stacked) { flush(); column += 1; }
-      group.push({ token: i, place, midi, beats: kind === 'note' && tremolo ? beats / 2 : beats, grace: kind === 'grace', acc, bar, chord: column });
+      group.push({ token: i, place, midi, beats: kind === 'note' && tremolo ? beats / 2 : beats, grace: kind === 'grace', acc, bar, chord: column, under: [clefNow, keyNow] });
       if (!stacked) tremolo = false;
       pending = null; stacked = false;
       return;
@@ -163,8 +165,8 @@ export function notesOf(tokens, start) {
     stacked = token === 'chord';
     if (token === 'tremolo') { group.forEach((n) => { n.beats /= 2; }); tremolo = true; }
     else if (token === 'tie') { if (last) opens.set(last.count, last.alter); }
-    else if (kind === 'clef' && clefOk(token)) bottom = bottomLine(token);
-    else if (kind === 'key' && keyOk(token)) sharps = keySharps(token);
+    else if (kind === 'clef' && clefOk(token)) { bottom = bottomLine(token); clefNow = token; }
+    else if (kind === 'key' && keyOk(token)) { sharps = keySharps(token); keyNow = token; }
     else if (kind === 'rest' || kind === 'multirest') { flush(); tremolo = false; }
     else if (BARS.has(token)) { flush(); tremolo = false; marked = new Map(); bars.push(i); bar += 1; }
   });

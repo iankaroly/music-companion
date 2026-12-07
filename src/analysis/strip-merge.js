@@ -248,10 +248,10 @@ export function mergeStrips(page, read, w, h, { addMissed = true } = {}) {
       const beats = n.grace ? null : n.beats;
       if (head[k] >= 0) {
         const target = staff.heads[mine[head[k]].k];
-        Object.assign(target, { named: true, midi: n.midi, beats, step: n.place, accidental: null, grace: n.grace || undefined, sure: line.sure[n.token] });
+        Object.assign(target, { named: true, midi: n.midi, beats, step: n.place, accidental: null, grace: n.grace || undefined, sure: line.sure[n.token], under: n.under });
         count.paired += 1;
       } else if (addMissed) {
-        made.push({ x: at[k] / w, y: n.y / h, step: n.place, accidental: null, via: 'strip', beats, beams: 0, named: true, midi: n.midi, grace: n.grace || undefined, sure: line.sure[n.token] });
+        made.push({ x: at[k] / w, y: n.y / h, step: n.place, accidental: null, via: 'strip', beats, beams: 0, named: true, midi: n.midi, grace: n.grace || undefined, sure: line.sure[n.token], under: n.under });
         count.added += 1;
       }
     });
