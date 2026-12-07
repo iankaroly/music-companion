@@ -9,7 +9,8 @@
 // The page that comes out has exactly scan-read.js's shape. A staff that was named carries `named: true` and its heads
 // carry `midi` themselves; notesInOrder takes that and works nothing out from the clef and key.
 import { placeOf, staffPath, interp, SIDE, LONG, TRACE_STEP } from './strip-image.js';
-import { accidentalsFit, carryLines, closingOf, notesOf, opening, repaired, withoutOpening } from './strip-tokens.js';
+import { DEFAULT_CLEFKEY } from './clefkey-option.js';
+import { accidentalsFit, agreeAtBreaks, carryLines, closingOf, notesOf, oneMark, opening, repaired, withoutOpening } from './strip-tokens.js';
 
 const CLEF_NAME = { 'clef-G2': 'treble', 'clef-F4': 'bass', 'clef-C3': 'alto', 'clef-C4': 'tenor' };
 // CTC marks a note a little before its head's middle (measured, docs/strip-reader.md); in staff spaces.
@@ -209,12 +210,26 @@ export function openingsHold(lines, atEdge) {
   return !(fit.idle >= IDLE && fit.idle >= IDLE_SHARE * fit.need);
 }
 
+// HOW THE CLEFS AND KEYS OF A PAGE ARE SETTLED (wave 6, clefkey track; clefkey-option.js). 'old': as before. 'agree':
+//   keepKeys   a refused edge line keeps its key (KEYS STAND WHERE THE CLEF IS CUT, below)
+//   oneMark    two clefs (or keys) side by side are one mark read twice: the surer stays (strip-tokens.js oneMark)
+//   breaks     the clef and key at each line break are made to agree (strip-tokens.js agreeAtBreaks)
+//   sureCarry  a line borrows a clef only from a mark read surely (carryLines)
+//   wipe       a page whose openings were all refused is left unnamed, not handed to the app's reader
+//   unsureKey  a line whose signature was read half-surely is not named
+// Measured on the clef/key bench: ~/data/sync-bench/wave6/clefkey/REPORT.md.
+export const CLEFKEYS = Object.freeze({
+  old: Object.freeze({}),
+  agree: Object.freeze({ keepKeys: true, breaks: true, oneMark: true, sureCarry: true, wipe: true, unsureKey: true }),
+});
+
 /**
  * `page` is scan-read.js's reading (or null). `read` is [{ lines, tokens, sure, at, stroke }], the strips read off the
  * same picture, `lines` in its pixels, `stroke` the tallest stroke at the line's opening (openingStroke). Returns a page
- * of the same shape with the names on it, or `page` where nothing read.
+ * of the same shape with the names on it, or `page` where nothing read. `clefkey`: one of CLEFKEYS, or its options.
  */
-export function mergeStrips(page, read, w, h, { addMissed = true } = {}) {
+export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFAULT_CLEFKEY } = {}) {
+  const ck = typeof clefkey === 'string' ? (CLEFKEYS[clefkey] ?? CLEFKEYS[DEFAULT_CLEFKEY]) : (clefkey ?? {});
   const strips = page?.strips ?? 40;
   const lines = read.map((l) => ({ ...l, staff: l.app ?? staffOfLine(page, l.lines, w, h) })).filter(isMusic)
     .sort((a, b) => middleAt(a.lines, w / 2) - middleAt(b.lines, w / 2));
@@ -222,10 +237,26 @@ export function mergeStrips(page, read, w, h, { addMissed = true } = {}) {
   const edge = CUT / Math.min(SIDE / w, LONG / h);
   const atEdge = lines.map((l) => Math.min(...l.lines.map((k) => k[0][0])) < edge);
   const whole = openingsHold(lines, atEdge);
-  const tokens = repaired(lines).map((t, i) => (atEdge[i] && !whole ? withoutOpening(t) : t));
-  const starts = carryLines(tokens);
+  // KEYS STAND WHERE THE CLEF IS CUT (option keepKeys). A refused page used to lose its edge lines' keys with their clefs,
+  // and every line then took C major from carryLines: a cut or a tight crop takes the clef, which stands at the staff's
+  // start, and leaves the signature, which stands two to four spaces further in.
+  let tokens = repaired(lines).map((t, i) => (atEdge[i] && !whole ? withoutOpening(t, { keepKey: !!ck.keepKeys }) : t));
+  if (ck.oneMark) tokens = oneMark(tokens.map((t, i) => ({ tokens: t, sure: lines[i].sure })));
+  if (ck.breaks) tokens = agreeAtBreaks(tokens.map((t, i) => ({ tokens: t, sure: lines[i].sure })), SURE_CLEF);
+  const starts = carryLines(tokens, ck.sureCarry ? { sure: lines.map((l) => l.sure), least: SURE_CLEF } : {});
+  // A SIGNATURE READ HALF-SURELY IS NOT NAMED UNDER (option unsureKey). The reader's wrong opening keys on clean pages are
+  // long signatures read short (seven flats as five), and it is never fully sure of them (0.78-0.87 on the bench's design
+  // pages, where 97% of its right ones are read at 0.9 or more): such a line keeps its heads and loses its names.
+  const unsure = tokens.map((t) => { const k = opening(t).key; return !!ck.unsureKey && !!k && t; });
+  unsure.forEach((t, i) => { if (t) unsure[i] = lines[i].sure[t.indexOf(opening(t).key)] < SURE_CLEF; });
   // NO LINE SAYS ITS CLEF, SO NOTHING WOULD BE NAMED: then the page the app read is worth more than one with its names off.
-  if (page && starts.every((x) => !x.clef)) return page;
+  // …UNLESS THE PAGE'S OPENINGS WERE REFUSED (option wipe): then the page was cut or cropped through its clefs, and the
+  // app's own reader, which reads the same remains, names it wrong (on the clef/key bench's pages cut 2.4 spaces in:
+  // 0% of lines right, 24% named wrong). Its heads stay, unnamed.
+  if (page && starts.every((x) => !x.clef)) {
+    if (!(ck.wipe && !whole && atEdge.some(Boolean))) return page;
+    return { ...page, staves: page.staves.map((s) => ({ ...s, named: true, clefChanges: [], heads: s.heads.map((x) => ({ ...x })) })), names: { refused: true } };
+  }
   const staves = (page?.staves ?? []).map((s) => ({ ...s, heads: s.heads.map((x) => ({ ...x })) }));
   const count = { notes: 0, paired: 0, added: 0, unnamed: 0, borrowed: 0, staves: 0, made: 0, moved: 0 };
   const added = [];
@@ -233,6 +264,7 @@ export function mergeStrips(page, read, w, h, { addMissed = true } = {}) {
     let si = line.staff;
     if (si < 0) { staves.push(madeStaff(line, w, h, strips)); si = staves.length - 1; count.made += 1; }
     const staff = staves[si];
+    if (unsure[i]) { count.unsure = (count.unsure ?? 0) + 1; return; }
     const { notes, bars } = notesOf(tokens[i], starts[i]);
     if (!notes.length) return;
     if (starts[i].from.length) count.borrowed += 1;
