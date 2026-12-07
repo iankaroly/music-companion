@@ -1101,6 +1101,9 @@ async function openImages(blobs, known = {}, key = null) {
         let go;
         const p = new Promise((r) => { go = r; });
         waits.set(index, { p, go });
+        // a decode already held in the cache (a page with no photograph resolves at once and is never decoded again) would
+        // never settle this wait: the peek above such a page stayed blank until the next turn (second review)
+        if (cache.has(index)) cache.get(index).then(() => settle(index), () => settle(index));
       }
       return waits.get(index).p;
     },
