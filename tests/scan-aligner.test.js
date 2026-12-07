@@ -376,6 +376,21 @@ describe('the scan aligner choice', () => {
     const a = scanClickOptionsFor(r, 'hybrid', 'path');
     expect(scanClickOptionsFor(r, 'hybrid', 'path+scraps')).not.toBe(a);
   });
+
+  // SLOW TRACK, wave 6: 'hybrid+jumps' is the hybrid with the path with jumps asked as well (scan-clicks.js `arbiter`); both
+  // halves get the slow take's band, and a stored choice of it is kept
+  it("'hybrid+jumps' asks both aligners, each with the band, and is a choice that can be stored", () => {
+    const recording = () => ({ extract: () => new Float32Array(100), duration: 1, sampleRate: RATE });
+    const { bandBeats } = SCAN_GAP_BY_PAIRING['path+scraps'];
+    const o = scanClickOptionsFor(recording(), 'hybrid+jumps', 'path+scraps');
+    expect(o).toMatchObject({ aligner: 'hybrid', hybrid: { repeats: true, bandBeats }, arbiter: { aligner: 'jumps', names: 'heard', jumps: { repeats: true, gap: { bandBeats } } } });
+    expect(scanClickOptionsFor(recording(), 'hybrid+jumps', 'path').arbiter).toEqual(SCAN_ALIGNERS['hybrid+jumps'].arbiter);
+    expect(scanClickOptionsFor(recording(), 'hybrid', 'path+scraps').arbiter).toBeUndefined();
+    const store = new Map();
+    const fake = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+    expect(saveScanAligner('hybrid+jumps', fake)).toBe('hybrid+jumps');
+    expect(loadScanAligner(fake)).toBe('hybrid+jumps');
+  });
 });
 
 describe('asked off the main thread with the audio (ui/scan-times.js)', () => {

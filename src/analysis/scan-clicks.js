@@ -41,6 +41,7 @@
 import { clickTimesOf, estimateOf } from './scan-sync.js';
 import { jumpClicks } from './jump-path.js';
 import { estimateOffset } from './align-score.js';
+import { frameEvidence } from './gap-path.js';
 
 // Printed columns as steps of time: a page gives no durations that can be trusted, so heads stacked in one column
 // are one moment and each new column is one step. The same rule tools/e2e-click.mjs measured with.
@@ -203,6 +204,7 @@ function unrolled({ spans, passes }) {
 
 /** @returns {Array<{start:number, estimated:boolean, times?:Array<{start:number, estimated:boolean}>}|null>} one per head; `times` where there are several */
 export function clicksOfPack({ heads, spans, passes, options }) {
+  if (options?.arbiter && options.aligner === 'hybrid' && options.audio?.samples) return arbitrated({ heads, spans, passes, options });
   if (options?.aligner === 'jumps' && options.audio?.samples) return jumpsOfPack({ heads, spans, passes, options });
   const out = heads.map(() => null);
   if (!spans.length) return out;
@@ -270,6 +272,113 @@ export function clicksOfPack({ heads, spans, passes, options }) {
     out[h] = { ...all[0], ...(all.length > 1 ? { times: all } : {}) };
   }
   return out;
+}
+
+// TWO ANSWERS, AND THE AUDIO SAYS WHICH (option `arbiter`, slow track, wave 6; off unless asked). The hybrid places a take
+// along the pairing's passes and between its anchors; the path with jumps finds its own passes from the audio. Where the
+// pairing went wrong (a slow take heard as scraps breaks one pass into pieces, or pins a run on a scrap of the same pitch
+// a bar away) the path is right and the hybrid is not; where the path lost the thread (photo-soft pages, take 2222) it is
+// the other way round. Design e2e, app reader, dumps of 7be8ebf: at x0.5 / rb0.5 one or the other is right on 85-87% of
+// sure heads where the hybrid alone has 79-80%. So both are asked (`arbiter`: the second aligner's options, { aligner:
+// 'jumps', ... }) and where they agree (within AGREE) nothing changes. Each run of heads in printed order on which they
+// disagree goes whole to the one whose times the audio bears out better (`arbitrate` below).
+const AGREE = 0.05;
+const ARB_REACH = 0.1;
+const ARB_THETA = 0.3;
+const ARB_NEAR = 0.8;
+const ARB_ROOM = 2;
+function arbitrated(pack) {
+  const { arbiter, ...own } = pack.options;
+  const mine = clicksOfPack({ ...pack, options: own });
+  const other = clicksOfPack({ ...pack, options: { ...own, ...arbiter } });
+  const shift = own.shift ?? 0;
+  const heardAt = new Map();
+  for (const s of pack.spans) if (Number.isFinite(s.midi)) (heardAt.get(s.headIndex) ?? heardAt.set(s.headIndex, new Set()).get(s.headIndex)).add(s.midi);
+  const taken = new Map();
+  (pack.passes ?? []).forEach((p, pass) => {
+    for (let at = p.from; at <= p.to; at += 1) { const m = takenAt(pack.passes, pass, at); if (m !== null && !taken.has(at)) taken.set(at, m); }
+  });
+  // the pitches each head may sound at: its name (or the one the pairing took it for), and a sound the pairing put on it
+  // within two semitones where the name is only an estimate
+  const pitchesOf = pack.heads.map((head, i) => {
+    const p = pitchOfHead(head, 'clef', shift, taken.get(i) ?? null);
+    if (!p) return [];
+    const all = new Set([p.midi]);
+    if (!Number.isFinite(head.midi)) for (const m of heardAt.get(i) ?? []) if (Math.abs(m - p.midi) <= 2) all.add(m);
+    return [...all];
+  });
+  const pitches = [...new Set(pitchesOf.flat())].sort((a, b) => a - b);
+  if (!pitches.length) return mine;
+  const evidence = own.evidenceOf?.(pitches) ?? frameEvidence(own.audio.samples, own.audio.sampleRate, pitches);
+  const { clicks, runs } = arbitrate({ mine, other, pitchesOf, evidence, pitches });
+  own.onStats?.({ arbiter: runs });
+  return clicks;
+}
+
+// `mine` and `other`: one answer per head ({ start, ... } or null) from two aligners; `pitchesOf[i]`: the pitches head i may
+// sound at ([] = none: it is left out); `evidence`: gap-path.js frameEvidence for `pitches`. Returns the answers with every
+// disputed run decided, and the runs: { from, to, mine, other, near, taken }.
+//   HOW A TIME IS WORTH: at the time, its pitch's evidence over the next ARB_REACH s above ARB_THETA, plus how much it rose
+//   from the frame that ends there (a note begins where its pitch rises); the best of the head's pitches. A head one of them
+//   gives no time counts nothing for that one. A run is worth the sum over its heads.
+//   NOT SOMEWHERE ELSE IN THE TAKE: the path with jumps also finds sounds of the right pitches in another passage, where they
+//   rise as well as anywhere (2222 photo-soft: hybrid 67.2 -> 54.9 with every better-sounding run taken; the path alone 25.4).
+//   So `other` takes a run only where at least ARB_NEAR of its times lie inside the stretch of take `mine` gives the run,
+//   widened each side by that stretch's own length and at least ARB_ROOM s: a run moved there, not taken from elsewhere.
+//   Rule chosen on design 2217/2219/2221 alone (per-run dumps, plain vector + photo-soft, x0.5, rb0.5): photo-soft +7 -> +43
+//   heads, vector -16 -> +1, slow 364 -> 318; on 2218/2220/2222: photo-soft -53 -> +10, vector 46 -> 25, slow 73 -> 75.
+export function arbitrate({ mine, other, pitchesOf, evidence: F, pitches, near = ARB_NEAR, room = ARB_ROOM }) {
+  const row = new Map(pitches.map((m, r) => [m, r]));
+  const reach = Math.max(1, Math.round(ARB_REACH / F.hop));
+  const whole = Math.ceil(F.frameSeconds / F.hop);
+  const mean = (r, a, b) => {
+    let sum = 0; let n = 0;
+    for (let f = Math.max(0, a); f < Math.min(F.frames, b); f++) { sum += F.ev[r][f]; n++; }
+    return n ? sum / n : 0;
+  };
+  const worth = (i, t) => {
+    if (!Number.isFinite(t)) return 0;
+    const f = Math.round(t / F.hop); // the frame whose window begins at t
+    let best = -Infinity;
+    for (const m of pitchesOf[i]) {
+      const r = row.get(m);
+      if (r === undefined) continue;
+      const after = mean(r, f, f + reach);
+      const before = mean(r, f - whole - reach, f - whole);
+      best = Math.max(best, after - ARB_THETA + Math.max(0, after - before));
+    }
+    return best === -Infinity ? 0 : best;
+  };
+  const timed = (c) => Number.isFinite(c?.start);
+  const same = (a, b) => (!timed(a) && !timed(b)) || (timed(a) && timed(b) && Math.abs(a.start - b.start) < AGREE);
+  const out = [...mine];
+  const runs = [];
+  const settle = (from, to) => {
+    let a = 0; let b = 0;
+    const own = []; const theirs = [];
+    for (let i = from; i < to; i++) {
+      if (!pitchesOf[i].length) continue;
+      a += worth(i, mine[i]?.start); b += worth(i, other[i]?.start);
+      if (timed(mine[i])) own.push(mine[i].start);
+      if (timed(other[i])) theirs.push(other[i].start);
+    }
+    let inside = 1;
+    if (own.length && theirs.length) {
+      const lo = Math.min(...own); const hi = Math.max(...own); const pad = Math.max(room, hi - lo);
+      inside = theirs.filter((t) => t >= lo - pad && t <= hi + pad).length / theirs.length;
+    }
+    const taken = b > a && inside >= near;
+    if (taken) for (let i = from; i < to; i++) if (pitchesOf[i].length) out[i] = other[i];
+    runs.push({ from, to, mine: a, other: b, near: inside, taken });
+  };
+  let from = -1;
+  for (let i = 0; i <= mine.length; i++) {
+    if (i < mine.length && !pitchesOf[i].length) continue; // a head with no pitch neither starts nor ends a run
+    const differ = i < mine.length && !same(mine[i], other[i]);
+    if (differ && from < 0) from = i;
+    else if (!differ && from >= 0) { settle(from, i); from = -1; }
+  }
+  return { clicks: out, runs };
 }
 
 /** The answer, here and now. A page asks through ui/scan-times.js, which does not hold up the hand. */

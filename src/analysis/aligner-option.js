@@ -131,6 +131,13 @@ export const SCAN_ALIGNERS = Object.freeze({
   hybrid: { aligner: 'hybrid', ...(SCAN_REPEATS ? { hybrid: { ...scanRepeats } } : {}) },
   jumps: { aligner: 'jumps', names: 'heard', ...(SCAN_REPEATS ? { jumps: { ...scanRepeats } } : {}) },
   'jumps+attack': { aligner: 'jumps', names: 'heard', jumps: { attack: true, ...scanRepeats } },
+  // BOTH, AND THE AUDIO SAYS WHICH (slow track, wave 6; scan-clicks.js `arbiter`): the hybrid, and the path with jumps asked
+  // as well; each run of heads on which they disagree goes to the one whose times sit on their notes' sounds, where the path
+  // moved that run and did not take it from another passage. Costs both aligners' CPU and one more frame-evidence pass.
+  'hybrid+jumps': {
+    aligner: 'hybrid', ...(SCAN_REPEATS ? { hybrid: { ...scanRepeats } } : {}),
+    arbiter: { aligner: 'jumps', names: 'heard', ...(SCAN_REPEATS ? { jumps: { ...scanRepeats } } : {}) },
+  },
 });
 // THE SCANNED-PAGE ALIGNER DEFAULT FOLLOWS THE READER THAT READ THE PAGES (wave 4, lead's decision after the strip reader
 // became the default reader). The rule, written before the tempo rows were read (~/data/sync-bench/wave4/scan-aligner/
@@ -204,9 +211,11 @@ export function saveScanAligner(id, storage = globalThis.localStorage) {
 export const SCAN_GAP_BY_PAIRING = Object.freeze({ 'path+scraps': Object.freeze({ bandBeats: 8 }) }); // 8 over 4: x0.5 photo hybrid 69.8 vs 68.4, plain within 0.3
 function withGap(chosen, gap) {
   if (!gap) return { ...chosen };
-  return chosen.aligner === 'jumps'
+  const out = chosen.aligner === 'jumps'
     ? { ...chosen, jumps: { ...(chosen.jumps ?? {}), gap: { ...(chosen.jumps?.gap ?? {}), ...gap } } }
     : { ...chosen, hybrid: { ...(chosen.hybrid ?? {}), ...gap } };
+  // the second aligner of 'hybrid+jumps' gets the same room
+  return chosen.arbiter ? { ...out, arbiter: withGap(chosen.arbiter, gap) } : out;
 }
 
 const extracted = new WeakMap();
