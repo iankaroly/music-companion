@@ -63,7 +63,7 @@ export function sliceShowing(slices, { page, y, x, staff }) {
  * The same music after the screens were cut again (a rotation, the whole-page button, a size change): the band that
  * holds the middle of the one that was showing. The NUMBER of the screen means nothing across a re-cut (24 halves become
  * 12 lines on a turn of the phone, 4 page-bands become 24 halves), and keeping it landed on another line or another page.
- * The same system and half where both views have systems; else the band holding the old band's middle (its first half);
+ * The same system and half where both views have systems; else the band holding the top of the old band (its first half);
  * else the first band of the same page.
  */
 export function sameScreen(slices, was) {
@@ -73,8 +73,11 @@ export function sameScreen(slices, was) {
       && (was.part === null || was.part === undefined || s.part === null || s.part === undefined || s.part === was.part));
     if (same >= 0) return same;
   }
-  const mid = was.rect.y + was.rect.h / 2;
-  const holds = sliceShowing(slices.map((s) => (s?.part === 1 ? null : s)), { page: was.page, y: mid });
+  // Near the TOP of the old band, not its middle (review 2026-12-06): from a whole page, Bigger cut at 0.42 and the
+  // middle (0.5) opened the lower band, skipping the page's top systems; whole page -> lines opened system 4 of 8.
+  // A tenth of the way in clears the few-percent overlap the new bands are grown by.
+  const near = was.rect.y + was.rect.h * 0.1;
+  const holds = sliceShowing(slices.map((s) => (s?.part === 1 ? null : s)), { page: was.page, y: near });
   return Math.max(0, holds);
 }
 

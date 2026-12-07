@@ -8083,6 +8083,7 @@ function followOnPaper(note, t) {
 
 function followTake() {
   unfollow?.();
+  handHasPage = false;   // a hand turn held the page of the follower being replaced; a reopened part follows again
   clearSounding();
   soundingMark = -1;
   unfollow = followPlayback((note, t) => {

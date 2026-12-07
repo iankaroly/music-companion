@@ -93,6 +93,17 @@ describe('a re-cut lands on the same music, not the same screen number', () => {
     expect(halves[to].part).toBe(0);
     expect(halves[to].system).toBeGreaterThanOrEqual(3);
   });
+  it('whole page -> Bigger (2 bands a page) opens the TOP band, not the one holding the page middle', () => {
+    const bands = cut({ target: 1280 / 800 });
+    const to = sameScreen(bands, { page: 1, rect: { y: 0, h: 1 } });
+    expect(bands[to].page).toBe(1);
+    expect(to).toBe(bands.findIndex((s) => s.page === 1));
+  });
+  it('whole page -> lines opens the first line of that page', () => {
+    const lines = cut({ target: 844 / 390, lines: true, halves: false });
+    const to = sameScreen(lines, { page: 1, rect: { y: 0, h: 1 } });
+    expect([lines[to].page, lines[to].system]).toEqual([1, 0]);
+  });
   it('12 lines -> 24 halves keeps the line, first half', () => {
     const lines = cut({ target: 844 / 390, lines: true, halves: false });
     const halves = cut({ target: 390 / 844, lines: true, halves: true });
