@@ -338,19 +338,36 @@ function arbitrated(pack) {
 // pairing runs ON past the end of the repeated stretch, onto the heads printed after it, and comes back late (design 2220
 // vector: the first pass runs on to head 104 where the take went back after head 85, and the second starts at head 16, so
 // heads 86-104 were given the second time through's opening and heads 0-15 no time at all; 2222 photo the same, 72 heads
-// on and 121 back). Weighed by first times, the path's answer there (heads 0-15 at 0.6-8.7 s, where the hybrid has
-// nothing, then 49.6-58.0 s) is "somewhere else" from the hybrid's stretch and is not taken.
+// on and 121 back), or jumps over a stretch and leaves it unplaced (2219 photo: 168 -> 221, 40-51 s with no head). Weighed
+// by first times, the path's answer there (2220: heads 0-15 at 0.6-8.7 s, where the hybrid has nothing) is "somewhere else"
+// from the hybrid's stretch and is not taken; on shapes pages the hybrid's later times through were right 80.6 % (vector)
+// against 86.4 % for the first, and that gap is the arbiter's.
 // Here every time through of every head is an EVENT on the take's timeline. Events both answers give (same head, within
 // AGREE) are agreed; between two agreed events each answer says which heads begin when, and the stretch of take between
-// them is the same audio for both, so there is no other passage to come from. Each answer is worth what its heads explain
-// of that audio: frame by frame the head(s) it has sounding, their own pitch's evidence over ARB_THETA (`fill`), plus how
-// much each of its notes rises where it begins (`rise`, as `arbitrate`'s worth). The path's events replace the hybrid's in
-// a stretch where it is worth more by `margin` (per frame of the stretch), and never where that leaves a head of the
-// hybrid's with no time at all that the path gives none (as `arbitrate`: a time is not traded for none).
-// `room` (heads; null = off): the path's heads in a stretch must be printed within `room` of the agreed heads either side of
-// it, or between them (a look-alike passage elsewhere on the page sounds as well as the right one).
+// them is the same audio for both. The path's events replace the hybrid's in a stretch where they are worth more by `least`
+// (score 'events': the sum over its notes in the stretch of `arbitrate`'s worth, the note's pitch's evidence just after it
+// begins over ARB_THETA plus how much it rose there), and never
+//   - where that leaves a head of the hybrid's with no time at all that the path gives none (a time is not traded for none);
+//   - where a head of the path's there is printed more than `room` heads from the agreed heads either side (and not between
+//     them): a look-alike passage elsewhere on the page sounds as well as the right one;
+// and inside a stretch taken, a head whose notes from the path there are not each worth `each` keeps the hybrid's (the path
+// a note or two off inside a run it otherwise has right).
+// MEASURED (design e2e 2217-2222, shapes reader, plain takes, five page kinds; per playing = each time through scored on its
+// own; ~/data/sync-bench/wave7/laterplay/REPORT.md): chosen on the fit half 2217/2219/2221.
+//   score 'fill' (frame by frame the head(s) each answer has sounding, their evidence over ARB_THETA): check half pp -1.79,
+//     any-playing -4.56 (resonance: a held or bunched run fills the frames as well as the right notes); with room 40 +0.51.
+//   'events', room 40: fit +0.89, check +2.36, but photo pages' first times within 100 ms -0.46 (a head whose hybrid time
+//     was its right LATER playing given a wrong first one); + each 0: fit +0.85, check +2.11, photo w100 -0.13 (each 0.2:
+//     +0.87 / +1.95; -0.15: +0.84 / +2.26; a tie on the fit half, 0 is the sign of the arbiter's own worth). room 20: worse
+//     (check +0.22 with fill), room 60 = 40. 'heard' (a note worth 1 where the segmenter heard its pitch begin within `near`)
+//     and 'heard+events': not better (check +1.41 / +2.02, fit +0.94 / +1.05). 'same' (the hybrid's time kept where the path
+//     has the same head within 0.15 / 0.3 s) and `alone` (a stretch the hybrid left empty taken only where the path's notes
+//     average this worth): no better on either half.
 const TIME_GROUP = 0.03;
-export function arbitrateTime({ clicks, other, pitchesOf, evidence: F, pitches, margin = 0.02, rise = 0, room = null, theta = ARB_THETA, score = 'fill', least = 0.3, heard = null, near = 0.08, same = 0, alone = null }) {
+export function arbitrateTime({
+  clicks, other, pitchesOf, evidence: F, pitches, score = 'events', least = 0.3, room = 40, each = 0,
+  margin = 0.02, rise = 0, theta = ARB_THETA, heard = null, near = 0.08, same = 0, alone = null,
+}) {
   const row = new Map(pitches.map((m, r) => [m, r]));
   const timed = (c) => Number.isFinite(c?.start);
   const timesOf = (c) => (c?.times?.length ? c.times : timed(c) ? [c] : []).filter(timed);
@@ -395,6 +412,7 @@ export function arbitrateTime({ clicks, other, pitchesOf, evidence: F, pitches, 
     }
     return s + rise * reach * list.reduce((sum, e) => sum + risen(e), 0);
   };
+  const ownWorth = (e) => { const f = Math.round(e.t / F.hop); return mean(e.i, f, f + reach) - theta + risen(e); };
   const how = new Set(String(score).split('+'));
   const sounds = (heard ?? []).filter((n) => Number.isFinite(n?.start) && Number.isFinite(n?.midi));
   const take = new Set();
@@ -410,7 +428,7 @@ export function arbitrateTime({ clicks, other, pitchesOf, evidence: F, pitches, 
     const start = left ? anchors.filter((x) => Math.abs(x.t - left.t) < TIME_GROUP).map((x) => x.i) : [];
     // 'events': each answer worth the sum over its own notes in the stretch of `arbitrate`'s worth (its pitch's evidence
     // just after it begins, over ARB_THETA, and how much it rose there), taken by `least` more
-    const own = (e) => { const f = Math.round(e.t / F.hop); return mean(e.i, f, f + reach) - theta + risen(e); };
+    const own = ownWorth;
     // 'heard' (+'events'): a note is worth 1 where the segmenter heard a sound of its pitch begin within `near` of it
     const met = (e) => (sounds.some((n) => Math.abs(n.start - e.t) <= near && pitchesOf[e.i].includes(n.midi)) ? 1 : 0);
     const by = (list) => list.reduce((x, e) => x + (how.has('heard') ? met(e) : 0) + (how.has('events') ? own(e) : 0), 0);
@@ -444,7 +462,14 @@ export function arbitrateTime({ clicks, other, pitchesOf, evidence: F, pitches, 
   // `same` (s): in a stretch taken, a time of the path's that the hybrid has for the same head within `same` is the same
   // playing placed a little apart, and the hybrid's stays (its times sit closer on the note: within 100 ms fell where the
   // path's replaced them)
-  const twin = (e, list) => same > 0 && list.some((x) => x.i === e.i && !x.agreed && Math.abs(x.t - e.t) <= same && stretchOf(x.t) === stretchOf(e.t));
+  const twin0 = (e, list) => same > 0 && list.some((x) => x.i === e.i && !x.agreed && Math.abs(x.t - e.t) <= same && stretchOf(x.t) === stretchOf(e.t));
+  // `each` (worth): in a stretch taken, a head whose own notes from the path there are not each worth this much (its pitch
+  // not sounding where the path put it: the path a note or two off in a run it otherwise has right) keeps the hybrid's
+  const weak = new Set();
+  if (each !== null) {
+    for (const b of B) if (!b.agreed && take.has(stretchOf(b.t)) && ownWorth(b) < each) weak.add(`${b.i}|${stretchOf(b.t)}`);
+  }
+  const twin = (e, list) => weak.has(`${e.i}|${stretchOf(e.t)}`) || twin0(e, list);
   for (const a of A) { if (!a.agreed && take.has(stretchOf(a.t)) && !twin(a, B)) changed.add(a.i); else put(a.i, a.obj); }
   for (const b of B) {
     if (b.agreed || !take.has(stretchOf(b.t)) || twin(b, A)) continue;

@@ -1,6 +1,7 @@
 // EVERY TIME THROUGH ON THE TAKE'S OWN TIMELINE (scan-clicks.js `arbitrateTime`, option `arbiter.time`; laterplay track, wave 7).
 import { describe, it, expect } from 'vitest';
 import { arbitrateTime } from '../src/analysis/scan-clicks.js';
+import { SCAN_ALIGNERS, SCAN_ARBITER_TIME } from '../src/analysis/aligner-option.js';
 
 const HOP = 0.0116;
 const FRAME = 0.186;
@@ -73,10 +74,25 @@ describe('arbitrateTime (scan-clicks.js): the stretch of take between agreed tim
     expect(arbitrateTime({ clicks: mine, other: RIGHT, pitchesOf, evidence: F, pitches: PITCHES, room: 0 }).clicks).toEqual(mine);
   });
 
+  it('`each`: inside a stretch taken, a head whose note from the path does not sound there keeps the hybrid\'s', () => {
+    const mine = [head(0.2), head(1.0), head(1.5, 4.0), head(2.0, 4.5), head(3.0, 5.0), head(3.5, 5.5)];
+    // the path has the repeat, but head 1's second time at 3.2 s, where 57 sounds and 60 does not
+    const other = [head(0.2, 3.0), head(1.0, 3.2), ...RIGHT.slice(2)];
+    const { clicks } = arbitrateTime({ clicks: mine, other, pitchesOf, evidence: F, pitches: PITCHES });
+    expect(clicks.map(starts)).toEqual([[0.2, 3.0], [1.0], [1.5, 4.0], [2.0, 4.5], [5.0], [5.5]]);
+    // with `each` off the whole stretch is the path's
+    expect(arbitrateTime({ clicks: mine, other, pitchesOf, evidence: F, pitches: PITCHES, each: null }).clicks.map(starts)[1]).toEqual([1.0, 3.2]);
+  });
+
   it('a head with no pitch is left as it is', () => {
     const mine = [head(0.2), head(1.0), head(1.5, 4.0), head(2.0, 4.5), head(3.0, 5.0), head(3.5, 5.5), head(2.2)];
     const other = [...RIGHT, head(9)];
     const { clicks } = arbitrateTime({ clicks: mine, other, pitchesOf: [...pitchesOf, []], evidence: F, pitches: PITCHES });
     expect(clicks[6]).toBe(mine[6]);
+  });
+
+  it('is off in the app unless switched on (aligner-option.js SCAN_ARBITER_TIME)', () => {
+    expect(SCAN_ARBITER_TIME).toBe(false);
+    expect(SCAN_ALIGNERS['hybrid+jumps'].arbiter.time).toBeUndefined();
   });
 });
