@@ -321,7 +321,7 @@ function arbitrated(pack) {
   own.onStats?.({ arbiter: runs });
   if (!playings) return clicks;
   const how = String(playings).split('+');
-  const later = arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open: how.includes('open'), both: how.includes('both') });
+  const later = arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open: how.includes('open'), both: how.includes('both'), ...(how.includes('free') ? { near: 0 } : {}) });
   own.onStats?.({ arbiterLater: later.runs });
   return later.clicks;
 }
@@ -336,11 +336,16 @@ function arbitrated(pack) {
 // from both answers, over the heads whose answer is still the hybrid's (a head handed whole to the path has the path's
 // times already). A head the hybrid gives no k-th time and the path does is a run `mine` gives no time: held to the stretch
 // between the nearest heads both agree on, as there; `open` takes such a run on the audio alone where no head agrees.
+// MEASURED (plain shapes pages, five kinds, per playing; ~/data/sync-bench/wave7/playings/REPORT.md): true +0.71 points
+// (fit half 2217/2219/2221 +0.61, check half +0.82); 'open' +0.78 but 194 more times given for playings that never were;
+// 'both' +0.33 and 'both+open' +0.40 (weighing the path's heads the other way round loses more than it finds); 'free'
+// (near 0, which is 'open' as well) +0.95, fit half +0.59, with 275 more such times. Chosen on the fit half: true.
 // What it never does: move a head's first time (the press, the ring and its colour are the first time's), put two times of
 // one head within AGREE of each other, or take a time away.
 // `both`: a head the first-time rule handed whole to the path is weighed the other way round (its later times are the
 // path's, and the hybrid's are the second opinion): taking a run on its first times took the path's later times with it.
-export function arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open = false, both = false }) {
+// `near` (default arbitrate's ARB_NEAR): how much of the path's run must lie in the hybrid's own stretch for it ('free': 0).
+export function arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open = false, both = false, near = ARB_NEAR }) {
   const timed = (c) => Number.isFinite(c?.start);
   const sorted = (c) => (c?.times?.length ? [...c.times] : timed(c) ? [{ start: c.start, estimated: !!c.estimated }] : [])
     .filter(timed).sort((a, b) => a.start - b.start);
@@ -358,7 +363,7 @@ export function arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitch
   for (let k = 1; k < most; k++) {
     const a = now.map((t, i) => (t ? (ownAt[i][k] ?? null) : null));
     const b = now.map((t, i) => (t ? (altAt[i][k] ?? null) : null));
-    const r = arbitrate({ mine: a, other: b, pitchesOf, evidence, pitches, open });
+    const r = arbitrate({ mine: a, other: b, pitchesOf, evidence, pitches, open, near });
     for (const run of r.runs) runs.push({ k, ...run });
     r.clicks.forEach((c, i) => {
       if (!now[i] || !timed(c) || c === a[i]) return;

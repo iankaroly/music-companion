@@ -1,6 +1,7 @@
 // EVERY TIME THROUGH, NOT ONLY THE FIRST (scan-clicks.js `arbitrateLater`, option `arbiter.playings`; playings track, wave 7).
 import { describe, it, expect } from 'vitest';
 import { arbitrateLater, clicksOfPack } from '../src/analysis/scan-clicks.js';
+import { SCAN_ALIGNERS, SCAN_ARBITER_PLAYINGS } from '../src/analysis/aligner-option.js';
 
 const HOP = 0.0116;
 const FRAME = 0.186;
@@ -101,5 +102,10 @@ describe('arbitrateLater (scan-clicks.js): the later times through are weighed a
     const arb = clicksOfPack({ heads, spans, options: { ...own, arbiter: { aligner: 'jumps', names: 'heard' } } });
     const asked = clicksOfPack({ heads, spans, options: { ...own, arbiter: { aligner: 'jumps', names: 'heard', playings: true } } });
     expect(asked).toEqual(arb); // played once: nothing later to weigh
+  });
+
+  it('is off in the app until the rule says otherwise: the shapes default asks the arbiter for first times only', () => {
+    expect(SCAN_ARBITER_PLAYINGS).toBe(false);
+    expect(SCAN_ALIGNERS['hybrid+jumps'].arbiter.playings).toBeUndefined();
   });
 });
