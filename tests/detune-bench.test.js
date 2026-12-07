@@ -50,3 +50,45 @@ describe('detune bench', () => {
     for (const [name, fam] of Object.entries(want)) expect(profileFor(name)).toBe(fam);
   });
 });
+
+// wave 6 keepcolour: the bench says WHY a note has no colour, and can shift a note's whole slot
+import { reasonOf, cellOf, lostReasons, slotEnd, SLOT_MAX } from '../tools/detune-bench.mjs';
+import { judgeNote } from '../src/analysis/note-verdict.js';
+
+describe('detune bench: reasons and slots', () => {
+  it('names the gate of judgeNote that refused a note', () => {
+    const sound = { start: 1, end: 1.02, midi: 60, cents: 3 };
+    const v = judgeNote({ printed: 60, press: { sound, sure: true }, feature: { iqr: 5, second: 0, over: 0 }, stretch: 1 });
+    expect(reasonOf(v, { start: 1 })).toBe('short');
+    const guess = judgeNote({ printed: 60, press: { sound: { ...sound, end: 2 }, sure: false } });
+    expect(reasonOf(guess, { start: 1.5, estimated: true })).toBe('place');
+    const ok = judgeNote({ printed: 60, press: { sound: { ...sound, end: 2 }, sure: true }, feature: { iqr: 5, second: 0, over: 0 }, stretch: 1, goodWithin: 8 });
+    expect(reasonOf(ok, { start: 1 })).toBe('ok');
+    expect(reasonOf({ kind: 'wrong' }, { start: 1 })).toBe('wrong');
+    expect(reasonOf({ kind: 'none' }, null)).toBe('noclick');
+    expect(reasonOf({ kind: 'none' }, { start: 3, estimated: true })).toBe('est');
+    expect(reasonOf({ kind: 'none' }, { start: 3, estimated: false })).toBe('nosound');
+    expect(cellOf(ok, { start: 1, estimated: false })).toEqual(['good', 3, 'ok', 1000, 1000, 0, 60]);
+    expect(cellOf(undefined, null)).toBe(null);
+  });
+
+  it('counts lost colours by the reason of the shifted verdict', () => {
+    const x = { rounds: [[[0, 20], [2, -20]]], got: { old: [
+      [['good', 1, 'ok', 100], ['sharp', 9, 'ok', 200], ['flat', -9, 'ok', 300]],
+      [['grey', 21, 'length', 100], ['grey', 9, 'place', 260], ['flat', -29, 'ok', 300]],
+    ] } };
+    const L = lostReasons([x], 'old');
+    expect(L.col0).toBe(2);
+    expect(L.lost).toBe(1);
+    expect(L.by.get('length')).toEqual({ n: 1, moved: 0 });
+    expect(L.nbLost).toBe(1);
+    expect(L.nb.get('place')).toBe(1);
+  });
+
+  it('a slot runs from the label to the next onset, never into another label, at most SLOT_MAX on', () => {
+    expect(slotEnd({ start: 1, end: 1.5 }, [0, 1, 1.7])).toBe(1.7);
+    expect(slotEnd({ start: 1, end: 1.5 }, [0, 1, 1.45, 1.7])).toBe(1.5);
+    expect(slotEnd({ start: 1, end: 1.5 }, [0, 1])).toBe(1.5 + SLOT_MAX);
+    expect(slotEnd({ start: 1, end: 1.5 }, [0, 1, 9], 2)).toBe(2);
+  });
+});

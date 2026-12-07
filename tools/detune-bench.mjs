@@ -12,6 +12,7 @@
 //   --rounds 3   --shifts -30,-20,-12,-6,6,12,20,30   --cond vector (scan page kind, any of vector,raster,photo-soft,photo)
 //   --cache <dir>  the shifted copies (default <dir of --out>/detune-cache; `none` = shift again)   --ramp 0.01 (s)
 //   --jumps-a4     DIAGNOSTIC, not the app: the path with jumps (route jar) is also handed the take's A4
+//   --window label|slot  the span a shift covers: the note's label window (default), or on to the next label's onset (keepcolour)
 //   --no-null      leave out the null control (round 0's notes through the shifter at ratio 1: resynthesis alone)
 //
 // THE TAKES (design split only; there is no switch for anything else): MusicNet cello 2217-2222 (Bach suite 3, the scan
@@ -92,7 +93,7 @@ const profileFor = (name) => (INSTRUMENTS.find((f) => wordsOf(f).includes(name))
 export { profileFor };
 
 // --- the take as main.js hears it (feed + finishRecording: both segmenters, in the order they are collected) ------------
-function hear(samples, sr, a4) {
+export function hear(samples, sr, a4) {
   const analyzer = new Analyzer(sr, { dual: true, hopSize: 512 });
   const main = new NoteSegmenter({ a4, ...segmentation() });
   const second = new NoteSegmenter({ a4, ...segmentation(), minDuration: 0.12 });
@@ -115,16 +116,17 @@ function hear(samples, sr, a4) {
 const tuningOf = (audio) => ({ a2: false, cents: true, audio }); // tuning-option.js 'cents', read whole
 // `jumpsA4` (--jumps-a4, a DIAGNOSTIC, not the app): the path with jumps also told the take's A4. The app hands it none
 // (aligner-option.js clickOptionsFor), so it listens at its default 440 whatever A4 the player set.
-function notationRoute(id, { notes, readings }, score, audio, family, a4, { jumpsA4 = false } = {}) {
+export function notationRoute(id, { notes, readings }, score, audio, family, a4, { jumpsA4 = false } = {}) {
   const aligned = alignScore(notes, score, { nearMiss: false });
   const chosen = ALIGNERS[id];
   const options = chosen ? { ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps, ...(jumpsA4 ? { a4 } : {}) } } : {}), audio } : null;
   const everySound = [...new Set([...(aligned?.attempts ?? []).map((a) => a?.played), ...(aligned?.extras ?? [])])]
     .filter((n) => Number.isFinite(n?.start)).sort((a, b) => a.start - b.start);
   const clicks = clicksFromAlignment(aligned.attempts, options ? { ...options, ...(options.aligner === 'jumps' ? { heard: everySound } : {}) } : undefined);
-  return notationVerdicts({ attempts: aligned.attempts, clicks, heard: everySound, readings, a4, nearMiss: false, family, goodWithin: GOOD, tuning: tuningOf(audio) });
+  const vm = notationVerdicts({ attempts: aligned.attempts, clicks, heard: everySound, readings, a4, nearMiss: false, family, goodWithin: GOOD, tuning: tuningOf(audio) });
+  return { vm, clickOf: (id) => clicks.get(id) ?? null };
 }
-function scanRoute(route, { notes, readings }, layout, audio, family, a4) {
+export function scanRoute(route, { notes, readings }, layout, audio, family, a4) {
   const { choice } = SCAN[route];
   const heads = headsOf(layout);
   const played = notes;
@@ -133,7 +135,34 @@ function scanRoute(route, { notes, readings }, layout, audio, family, a4) {
   const recording = { duration: audio.samples.length / audio.sampleRate, sampleRate: audio.sampleRate, extract: () => audio.samples };
   const options = scanClickOptionsFor(recording, choice, 'path+scraps');
   const clicks = scanClicks({ heads, bridge, pairing, options: { ...options, heard: played } });
-  return scanVerdicts({ heads, marks: pairing.marks, clicks, played, readings, a4, family, octaveShift: pairing.octaveShift ?? 0, goodWithin: GOOD, tuning: tuningOf(audio) });
+  const vm = scanVerdicts({ heads, marks: pairing.marks, clicks, played, readings, a4, family, octaveShift: pairing.octaveShift ?? 0, goodWithin: GOOD, tuning: tuningOf(audio) });
+  return { vm, clickOf: (i) => clicks?.[i] ?? null };
+}
+
+// WHY A NOTE HAS THE VERDICT IT HAS (wave 6 keepcolour): note-verdict.js judgeNote's first gate that refused it, as a short code.
+//   coloured: 'ok' (the frames' reading) or 'ok2' (the second opinion, note-cents)
+//   grey:     'name' (name a guess), 'place' (the press is a guess), 'lowbrass', 'short', 'alone', 'unsteady', 'length' (stretch)
+//   'wrong' | 'near' | 'octave': the press's sound is at another pitch
+//   none:     'noclick' (the route gave the note no time), 'est' (a guessed time inside no sound the pairing gave it),
+//             'nosound' (a solid time that is no heard note's start and inside none)
+const WHY = new Map([
+  ['the name on the page is a guess', 'name'], ['its place in the recording is a guess', 'place'], ['low brass cannot be read to the cent', 'lowbrass'],
+  ['too short to read', 'short'], ['another note sounded with it', 'alone'], ['its pitch was not steady enough to read', 'unsteady'],
+  ['heard longer or shorter than written', 'length'],
+]);
+export function reasonOf(v, click) {
+  if (!v) return null;
+  if (v.kind === 'good' || v.kind === 'sharp' || v.kind === 'flat') return v.source === 'note-cents' ? 'ok2' : 'ok';
+  if (v.kind === 'grey') return WHY.get(v.why) ?? `grey:${v.why}`;
+  if (v.kind === 'none') return !Number.isFinite(click?.start) ? 'noclick' : click.estimated ? 'est' : 'nosound';
+  return v.kind;
+}
+// One verdict as stored: [kind, cents, reason, sound start ms, press time ms, press a guess 0/1, sound midi]
+const ms = (t) => (Number.isFinite(t) ? Math.round(t * 1000) : null);
+export function cellOf(v, click) {
+  if (v === undefined) return null;
+  return [v?.kind ?? 'none', Number.isFinite(v?.cents) ? Math.round(v.cents * 100) / 100 : null, reasonOf(v ?? { kind: 'none' }, click),
+    ms(v?.sound?.start), ms(click?.start), click ? (click.estimated ? 1 : 0) : null, Number.isFinite(v?.sound?.midi) ? v.sound.midi : null];
 }
 
 // which detected head each printed head is: nearest within TAP staff spaces, one to one (tools/e2e-gaps.mjs `match`)
@@ -176,8 +205,18 @@ export function scanMaps(rec, rows, cond) {
   return { routes: out, tiOfRow };
 }
 
+// The end of a note's slot (--window slot): the next label onset after its own start, never past SLOT_MAX after its label's end
+// nor past the take, never before its label's end. `onsets` sorted. A slot never reaches into another note's label: a note that
+// begins inside this one's label (a label overlap) keeps the label window.
+export const SLOT_MAX = 1.0;
+export function slotEnd(row, onsets, duration = Infinity) {
+  let next = Infinity;
+  for (const t of onsets) if (t > row.start + 1e-4) { next = t; break; }
+  return Math.max(row.end, Math.min(next, row.end + SLOT_MAX, duration));
+}
+
 // --- one take -----------------------------------------------------------------------------------------------------------
-function copiesFor(item, samples, sr, shifts, cacheDir) {
+export function copiesFor(item, samples, sr, shifts, cacheDir) {
   const st = statSync(item.wav);
   const copies = new Map();
   let rbSeconds = 0;
@@ -231,20 +270,29 @@ function runItem(job) {
   const { copies, rbSeconds } = copiesFor(item, samples, sr, [...new Set([...rounds.flat(), ...(nullPick ?? [])].map((p) => p.cents))].sort((a, b) => a - b), job.cache);
 
   // one pass as recorded, then one per round (spliced when it is heard, so one spliced take is held at a time)
-  const passes = [{ round: -1, samples: () => samples }, ...rounds.map((pick, r) => ({ round: r, samples: () => splice(samples, sr, pick.map((p) => ({ ...clean[p.index], cents: p.cents })), copies, { ramp: job.ramp }) }))];
+  // THE SPAN A SHIFT COVERS (--window): 'label' (default, as wave 6) the note's true label window; 'slot' from its label start to
+  // the next label's start (any note of the take), at most SLOT_MAX past its own end. wave 6 keepcolour: a label ends where the
+  // annotation stops, but the note rings on to the next onset, and the app reads a note up to the next onset (note-pitch.js
+  // noteCents: [start, nextStart]); with 'label' that ring stays at the recorded pitch, so the note the app reads is two pitches.
+  const onsets = item.truth.map((t) => t.start).filter(Number.isFinite).sort((a, b) => a - b);
+  const spanOf = (r) => (job.window === 'slot' ? { start: r.start, end: slotEnd(r, onsets, samples.length / sr) } : { start: r.start, end: r.end });
+  const passes = [{ round: -1, samples: () => samples }, ...rounds.map((pick, r) => ({ round: r, samples: () => splice(samples, sr, pick.map((p) => ({ ...spanOf(clean[p.index]), cents: p.cents })), copies, { ramp: job.ramp }) }))];
   // per route, per pass: for each clean row [kind, cents] (null: no verdict for that note on this route)
   const got = {};
   for (const route of routes) got[route] = [];
-  if (nullPick) passes.push({ round: 'null', samples: () => splice(samples, sr, nullPick.map((p) => ({ ...clean[p.index], cents: 0 })), copies, { ramp: job.ramp }) });
+  if (nullPick) passes.push({ round: 'null', samples: () => splice(samples, sr, nullPick.map((p) => ({ ...spanOf(clean[p.index]), cents: 0 })), copies, { ramp: job.ramp }) });
   for (const pass of passes) {
     const take = pass.samples();
     const audio = { samples: take, sampleRate: sr };
     const heard = hear(take, sr, a4);
     for (const route of routes) {
-      let at;
-      if (NOTATION[route]) { const vm = notationRoute(NOTATION[route], heard, score, audio, profile, a4, { jumpsA4: job.jumpsA4 }); at = clean.map((r) => vm.get(r.id)); }
-      else { const vm = scanRoute(route, heard, scan[route].layout, audio, profile, a4); at = clean.map((r, i) => (scan[route].di[i] === null ? undefined : vm.get(scan[route].di[i]))); }
-      got[route].push(at.map((v) => (v === undefined ? null : [v?.kind ?? 'none', Number.isFinite(v?.cents) ? Math.round(v.cents * 100) / 100 : null])));
+      if (NOTATION[route]) {
+        const { vm, clickOf } = notationRoute(NOTATION[route], heard, score, audio, profile, a4, { jumpsA4: job.jumpsA4 });
+        got[route].push(clean.map((r) => (vm.has(r.id) ? cellOf(vm.get(r.id), clickOf(r.id)) : null)));
+      } else {
+        const { vm, clickOf } = scanRoute(route, heard, scan[route].layout, audio, profile, a4);
+        got[route].push(clean.map((r, i) => { const di = scan[route].di[i]; return di === null || !vm.has(di) ? null : cellOf(vm.get(di), clickOf(di)); }));
+      }
     }
   }
   const cpu = process.threadCpuUsage(t0);
@@ -293,9 +341,45 @@ export function tables(results, shifts) {
       }
     }
   }
+  // WHY THE LOST COLOURS WENT (wave 6 keepcolour): shifted notes coloured as recorded and not once shifted, by the reason of
+  // the shifted verdict (reasonOf); 'moved' = the press's sound starts more than 20 ms from where it did as recorded
+  for (const route of routes) {
+    const L = lostReasons(results.filter((x) => x.got[route]), route);
+    if (!L.lost) continue;
+    say(`  ${route}: colours lost when shifted ${L.lost} of ${L.col0} (${f1(pct(L.lost, L.col0))} %) — reason: n (moved / same sound) | neighbours lost ${L.nbLost}: reason n`);
+    const keys = [...new Set([...L.by.keys(), ...L.nb.keys()])].sort((a, b) => (L.by.get(b)?.n ?? 0) - (L.by.get(a)?.n ?? 0));
+    for (const k of keys) { const b = L.by.get(k) ?? { n: 0, moved: 0 }; say(`    ${String(k).padEnd(10)} ${String(b.n).padStart(6)} (${f1(pct(b.n, L.lost)).padStart(5)} %)  moved ${String(b.moved).padStart(5)} / same ${String(b.n - b.moved).padStart(5)}   | neighbours ${String(L.nb.get(k) ?? 0).padStart(5)}`); }
+  }
   const cpu = results.reduce((a, x) => a + x.cpuSeconds, 0); const min = results.reduce((a, x) => a + x.seconds * x.passes, 0) / 60;
   say(`\nCPU (node thread, this machine, busy or not): ${f1(cpu)} s for ${f1(min)} min of audio heard (${results.length} takes x ${results[0]?.passes ?? '-'} hearings) = ${f2(cpu / min)} s per minute heard (all routes); rubberband ${f1(results.reduce((a, x) => a + x.rubberbandWallSeconds, 0))} s wall (0 when the copies were cached)`);
   return lines.join('\n');
+}
+
+export function lostReasons(res, route) {
+  const L = { col0: 0, lost: 0, by: new Map(), nb: new Map(), nbLost: 0 };
+  const col = (v) => !!v && COLOURED.has(v[0]) && Number.isFinite(v[1]);
+  const why = (v) => (v.length > 2 ? v[2] : `kind:${v[0]}`);
+  for (const x of res) {
+    const base = x.got[route][0];
+    x.rounds.forEach((pick, r) => {
+      const now = x.got[route][r + 1];
+      const shifted = new Set(pick.map(([i]) => i));
+      for (const [i] of pick) {
+        if (!base[i] || !now[i] || !col(base[i])) continue;
+        L.col0 += 1;
+        if (col(now[i])) continue;
+        L.lost += 1;
+        const k = why(now[i]);
+        const b = L.by.get(k) ?? L.by.set(k, { n: 0, moved: 0 }).get(k);
+        b.n += 1;
+        if (!(Number.isFinite(now[i][3]) && Number.isFinite(base[i][3]) && Math.abs(now[i][3] - base[i][3]) <= 20)) b.moved += 1;
+      }
+      const nbs = new Set();
+      for (const [i] of pick) for (const j of [i - 1, i + 1]) if (j >= 0 && j < base.length && !shifted.has(j)) nbs.add(j);
+      for (const j of nbs) if (base[j] && now[j] && col(base[j]) && !col(now[j])) { L.nbLost += 1; const k = why(now[j]); L.nb.set(k, (L.nb.get(k) ?? 0) + 1); }
+    });
+  }
+  return L;
 }
 
 function summarizeNull(res, route) {
@@ -411,8 +495,9 @@ function jobsOf() {
   const jobs = [];
   const base = {
     routes: flag('routes', ALL_ROUTES.join(',')).split(','), rounds: Number(flag('rounds', 3)),
-    shifts: flag('shifts', '-30,-20,-12,-6,6,12,20,30').split(',').map(Number), cond: flag('cond', 'vector'), ramp: Number(flag('ramp', 0.01)), null: !has('no-null'), jumpsA4: has('jumps-a4'),
+    shifts: flag('shifts', '-30,-20,-12,-6,6,12,20,30').split(',').map(Number), cond: flag('cond', 'vector'), ramp: Number(flag('ramp', 0.01)), null: !has('no-null'), jumpsA4: has('jumps-a4'), window: flag('window', 'label'),
   };
+  if (!['label', 'slot'].includes(base.window)) throw new Error('--window: label or slot');
   for (const r of base.routes) if (!ALL_ROUTES.includes(r)) throw new Error(`--routes: one of ${ALL_ROUTES.join(', ')}`);
   if (base.shifts.some((c) => !Number.isFinite(c) || c === 0 || Math.abs(c) >= 50)) throw new Error('--shifts: non-zero, under 50 c');
   if (sets.includes('cello')) for (const rec of CELLO) jobs.push({ ...base, path: join(BENCH, 'design/mn-plain', `mn-plain-${rec}.json`), cello: true, rec });
