@@ -242,13 +242,18 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
   // start, and leaves the signature, which stands two to four spaces further in.
   let tokens = repaired(lines).map((t, i) => (atEdge[i] && !whole ? withoutOpening(t, { keepKey: !!ck.keepKeys }) : t));
   if (ck.oneMark) tokens = oneMark(tokens.map((t, i) => ({ tokens: t, sure: lines[i].sure })));
-  if (ck.breaks) tokens = agreeAtBreaks(tokens.map((t, i) => ({ tokens: t, sure: lines[i].sure })), SURE_CLEF);
-  const starts = carryLines(tokens, ck.sureCarry ? { sure: lines.map((l) => l.sure), least: SURE_CLEF } : {});
+  // how sure the reader was of each token, as settled here (a token copied across a line break keeps its own sureness)
+  let sures = lines.map((l) => l.sure);
+  if (ck.breaks) {
+    const agreed = agreeAtBreaks(tokens.map((t, i) => ({ tokens: t, sure: sures[i] })), SURE_CLEF);
+    tokens = agreed.map((l) => l.tokens); sures = agreed.map((l) => l.sure);
+  }
+  const starts = carryLines(tokens, ck.sureCarry ? { sure: sures, least: SURE_CLEF } : {});
   // A SIGNATURE READ HALF-SURELY IS NOT NAMED UNDER (option unsureKey). The reader's wrong opening keys on clean pages are
   // long signatures read short (seven flats as five), and it is never fully sure of them (0.78-0.87 on the bench's design
   // pages, where 97% of its right ones are read at 0.9 or more): such a line keeps its heads and loses its names.
   const unsure = tokens.map((t) => { const k = opening(t).key; return !!ck.unsureKey && !!k && t; });
-  unsure.forEach((t, i) => { if (t) unsure[i] = lines[i].sure[t.indexOf(opening(t).key)] < SURE_CLEF; });
+  unsure.forEach((t, i) => { if (t) unsure[i] = sures[i][t.indexOf(opening(t).key)] < SURE_CLEF; });
   // NO LINE SAYS ITS CLEF, SO NOTHING WOULD BE NAMED: then the page the app read is worth more than one with its names off.
   // …UNLESS THE PAGE'S OPENINGS WERE REFUSED (option wipe): then the page was cut or cropped through its clefs, and the
   // app's own reader, which reads the same remains, names it wrong (on the clef/key bench's pages cut 2.4 spaces in:

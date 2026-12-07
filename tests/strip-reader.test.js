@@ -694,6 +694,10 @@ describe('clefs and keys across a page (clefkey option)', () => {
     const read = three([bass('key-1b'), bass('key-2b'), bass('key-2b')]);
     expect(names(read, 'old')).toEqual([50, 52, 50, 51, 50, 51]);
     expect(names(read, { breaks: true })).toEqual([50, 51, 50, 51, 50, 51]);
+    // nor is a half-sure reading believed over a sure one, nor named under once it is copied (with unsureKey)
+    const half = three([['clef-G2', 'key-7b'], ['clef-G2', 'key-5b'], ['clef-G2', 'key-5b']]);
+    half[0].sure[1] = 0.5;
+    expect(names(half, 'agree')).toEqual([70, 72, 70, 72]);
     // signatures on two sides are not one misread
     expect(names(three([bass('key-1#'), bass('key-2b'), bass('key-2b')]), { breaks: true })).toEqual([50, 52, 50, 51, 50, 51]);
   });

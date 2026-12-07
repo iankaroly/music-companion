@@ -105,10 +105,11 @@ const keySide = (token) => Math.sign(keySharps(token));
  *         two on the same side the LONGER is taken for both (a reader drops accidentals of a long signature, seven flats
  *         read as five, and does not invent them); on two sides nothing is said.
  * Only openings that were read (not unread: a refused edge line is no witness) and read surely (`sure` per token, at
- * least `least`) say anything. Returns new token lists; `lines` [{ tokens, sure }].
+ * least `least`) say anything. Returns new lines [{ tokens, sure }]: a token copied carries the sureness it was read with.
  */
 export function agreeAtBreaks(lines, least = 0.9) {
   const out = lines.map((l) => [...l.tokens]);
+  const sures = lines.map((l) => [...l.sure]);
   const isNote = (t) => kindOf(t) === 'note' || kindOf(t) === 'grace';
   const openAt = (tokens, test) => {
     const first = tokens.findIndex((t) => ['note', 'grace', 'rest', 'multirest'].includes(kindOf(t)));
@@ -116,31 +117,33 @@ export function agreeAtBreaks(lines, least = 0.9) {
     for (let k = 0; k < stop; k++) if (test(tokens[k])) return k;
     return -1;
   };
+  // a token copied from one place to another takes the sureness it was read with
+  const copy = (to, k, from, j) => { out[to][k] = out[from][j]; sures[to][k] = sures[from][j]; };
   for (let i = 0; i + 1 < out.length; i++) {
-    const here = out[i]; const next = out[i + 1]; const sure = lines[i + 1].sure;
+    const here = out[i]; const next = out[i + 1]; const sure = sures[i + 1];
     const first = here.findIndex(isNote);
     if (first < 0) continue;
     const lastOf = (test) => { for (let k = here.length - 1; k > first; k--) if (test(here[k])) return k; return -1; };
     const oc = openAt(next, clefOk);
     if (oc >= 0 && sure[oc] >= least) {
       const k = lastOf(clefOk);
-      if (k >= 0 && here[k] !== next[oc]) here[k] = next[oc];
+      if (k >= 0 && here[k] !== next[oc]) copy(i, k, i + 1, oc);
     }
     const ok = openAt(next, keyOk);
     if (ok >= 0 && sure[ok] >= least) {
       const k = lastOf(keyOk);
-      const longer = (a, b) => keySide(a) * keySide(b) >= 0 && keyCount(a) > keyCount(b);
       if (k >= 0) {
-        if (here[k] !== next[ok]) here[k] = next[ok];
+        if (here[k] !== next[ok]) copy(i, k, i + 1, ok);
       } else {
+        // two readings of one signature: both read surely, both on one side (not C major), the longer for both
         const own = openAt(here, keyOk);
-        if (own >= 0 && here[own] !== next[ok] && keySide(here[own]) * keySide(next[ok]) >= 0) {
-          if (longer(here[own], next[ok])) next[ok] = here[own]; else here[own] = next[ok];
+        if (own >= 0 && sures[i][own] >= least && here[own] !== next[ok] && keySide(here[own]) * keySide(next[ok]) > 0) {
+          if (keyCount(here[own]) > keyCount(next[ok])) copy(i + 1, ok, i, own); else copy(i, own, i + 1, ok);
         }
       }
     }
   }
-  return out;
+  return out.map((tokens, i) => ({ tokens, sure: sures[i] }));
 }
 
 const closing = (tokens, test, start) => tokens.reduce((now, t) => (test(t) ? t : now), start);
