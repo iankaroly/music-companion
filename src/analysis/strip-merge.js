@@ -264,6 +264,34 @@ export function signatureSays(sig, key, tune = SIG_TUNE) {
   return fits.size === 1 ? [...fits][0] : null;
 }
 
+/**
+ * A SIGNATURE READ SHORT (option sigKey). The reader drops the last marks of a long signature (seven flats read as five,
+ * surely, on clean pages too), and every note of the missing degrees is then named a semitone out. Where the clef's
+ * family is known, the marks are counted: a run of more marks than the key token says, each where `family` puts it,
+ * after the clef and not after another mark, is the signature. Returns the key token it makes, or null.
+ */
+export function signatureLonger(sig, key, family, tune = SIG_TUNE) {
+  if (!sig?.pieces?.length || !key || !SIG[family]) return null;
+  const sharps = Number(key.slice(4, -1)) * (key.endsWith('#') ? 1 : -1);
+  const count = Math.abs(sharps); const kind = sharps > 0 ? '#' : 'b';
+  if (!count) return null;
+  const until = (sig.next ?? Infinity) + tune.past;
+  const marks = sig.pieces.filter((p) => p.x <= until && p.top - p.bottom >= tune.height[0] && p.top - p.bottom <= tune.height[1]
+    && p.w >= tune.width[0] && p.w <= tune.width[1]);
+  const place = (p) => (kind === '#' ? (p.top + p.bottom) / 2 : p.bottom + tune.lean.b);
+  for (let m = 7; m > count; m--) {
+    for (let a = 0; a + m <= marks.length; a++) {
+      const run = marks.slice(a, a + m);
+      if (run.some((p, i) => i && (p.x - run[i - 1].x < tune.gap[0] || p.x - run[i - 1].x > tune.gap[1]))) continue;
+      const before = sig.pieces.some((p) => p.x < run[0].x && run[0].x - p.x <= tune.gap[1] && p.w >= tune.width[0] && p.w <= tune.width[1]
+        && p.top - p.bottom >= 0.8 && p.top - p.bottom <= tune.height[1]);
+      if (before) continue;
+      if (run.every((p, i) => Math.abs(place(p) - SIG[family][kind][i]) <= tune.fit)) return `key-${m}${kind}`;
+    }
+  }
+  return null;
+}
+
 // HOW THE CLEFS AND KEYS OF A PAGE ARE SETTLED (wave 6, clefkey track; clefkey-option.js). 'old': as before. 'agree':
 //   keepKeys   a refused edge line keeps its key (KEYS STAND WHERE THE CLEF IS CUT, below)
 //   oneMark    two clefs (or keys) side by side are one mark read twice: the surer stays (strip-tokens.js oneMark)
@@ -274,13 +302,14 @@ export function signatureSays(sig, key, tune = SIG_TUNE) {
 // 'cut' (wave 7, clefcut track): 'agree' and
 //   nearEdge   a line a finder column further in than a line at the edge is at the edge too
 //   sigCheck   the key signature's marks say the clef of a line at the edge (signatureSays)
+//   sigKey     the key signature's marks, counted, make a signature read short whole (signatureLonger)
 // Measured on the clef/key bench: ~/data/sync-bench/wave6/clefkey/REPORT.md, ~/data/sync-bench/wave7/clefcut/REPORT.md.
 export const CLEFKEYS = Object.freeze({
   old: Object.freeze({}),
   agree: Object.freeze({ keepKeys: true, breaks: true, oneMark: true, sureCarry: true, wipe: true, unsureKey: true }),
   // wave 7 (clefcut track): 'agree', and a line a finder column further in than one at the edge is at the edge too
   // (nearEdge), and the key signature's marks say the clef of a line cut through it (sigCheck)
-  cut: Object.freeze({ keepKeys: true, breaks: true, oneMark: true, sureCarry: true, wipe: true, unsureKey: true, nearEdge: true, sigCheck: true }),
+  cut: Object.freeze({ keepKeys: true, breaks: true, oneMark: true, sureCarry: true, wipe: true, unsureKey: true, nearEdge: true, sigCheck: true, sigKey: true }),
 });
 
 /**
@@ -328,6 +357,19 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
   }
   // a confirmed line is no witness for the rest of the page: one cut line read surely with its courtesy clef misread
   // made a misread page agree with it (design d13 cut 2.4 spaces in)
+  // the signature counted (option sigKey): on every line whose clef family is known, a key read short is made whole
+  if (ck.sigKey) {
+    lines.forEach((l, i) => {
+      const { clef, key } = opening(l.tokens);
+      const family = l.sigSaid ?? SIG_FAMILY[clef];
+      const longer = family ? signatureLonger(l.sig, key, family) : null;
+      if (!longer) return;
+      const k = l.tokens.indexOf(key);
+      const tokens = [...l.tokens]; const sure = [...l.sure];
+      tokens[k] = longer; sure[k] = 1;
+      lines[i] = { ...l, tokens, sure, sigLonger: key };
+    });
+  }
   const whole = openingsHold(lines, atEdge);
   // KEYS STAND WHERE THE CLEF IS CUT (option keepKeys). A refused page used to lose its edge lines' keys with their clefs,
   // and every line then took C major from carryLines: a cut or a tight crop takes the clef, which stands at the staff's

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { decode, lengthOf, notesOf, carryLines, repaired, placeSteps, accidentalsFit } from '../src/analysis/strip-tokens.js';
 import { inBands, marksOf, isShapeError, FINDER_BAND, FINDER_MARGIN, straighten, refine, traceStaves, resize, placeOf, staffPath, openingStroke, signatureMarks, HEIGHT, WIDTH, PX, LONG, SIDE, MARGIN } from '../src/analysis/strip-image.js';
-import { pairAlong, mergeStrips, isMusic, openingsHold, signatureSays } from '../src/analysis/strip-merge.js';
+import { pairAlong, mergeStrips, isMusic, openingsHold, signatureSays, signatureLonger } from '../src/analysis/strip-merge.js';
 import { loadReader, saveReader } from '../src/analysis/reader-option.js';
 import { loadClefKey, saveClefKey } from '../src/analysis/clefkey-option.js';
 import { notesInOrder } from '../src/analysis/scan-read.js';
@@ -784,6 +784,21 @@ describe('pages cut through their clefs (clefkey cut)', () => {
     expect(signatureSays(seven, 'key-7b')).toBe('tenor');
     expect(signatureSays(seven, 'key-5b')).toBe(null);
     expect(signatureSays(marks([0, 1.5, -0.5, 1, -1, 0.5, -1.5], 'b'), 'key-5b')).toBe(null);
+  });
+  it('counts a signature read short back to its full length where the clef family is known (sigKey)', () => {
+    // MEASURED (wave 7 design pages): seven flats read surely as five on tenor lines (LilyPond d27, d30, d14); every
+    // note on the two dropped degrees was named a semitone out
+    const seven = marks([0.5, 2, 0, 1.5, -0.5, 1, -1], 'b');
+    expect(signatureLonger(seven, 'key-5b', 'tenor')).toBe('key-7b');
+    expect(signatureLonger(seven, 'key-7b', 'tenor')).toBe(null);
+    expect(signatureLonger(seven, 'key-5b', 'bass')).toBe(null);
+    // three flats and a note after them are not four flats
+    expect(signatureLonger(marks([0, 1.5, -0.5], 'b'), 'key-3b', 'treble')).toBe(null);
+    // tenor clef: the 4th line is middle C, flat under seven flats and not under five
+    const read = three([['clef-C4', 'key-5b'], ['clef-C4', 'key-5b'], ['clef-C4', 'key-5b']], [11, 11, 11], { sigs: [seven, seven, seven] })
+      .map((l) => ({ ...l, tokens: l.tokens.map((t) => (t === 'note-L3_4' ? 'note-L4_4' : t)) }));
+    expect(names(read, 'agree').filter((m, i) => i % 2 === 0)).toEqual([60, 60, 60]);
+    expect(names(read, 'cut').filter((m, i) => i % 2 === 0)).toEqual([59, 59, 59]);
   });
   it('names a line cut through its clef under the clef its signature stands under, and lends it to no other line (sigCheck)', () => {
     // MEASURED (wave 6's held-out, survey page 10527526-3 cut 2.4 spaces in): every line's bass clef read as alto, surely
