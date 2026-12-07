@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { decode, lengthOf, notesOf, carryLines, repaired, placeSteps, accidentalsFit } from '../src/analysis/strip-tokens.js';
 import { inBands, marksOf, isShapeError, FINDER_BAND, FINDER_MARGIN, straighten, refine, traceStaves, resize, placeOf, staffPath, openingStroke, signatureMarks, HEIGHT, WIDTH, PX, LONG, SIDE, MARGIN } from '../src/analysis/strip-image.js';
-import { pairAlong, mergeStrips, isMusic, openingsHold, signatureSays, signatureLonger } from '../src/analysis/strip-merge.js';
+import { pairAlong, mergeStrips, isMusic, openingsHold, signatureSays, signatureLonger, SIG_TUNE } from '../src/analysis/strip-merge.js';
 import { loadReader, saveReader } from '../src/analysis/reader-option.js';
 import { loadClefKey, saveClefKey } from '../src/analysis/clefkey-option.js';
 import { notesInOrder } from '../src/analysis/scan-read.js';
@@ -752,10 +752,10 @@ describe('pages cut through their clefs (clefkey cut)', () => {
     saveClefKey('cut', s);
     expect(loadClefKey(s)).toBe('cut');
   });
-  // a signature's marks as signatureMarks gives them: flats as a flat's ink (bottom half a space under its place), sharps
+  // a signature's marks as signatureMarks gives them: flats as a flat's ink (bottom SIG_TUNE.lean.b under its place), sharps
   // as a sharp's (about its place), one space apart from x = 4, the token after the key at x = 4 + count + 1
   const marks = (places, kind) => ({
-    pieces: places.map((y, i) => (kind === 'b' ? { x: 4 + i, top: y + 1.4, bottom: y - 0.5, w: 0.9 } : { x: 4 + i, top: y + 1.35, bottom: y - 1.35, w: 1 })),
+    pieces: places.map((y, i) => (kind === 'b' ? { x: 4 + i, top: y + 1.4, bottom: y - SIG_TUNE.lean.b, w: 0.9 } : { x: 4 + i, top: y + 1.35, bottom: y - 1.35, w: 1 })),
     clef: 1.5, key: 2.2, next: 4 + places.length + 1,
   });
   it('measures a signature’s marks off the line picture, staff lines out, touching marks cut apart', () => {
@@ -795,11 +795,11 @@ describe('pages cut through their clefs (clefkey cut)', () => {
     // three flats and a note after them are not four flats, nor is the first note's own flat just past the key token
     expect(signatureLonger(marks([0, 1.5, -0.5], 'b'), 'key-3b', 'treble')).toBe(null);
     const own = marks([0, 1.5, -0.5], 'b');
-    own.pieces.push({ x: 7, top: 2.4, bottom: 0.5, w: 0.9 }); own.next = 6.8;
+    own.pieces.push({ x: 7, top: 2.4, bottom: 1 - SIG_TUNE.lean.b, w: 0.9 }); own.next = 6.8;
     expect(signatureLonger(own, 'key-3b', 'treble')).toBe(null);
     // a fourth mark too far on from the third is no part of it either
     const far = marks([0, 1.5, -0.5], 'b');
-    far.pieces.push({ x: 7.6, top: 2.4, bottom: 0.5, w: 0.9 }); far.next = 9.5;
+    far.pieces.push({ x: 7.6, top: 2.4, bottom: 1 - SIG_TUNE.lean.b, w: 0.9 }); far.next = 9.5;
     expect(signatureLonger(far, 'key-3b', 'treble')).toBe(null);
     // nor a piece cut out of a wider one (a beamed group's heads where a third flat would sit, bass clef)
     const beamed = marks([-1, 0.5, -1.5], 'b');
@@ -830,6 +830,10 @@ describe('pages cut through their clefs (clefkey cut)', () => {
     // flats from a line the signature confirmed)
     expect(carryLines([['note-L3_4'], ['clef-C3', 'key-7b', 'note-L3_4']], { lend: [true, false] })[0].key).toBe('key-0');
     expect(carryLines([['note-L3_4'], ['clef-C3', 'key-7b', 'note-L3_4']])[0].key).toBe('key-7b');
+    // on a page whose openings are refused, a line its signature confirms is named only up to a clef or key changed
+    // further along it (the signature witnessed the opening, not the change)
+    const changed = doubt.map((l, i) => (i === 2 ? { ...l, tokens: [...l.tokens, 'key-2#', 'note-L3_4'], at: [...l.at, 30, 40], sure: [...l.sure, 1, 1] } : l));
+    expect(names(changed, 'cut')).toEqual([null, null, null, null, 50, 51]);
     // a line at the edge whose marks say treble, its alto clef unread, borrows no clef from the whole lines around it
     const held = three([['clef-F4', 'key-3b'], altoRead, ['clef-F4', 'key-3b']], [30, 5, 30], { sigs: [bassSig, trebleSig, bassSig] });
     expect(names(held, 'cut')).toEqual([50, 51, null, null, 50, 51]);

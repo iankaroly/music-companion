@@ -225,7 +225,11 @@ export const SIG_FAMILY = { 'clef-G2': 'treble', 'clef-G2_8vb': 'treble', 'clef-
 const FAMILY_CLEF = { alto: 'clef-C3', bass: 'clef-F4', tenor: 'clef-C4' };
 // where a mark stands, from its ink: a sharp is about its place (the middle of its extent), a flat's bowl hangs below its
 // place (its bottom, plus SIG_TUNE.lean). SIG_TUNE.fit: how far a mark may be from where its family puts it.
-export const SIG_TUNE = { lean: { '#': 0, b: 0.5 }, fit: 0.25, height: [1.5, 3.4], width: [0.5, 1.5], past: 0.6, least: 2, gap: [0.5, 1.7], before: 0.5, even: 0.25 };
+// MEASURED (median flat bottom under its place, wave 6/7 seen pages): LilyPond 0.52, MuseScore 0.62, verovio Bravura
+// 0.62, Leland 0.63, Gootville 0.58, Leipzig 0.61, Petaluma 0.74 spaces. Tuned on LilyPond alone (0.5, fit 0.25) the
+// Petaluma flats fell a family low: 49 wrong verdicts on the seen verovio pages; at 0.62 and fit 0.2, 2 (both seven
+// tenor flats read as five, which mergeStrips does not ask: half-sure) of about 2300.
+export const SIG_TUNE = { lean: { '#': 0, b: 0.62 }, fit: 0.2, height: [1.5, 3.4], width: [0.5, 1.5], past: 0.6, least: 2, gap: [0.5, 1.7], before: 0.5, even: 0.25 };
 /**
  * Which clef family (treble, alto, bass, tenor) a line's key signature marks stand under, or null where they do not say:
  * `sig` the worker's measure (signatureMarks: pieces, and where the reader put its clef, key and next token), `key` the
@@ -423,7 +427,22 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
     if (si < 0) { staves.push(madeStaff(line, w, h, strips)); si = staves.length - 1; count.made += 1; }
     const staff = staves[si];
     if (unsure[i]) { count.unsure = (count.unsure ?? 0) + 1; return; }
-    const { notes, bars } = notesOf(tokens[i], starts[i]);
+    let { notes, bars } = notesOf(tokens[i], starts[i]);
+    // A LINE NAMED ON ITS SIGNATURE'S WORD IS NOT NAMED PAST A CHANGE IT DID NOT WITNESS. On a page whose openings are
+    // refused, the signature witnesses the opening and nothing after it: a key changed further along was misread as often
+    // as on a whole page (seven sharps read surely as five), and so was a clef read half-surely; such lines used to be
+    // unnamed up to their next sure clef (which names the rest, as before). Naming past them gave the seen pages 4 + 2
+    // more mid-line changes named wrong (wave 6 verovio h41, design d23). Those heads stay unnamed.
+    if (ck.sigCheck && confirmed[i] && atEdge[i] && !whole) {
+      const first = tokens[i].findIndex((t) => ['note', 'grace', 'rest', 'multirest'].includes(t.split('-')[0]));
+      let keep = true;
+      const kept = tokens[i].map((t, j) => {
+        if (first >= 0 && j > first && t.startsWith('key-')) keep = false;
+        if (first >= 0 && j > first && t.startsWith('clef-')) keep = sures[i][j] >= SURE_CLEF;
+        return keep;
+      });
+      notes = notes.filter((n) => kept[n.token]);
+    }
     if (!notes.length) return;
     if (starts[i].from.length) count.borrowed += 1;
     const spaceMid = staffPath(line.lines).space;
