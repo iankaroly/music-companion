@@ -12,7 +12,7 @@
 //   --rounds 3   --shifts -30,-20,-12,-6,6,12,20,30   --cond vector (scan page kind, any of vector,raster,photo-soft,photo)
 //   --cache <dir>  the shifted copies (default <dir of --out>/detune-cache; `none` = shift again)   --ramp 0.01 (s)
 //   --jumps-a4     DIAGNOSTIC, not the app: the path with jumps (route jar) is also handed the take's A4
-//   --listen a440|a4   where the notation path listens (aligner-option.js PATH_LISTEN; default the app's)
+//   --listen a440|a4|a4off   where the notation path listens (aligner-option.js PATH_LISTEN; default the app's)
 //   --tuning <id>      the notation pages' tuning choice (tuning-option.js TUNINGS; default the app's DEFAULT_TUNING)
 //   --window label|slot  the span a shift covers: the note's label window (default), or on to the next label's onset (keepcolour)
 //   --no-null      leave out the null control (round 0's notes through the shifter at ratio 1: resynthesis alone)
@@ -116,7 +116,7 @@ export function hear(samples, sr, a4) {
 }
 
 // --- the routes ---------------------------------------------------------------------------------------------------------
-// tuning-option.js choice (--tuning, default the app's DEFAULT_TUNING 'cents'), read whole (no lazy queue)
+// tuning-option.js choice (--tuning, default the app's DEFAULT_TUNING), read whole (no lazy queue)
 const tuningOf = (audio, id = DEFAULT_TUNING) => ({ ...TUNINGS[id], audio: TUNINGS[id].cents ? audio : null });
 // `jumpsA4` (--jumps-a4, a DIAGNOSTIC, not the app): the path with jumps also told the take's A4. The app hands it none
 // (aligner-option.js clickOptionsFor), so it listens at its default 440 whatever A4 the player set.

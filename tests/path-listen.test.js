@@ -14,11 +14,13 @@ function tone(f, seconds = 1.5) {
 const REC = { extract: () => new Float32Array(2205), duration: 0.1, sampleRate: RATE };
 
 describe('path listens at the player\'s A', () => {
-  it('is off by default and leaves the options as they were', () => {
-    expect(PATH_LISTEN).toBe('a440');
+  it("is 'a4off' by default (2026-12-07): at A 440 the options are as they were; 'a440' still gives them at any A", () => {
+    expect(PATH_LISTEN).toBe('a4off');
     const before = clickOptionsFor(REC, 'jumps+attack+repeats');
     expect(before.jumps.gap).toBeUndefined();
-    expect(clickOptionsFor(REC, 'jumps+attack+repeats', { a4: 448 }).jumps.gap).toBeUndefined();
+    expect(clickOptionsFor(REC, 'jumps+attack+repeats', { a4: 440 }).jumps.gap).toBeUndefined();
+    expect(clickOptionsFor(REC, 'jumps+attack+repeats', { a4: 448 }).jumps.gap).toEqual({ a4: 448, halfCents: PATH_HALF_CENTS });
+    expect(clickOptionsFor(REC, 'jumps+attack+repeats', { a4: 448, listen: 'a440' }).jumps.gap).toBeUndefined();
     const o = { ...ALIGNERS.hybrid };
     expect(listenAt(o, 448, 'a440')).toBe(o);
     expect(listenAt(null, 448, 'a4')).toBe(null);
