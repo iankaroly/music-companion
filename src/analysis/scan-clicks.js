@@ -388,8 +388,12 @@ export function arbitrate({ mine, other, pitchesOf, evidence: F, pitches, near =
     runs.push({ from, to, mine: a, other: b, near: inside, taken });
   };
   let from = -1;
+  // A run ends only at a head both give the SAME TIME: a head with no pitch, or one neither placed, neither starts nor ends
+  // one (code review: a head both left out split a run in two, and the halves could be settled apart and come out of time
+  // order, hybrid [.2, .5, -, .9] and path [.2, 1.0, -, 1.2] giving [.2, 1.0, -, .9]). Bounded by agreed heads, a run
+  // swapped whole keeps each answer's own order against the times on both sides of it.
   for (let i = 0; i <= mine.length; i++) {
-    if (i < mine.length && !pitchesOf[i].length) continue; // a head with no pitch neither starts nor ends a run
+    if (i < mine.length && (!pitchesOf[i].length || (!timed(mine[i]) && !timed(other[i])))) continue;
     const differ = i < mine.length && !same(mine[i], other[i]);
     if (differ && from < 0) from = i;
     else if (!differ && from >= 0) { settle(from, i); from = -1; }

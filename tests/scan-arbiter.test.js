@@ -118,6 +118,15 @@ describe('arbitrate (scan-clicks.js): the second answer takes a disputed run whe
       .toEqual(at(null, null, null, null));
   });
 
+  it('a head both left out does not split a run: the answer keeps time order', () => {
+    // hybrid [.2, .5, -, .9] and path [.2, 1.0, -, 1.2]: settled as two runs it came out [.2, 1.0, -, .9]
+    const G = evidence([57, 60, 62, 64], 12, [{ midi: 57, from: 0.2, to: 0.5 }, { midi: 60, from: 1.0, to: 1.2 }, { midi: 64, from: 0.9, to: 1.0 }]);
+    const { clicks, runs } = arbitrate({ mine: at(0.2, 0.5, null, 0.9), other: at(0.2, 1.0, null, 1.2), pitchesOf, evidence: G, pitches: PITCHES });
+    expect(runs).toHaveLength(1);
+    const times = clicks.map((c) => c?.start).filter(Number.isFinite);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+  });
+
   it('is off unless asked: without `arbiter` the pack is answered by the hybrid alone', () => {
     const pack = { heads: [], spans: [], options: { aligner: 'hybrid', audio: { samples: new Float32Array(10), sampleRate: 22050 } } };
     expect(clicksOfPack(pack)).toEqual([]);
