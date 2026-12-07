@@ -136,6 +136,26 @@ const spaceOf = async (page, id, flags) => {
     return { top: r.top, bottom: r.bottom, h: r.height, op: Number(getComputedStyle(e).opacity), cw: e.querySelector('canvas').width };
   });
   check('phone: the next screen is shown dimmed under the band (fills the grey), on the glass', !!peek && peek.op < 0.6 && peek.top >= a.top + a.h && peek.bottom <= 844 && peek.h > 40 && peek.cw > 0, JSON.stringify(peek));
+  // WAVE 7 PHONEFILL: the grey below the band is filled with the next 2-3 screens, dimmed in order, untouchable, moving with the turn
+  const peeksOf = () => page.evaluate(() => {
+    const node = [...document.querySelectorAll('#reader-sheet .reader-paper')].find((n) => !n.hidden);
+    return [...(node?.querySelectorAll('.line-peek') ?? [])].map((e) => {
+      const r = e.getBoundingClientRect();
+      const mx = r.left + r.width / 2, my = r.top + Math.min(r.height, 30) / 2;
+      const hit = document.elementFromPoint(mx, my);
+      return { of: Number(e.dataset.of), top: r.top, bottom: r.bottom, h: r.height, op: Number(getComputedStyle(e).opacity),
+        pe: getComputedStyle(e).pointerEvents, hitsPeek: !!hit?.closest('.line-peek'), cw: e.querySelector('canvas').width };
+    });
+  });
+  const peeks = await peeksOf();
+  const lastBottom = peeks.length ? Math.max(...peeks.map((x) => x.bottom)) : a.top + a.h;
+  check('phone: 2-3 next screens are shown below the band', peeks.length >= 2 && peeks.length <= 3 && peeks.every((x) => x.cw > 0), `${peeks.length} peeks`);
+  check('phone: the peeks are dimmed in order (nearest ~30%, each further one lighter)',
+    peeks.length >= 2 && Math.abs(peeks[0].op - 0.3) < 0.02 && peeks.every((x, i) => i === 0 || x.op < peeks[i - 1].op), JSON.stringify(peeks.map((x) => x.op)));
+  check('phone: the peeks follow the band in order, none overlapping, none off the glass',
+    peeks.every((x, i) => x.top >= (i ? peeks[i - 1].bottom : a.top + a.h) - 0.5 && x.bottom <= 844 + 0.5 && x.of === peeks[0].of + i), JSON.stringify(peeks.map((x) => [x.of, Math.round(x.top), Math.round(x.bottom)])));
+  check('phone: empty grey below the last peek is <= 10% of the screen height', 844 - lastBottom <= 84.4, `${Math.round(844 - lastBottom)} px of 844 (${((844 - lastBottom) / 8.44).toFixed(1)}%)`);
+  check('phone: the peeks take no touch (pointer-events none, nothing under a finger on them is a peek)', peeks.length > 0 && peeks.every((x) => x.pe === 'none' && !x.hitsPeek), JSON.stringify(peeks.map((x) => [x.pe, x.hitsPeek])));
   check('phone: the counter says which line and which half', /^line 1 of 12 · 1st half$/.test(a.count ?? ''), a.count);
   // REVIEW ITEM 2: the band under the bar, not centred with a third of grey above it (52da202: top 284 px at 390x844)
   const bb = await barBottom(page);
@@ -160,6 +180,8 @@ const spaceOf = async (page, id, flags) => {
   await tapAt(page, 390 * 0.9, 420);
   const b2 = await look(page);
   check('phone: next tap is the first half of the next line', /^line 2 of 12 · 1st half$/.test(b2.count ?? ''), b2.count);
+  const pk2 = await peeksOf();
+  check('phone: two turns move the peeks on two screens (the first peek is the old third screen, still the nearest dimming)', pk2.length >= 2 && pk2[0].of === peeks[0].of + 2 && pk2[0].op === peeks[0].op, `${peeks.map((x) => x.of)} -> ${pk2.map((x) => x.of)}`);
   await tapAt(page, 390 * 0.1, 420);
   await tapAt(page, 390 * 0.1, 420);
   const c = await look(page);
@@ -446,6 +468,16 @@ const spaceOf = async (page, id, flags) => {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/1280-${TAG}-open.png` });
   check('desktop: still whole pages (no per-system bands)', a.bands === 4 && !a.lines, `${a.bands} bands (the same 4 as before this change: 2 per page)`);
   check('desktop: the counter is the old one', /^p\. 1 of 4$/.test(a.count ?? ''), a.count);
+  await page.close();
+}
+
+// ------------------------------- tablet (iPad upright) --------------------
+{
+  const { page, id } = await session(820, 1180, true);
+  await openIt(page, id);
+  const a = await look(page);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/820-${TAG}-open.png` });
+  check('tablet 820x1180: whole pages, no dimmed screens below (phone-only)', !a.lines && !(await page.evaluate(() => !!document.querySelector('.line-peek'))), `${a.bands} bands, lines ${a.lines}`);
   await page.close();
 }
 

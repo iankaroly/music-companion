@@ -157,46 +157,71 @@ function halvesMode() {
   return window.innerHeight > window.innerWidth ? true : 'if-bigger';
 }
 
-// THE NEXT SCREEN, DIMMED, BELOW THE BAND. A half-line band is a third of the glass; the rest was grey. The next band (the other
-// half of this line, or the first half of the next one) is drawn under it at the same scale at about a third of its strength,
-// so the line you are playing runs on into the line you are about to play. It is a picture only: no rings, no taps (the sheet
-// takes none), and only when there is room for at least 40% of a band below this one.
+// THE NEXT SCREENS, DIMMED, BELOW THE BAND. A half-line band is a third of the glass; the rest was grey. The next bands (the other
+// half of this line, then the lines after it) are drawn under it at the same scale: the nearest at 30%, each further one lighter
+// (PEEK_OPACITY), up to PEEK_MAX of them, the last one cut off by the foot of the glass (above the home-indicator inset). So the
+// line you are playing runs on into the lines you are about to play, and the grey that was left is paper. Pictures only: no rings,
+// no taps (the sheet takes none). The first needs room for at least 40% of a band; a later one shows whatever is left (>= 24 px).
+// They sit in the paper's own node, so a turn (which swaps the screen on show) redraws them one screen further on.
 const PEEK_GAP = 10;
+const PEEK_MAX = 3;
+const PEEK_OPACITY = [0.3, 0.2, 0.12];
+const PEEK_MIN = 24;
 let peekToken = 0;
+function bottomInset() {
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;left:0;bottom:0;width:0;height:0;padding-bottom:env(safe-area-inset-bottom,0px);visibility:hidden';
+  document.body.append(probe);
+  const px = parseFloat(getComputedStyle(probe).paddingBottom) || 0;
+  probe.remove();
+  return px;
+}
 async function showPeek(index) {
   const node = pageEls[index];
   if (!node || !isPaper()) return;
   const mine = era;
   const token = ++peekToken;
-  const old = node.querySelector('.line-peek');
-  const next = slices[index + 1];
+  const olds = [...node.querySelectorAll('.line-peek')];
+  const clear = () => { for (const o of node.querySelectorAll('.line-peek')) o.remove(); };
   const main = node.querySelector('canvas');
-  if (!linesNow || !next || !paper || !main || zoom !== 1 || spread) { old?.remove(); return; }
+  if (!linesNow || !slices[index + 1] || !paper || !main || zoom !== 1 || spread) { clear(); return; }
   const box = main.getBoundingClientRect();
   const around = node.getBoundingClientRect();
-  const room = window.innerHeight - box.bottom - PEEK_GAP;
-  if (box.width < 1 || box.height < 1 || room < box.height * 0.4) { old?.remove(); return; }
-  const wrap = old ?? document.createElement('div');
-  if (!old) {
-    wrap.className = 'line-peek';
-    wrap.setAttribute('aria-hidden', 'true');
-    wrap.append(document.createElement('canvas'));
-    node.append(wrap);
-  }
-  const place = () => {
+  const floor = window.innerHeight - bottomInset();
+  if (box.width < 1 || box.height < 1 || floor - box.bottom - PEEK_GAP < box.height * 0.4) { clear(); return; }
+  let y = box.bottom + PEEK_GAP;
+  let shown = 0;
+  // upright only: on its side the one dimmed screen is all there is room for (landscape unchanged)
+  const most = window.innerHeight > window.innerWidth ? PEEK_MAX : 1;
+  for (let k = 1; k <= most; k++) {
+    const next = slices[index + k];
+    const room = floor - y;
+    if (!next || room < (k === 1 ? box.height * 0.4 : PEEK_MIN)) break;
+    let wrap = olds[k - 1];
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.className = 'line-peek';
+      wrap.setAttribute('aria-hidden', 'true');
+      wrap.append(document.createElement('canvas'));
+      node.append(wrap);
+    }
     Object.assign(wrap.style, {
-      left: `${box.left - around.left}px`,
-      top: `${box.bottom - around.top + PEEK_GAP}px`,
-      width: `${box.width}px`,
-      height: `${Math.min(room, box.height)}px`,
+      left: `${box.left - around.left}px`, top: `${y - around.top}px`, width: `${box.width}px`,
+      height: `${Math.min(room, box.height)}px`, opacity: String(PEEK_OPACITY[k - 1]),
     });
-  };
-  place();
-  wrap.dataset.of = String(index + 1);
-  try {
-    await paper.drawBand(next.page, wrap.firstChild, next.rect, box.width, window.innerHeight * 2, 0.75);
-  } catch { wrap.remove(); return; }
-  if (mine !== era || token !== peekToken || pageIndex !== index) { if (token === peekToken) wrap.remove(); }
+    wrap.dataset.of = String(index + k);
+    try {
+      await paper.drawBand(next.page, wrap.firstChild, next.rect, box.width, window.innerHeight * 2, 0.75);
+    } catch { clear(); return; }
+    if (mine !== era || token !== peekToken || pageIndex !== index) { if (token === peekToken) clear(); return; }
+    const cv = wrap.firstChild;
+    const own = cv.width ? (cv.height / cv.width) * box.width : box.height;
+    wrap.style.height = `${Math.min(room, own)}px`;
+    y += Math.min(room, own) + PEEK_GAP;
+    shown = k;
+  }
+  // fewer to show than before (the end of the part): drop the rest
+  olds.slice(shown).forEach((o) => o.remove());
 }
 
 // THE BAND STANDS UNDER THE BAR (review 2026-12-06). It was centred on the glass: upright at 390x844 the band sat at
