@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { decode, lengthOf, notesOf, carryLines, repaired, placeSteps, accidentalsFit } from '../src/analysis/strip-tokens.js';
-import { inBands, marksOf, isShapeError, FINDER_BAND, FINDER_MARGIN, straighten, refine, traceStaves, resize, placeOf, staffPath, openingStroke, HEIGHT, WIDTH, PX, LONG, SIDE, MARGIN } from '../src/analysis/strip-image.js';
-import { pairAlong, mergeStrips, isMusic, openingsHold } from '../src/analysis/strip-merge.js';
+import { inBands, marksOf, isShapeError, FINDER_BAND, FINDER_MARGIN, straighten, refine, traceStaves, resize, placeOf, staffPath, openingStroke, signatureMarks, HEIGHT, WIDTH, PX, LONG, SIDE, MARGIN } from '../src/analysis/strip-image.js';
+import { pairAlong, mergeStrips, isMusic, openingsHold, signatureSays } from '../src/analysis/strip-merge.js';
 import { loadReader, saveReader } from '../src/analysis/reader-option.js';
 import { loadClefKey, saveClefKey } from '../src/analysis/clefkey-option.js';
 import { notesInOrder } from '../src/analysis/scan-read.js';
@@ -732,5 +732,84 @@ describe('clefs and keys across a page (clefkey option)', () => {
     expect(names(read, 'old')).toEqual([50, 51, 50, 51, 50, 51]);
     // its heads are not named (with no page from the app under it, they are not there at all)
     expect(names(read, { unsureKey: true })).toEqual([50, 51, 50, 51]);
+  });
+});
+
+describe('pages cut through their clefs (clefkey cut)', () => {
+  const lines = [0, 1, 2, 3, 4].map((k) => Array.from({ length: 17 }, (_, i) => [50 + (900 * i) / 16, 150 + k * 10]));
+  // three systems at `x0` px from the left of a 1000 px page (the finder's columns are 5.2 px of it: at the edge is
+  // under 7.8 px, the second column under 13 px)
+  const three = (opens, x0s, { sigs = [] } = {}) => [0, 120, 240].map((down, i) => ({
+    lines: lines.map((l) => l.map(([x, y]) => [x - 50 + x0s[i], y + down])), source: 'finder',
+    tokens: [...opens[i], 'note-L3_4', 'note-S3_4'], at: [...opens[i].map((_, k) => 2 + k), 13, 23],
+    sure: [...opens[i].map(() => 1), 1, 1], sig: sigs[i],
+  }));
+  const names = (read, clefkey) => notesInOrder(mergeStrips(null, read, 1000, 600, { clefkey })).map((n) => n.midi);
+  const alto = ['clef-C3', 'key-1#']; const bass = ['clef-F4', 'key-1#'];
+
+  it('is a choice that is kept', () => {
+    const s = box();
+    saveClefKey('cut', s);
+    expect(loadClefKey(s)).toBe('cut');
+  });
+  // a signature's marks as signatureMarks gives them: flats as a flat's ink (bottom half a space under its place), sharps
+  // as a sharp's (about its place), one space apart from x = 4, the token after the key at x = 4 + count + 1
+  const marks = (places, kind) => ({
+    pieces: places.map((y, i) => (kind === 'b' ? { x: 4 + i, top: y + 1.4, bottom: y - 0.5, w: 0.9 } : { x: 4 + i, top: y + 1.35, bottom: y - 1.35, w: 1 })),
+    clef: 1.5, key: 2.2, next: 4 + places.length + 1,
+  });
+  it('measures a signature’s marks off the line picture, staff lines out, touching marks cut apart', () => {
+    const d = new Uint8Array(HEIGHT * WIDTH).fill(250);
+    for (let k = -2; k <= 2; k++) { const r = Math.round(79.5 + k * PX); for (let c = 0; c < WIDTH; c++) d[r * WIDTH + c] = 20; }
+    const block = (from, to, up) => { const y = 79.5 - up * PX; for (let r = Math.round(y - 1.3 * PX); r <= Math.round(y + 1.3 * PX); r++) for (let c = from; c <= to; c++) d[r * WIDTH + c] = 10; };
+    block(60, 71, 2); // alone
+    block(100, 111, 2); block(112, 123, 0.5); block(124, 135, 2.5); // three that touch
+    const got = signatureMarks(d, 1, 40, 200).map((p) => [Math.round(p.x * 10) / 10, Math.round(((p.top + p.bottom) / 2) * 4) / 4]);
+    expect(got).toEqual([[5.7, 2], [9.2, 2], [10.3, 0.5], [11.3, 2.5]]);
+  });
+  it('says which clef a key signature stands under, from where its marks stand', () => {
+    // MEASURED (wave 7, design pages: LilyPond, verovio Leipzig/Gootville, every page kind): 0 wrong of about 700 lines
+    // it spoke on; it says nothing on about half (one mark, marks that touch, a signature read short)
+    expect(signatureSays(marks([0, 1.5, -0.5], 'b'), 'key-3b')).toBe('treble');
+    expect(signatureSays(marks([-0.5, 1, -1], 'b'), 'key-3b')).toBe('alto');
+    expect(signatureSays(marks([-1, 0.5, -1.5], 'b'), 'key-3b')).toBe('bass');
+    expect(signatureSays(marks([0.5, 2, 0], 'b'), 'key-3b')).toBe('tenor');
+    expect(signatureSays(marks([1, -0.5], '#'), 'key-2#')).toBe('bass');
+    expect(signatureSays(marks([-1, 1, -0.5], '#'), 'key-3#')).toBe('tenor');
+    // not from one mark, not from marks at no family's places, not from the last five of seven tenor flats read as five
+    // (they stand where a treble clef puts five), nor the first five of seven
+    expect(signatureSays(marks([-1], 'b'), 'key-1b')).toBe(null);
+    expect(signatureSays(marks([-0.75, 0.75, -1.25], 'b'), 'key-3b')).toBe(null);
+    const seven = marks([0.5, 2, 0, 1.5, -0.5, 1, -1], 'b');
+    expect(signatureSays(seven, 'key-7b')).toBe('tenor');
+    expect(signatureSays(seven, 'key-5b')).toBe(null);
+    expect(signatureSays(marks([0, 1.5, -0.5, 1, -1, 0.5, -1.5], 'b'), 'key-5b')).toBe(null);
+  });
+  it('names a line cut through its clef under the clef its signature stands under, and lends it to no other line (sigCheck)', () => {
+    // MEASURED (wave 6's held-out, survey page 10527526-3 cut 2.4 spaces in): every line's bass clef read as alto, surely
+    const altoRead = ['clef-C3', 'key-3b']; const bassSig = marks([-1, 0.5, -1.5], 'b');
+    const read = three([altoRead, altoRead, altoRead], [5, 5, 5], { sigs: [bassSig, bassSig, bassSig] });
+    expect(names(read, 'agree')).toEqual([60, 62, 60, 62, 60, 62]);
+    expect(names(read, 'cut')).toEqual([50, 51, 50, 51, 50, 51]);
+    // a signature that says treble leaves the line unread (a treble-8vb clef puts its marks alike)
+    const trebleSig = marks([0, 1.5, -0.5], 'b');
+    expect(names(three([altoRead, altoRead, altoRead], [5, 5, 5], { sigs: [trebleSig, trebleSig, trebleSig] }), 'cut').every((m) => m === null)).toBe(true);
+    // on a page whose openings are refused (one line in doubt), a line its signature confirms is named, and the line
+    // above it, refused, does not borrow its clef
+    const doubt = three([['clef-F4', 'key-3b'], altoRead, ['clef-F4', 'key-3b']], [5, 5, 5], { sigs: [null, null, bassSig] });
+    expect(names(doubt, 'agree').every((m) => m === null)).toBe(true);
+    expect(names(doubt, 'cut')).toEqual([null, null, null, null, 50, 51]);
+  });
+  it('takes a line a finder column further in than one at the edge as at the edge too (nearEdge)', () => {
+    // MEASURED (wave 7): on a page cut a space through its alto clefs, the finder starts one line in its second column
+    // and that line reads the cut remains as a bass clef; taken as whole it vetoes the lines at the edge and lends them
+    // its clef, and the page is named a seventh out
+    const read = three([alto, bass, alto], [5, 11, 5]);
+    expect(names(read, 'agree')).toEqual([50, 52, 50, 52, 50, 52]);
+    expect(names(read, { ...{ keepKeys: true, breaks: true, oneMark: true, sureCarry: true, wipe: true, unsureKey: true }, nearEdge: true })).toEqual([null, null, null, null, null, null]);
+    // a page whose lines all start in the second column is as before: nothing is at the edge
+    const inner = three([alto, alto, alto], [11, 11, 11]);
+    expect(names(inner, 'cut')).toEqual(names(inner, 'agree'));
+    expect(names(inner, 'cut')).toEqual([60, 62, 60, 62, 60, 62]);
   });
 });

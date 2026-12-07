@@ -1,10 +1,11 @@
 // How the strip reader settles each staff line's clef and key (strip-merge.js: CLEFKEYS). 'old': as it was until wave 6.
 // 'agree': a cut edge line keeps its key, the clef and key at each line break are made to agree, one mark read as two is
 // one, a clef is borrowed only from a mark read surely, a page whose every opening was refused is left unnamed rather
-// than handed to the app's own reader, and a line whose signature was read half-surely is not named. Kept in the
+// than handed to the app's own reader, and a line whose signature was read half-surely is not named. 'cut' (wave 7):
+// 'agree', and a line at the edge takes the clef its key signature's marks stand under. Kept in the
 // browser, read defensively, like reader-option.js; a stored value stays what was chosen.
 const KEY = 'clef-key-reading';
-export const CLEFKEY_CHOICES = ['old', 'agree'];
+export const CLEFKEY_CHOICES = ['old', 'agree', 'cut'];
 
 // THE DEFAULT (wave 6, clefkey track): 'agree'. On the design half of the clef/key bench (41 generated pages, LilyPond and
 // verovio Leipzig/Gootville; clean, soft, photo, tight crop, cut 1.0 and 2.4 spaces through the clef: 1629 staff lines),

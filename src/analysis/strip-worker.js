@@ -7,8 +7,8 @@
 //
 // The runtime is fetched and imported from a blob because it lives in public/ with the models (it is not a package of
 // this app), and Vite will not let source code import from there.
-import { HEIGHT, WIDTH, LONG, SIDE, marksOf, finderPicture, traceStaves, refine, straighten, appStaff, openingStroke, squeezeOf, staffPath } from './strip-image.js';
-import { decode } from './strip-tokens.js';
+import { HEIGHT, WIDTH, LONG, SIDE, PX, STEP_PX, marksOf, finderPicture, traceStaves, refine, straighten, appStaff, openingStroke, signatureMarks, squeezeOf, staffPath } from './strip-image.js';
+import { decode, opening } from './strip-tokens.js';
 import { staffOfLine } from './strip-merge.js';
 
 // TWO KINDS OF WORKER, so that the memory each needs can be given back (the WASM heap never shrinks, a terminated worker
@@ -82,10 +82,26 @@ async function readLines({ base, photo, page, found: fromFinder, staves: mode },
     const out = await kit.reader.run({ picture: new kit.ort.Tensor('float32', x, [1, 1, HEIGHT, WIDTH]) });
     const [, steps, classes] = out.out.dims;
     const d = decode(out.out.data, steps, classes);
-    lines.push({ ...f, tokens: d.tokens.map((n) => kit.tokens[n]), sure: d.sure, at: d.at, stroke: openingStroke(data, squeezeOf(staffPath(f.lines).along)) });
+    const tokens = d.tokens.map((n) => kit.tokens[n]);
+    const squeeze = squeezeOf(staffPath(f.lines).along);
+    lines.push({ ...f, tokens, sure: d.sure, at: d.at, stroke: openingStroke(data, squeeze), sig: signatureOf(data, squeeze, tokens, d.at) });
     say();
   }
   return { lines, ms: performance.now() - t0 };
+}
+
+// THE KEY SIGNATURE'S MARKS at a line's opening (signatureMarks), for strip-merge.js to ask which clef they stand under:
+// the pieces from the picture's left end to a space past the token after the key, and where the reader put the clef, the
+// key and that token, in staff spaces from the picture's left end. Null where the line opens with no signature.
+function signatureOf(data, squeeze, tokens, at) {
+  const { key } = opening(tokens);
+  if (!key || key === 'key-0') return null;
+  const k = tokens.indexOf(key);
+  const col = (i) => (at[i] + 0.5) * STEP_PX;
+  const space = (c) => Math.round((c / squeeze / PX) * 100) / 100;
+  const end = k + 1 < tokens.length ? col(k + 1) : col(k) + 4 * PX * squeeze;
+  const clef = tokens.slice(0, k).findIndex((t) => t.startsWith('clef-'));
+  return { pieces: signatureMarks(data, squeeze, 0, end + PX * squeeze), clef: clef >= 0 ? space(col(clef)) : null, key: space(col(k)), next: k + 1 < tokens.length ? space(col(k + 1)) : null };
 }
 
 self.onmessage = async (e) => {
