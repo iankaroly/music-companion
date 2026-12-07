@@ -32,10 +32,13 @@ held-out scan takes and the fresh set are refused by name.
    window. Outside every window the samples are the recording's, bit for bit.
 3. Which notes: score notes played once, in time order. Round r of R shifts every R-th note from the r-th, so every note
    is shifted exactly once and its two neighbours are not shifted in that round. The amounts cycle through `--shifts`.
+   On the cello takes the unit is the printed head: the playings of a head that a repeat plays twice are shifted together,
+   and the scan routes count the head's one verdict once.
 4. The null control (default on, `--no-null` drops it): round 0's notes spliced again from the take put through the
    shifter at a ratio of exactly 1. Whatever moves there is resynthesis and fades, not pitch: the floor under the rest.
 5. The routes, built the way the app builds them: notation `old` and `jar` (jumps+attack+repeats), scanned pages
-   `strips-jumps` and `shapes-hybrid` (pairing path+scraps), tuning 'cents', goodWithin 8 (the app's default tolerance).
+   `strips-jumps` and `shapes-hybrid` (pairing path+scraps), tuning 'cents', goodWithin 8 (the app's default tolerance),
+   A4 = the take's own (urmp parts are tuned 437.5-448 Hz), as a player would set it in the app.
 
 ## What it reports, per route
 

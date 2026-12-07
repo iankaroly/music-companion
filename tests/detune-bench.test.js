@@ -4,6 +4,7 @@
 import { describe, it, expect } from 'vitest';
 import { splice, exactHz, centsBetween, harmonicTone, plan, tierOf, BANDS } from '../tools/detune-lib.mjs';
 import { intonationBounds, intonationStatus } from '../src/ui/chart-utils.js';
+import { profileFor } from '../tools/detune-bench.mjs';
 
 const SR = 44100;
 
@@ -42,5 +43,10 @@ describe('detune bench', () => {
     expect(BANDS.badly).toBe(intonationBounds().badly);
     const name = { good: 'in tune', off: 'slightly', bad: 'clearly' };
     for (const c of [-40, -25, -24.9, -8, -7.9, 0, 7.9, 8, 24.9, 25, 40]) expect(tierOf(c)).toBe(name[intonationStatus(c)]);
+  });
+
+  it('gives every urmp instrument its own family (saxophone a wind, bassoon not a bass)', () => {
+    const want = { violin: 'strings', viola: 'strings', cello: 'strings', flute: 'winds', clarinet: 'winds', saxophone: 'winds', oboe: 'winds', bassoon: 'winds', trumpet: 'brass', horn: 'brass', trombone: 'brass', tuba: 'brass' };
+    for (const [name, fam] of Object.entries(want)) expect(profileFor(name)).toBe(fam);
   });
 });

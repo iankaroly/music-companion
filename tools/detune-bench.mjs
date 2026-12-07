@@ -31,7 +31,9 @@
 //   strips-jumps   scanned page read by the strip reader, scan aligner 'jumps' (its reader's default), pairing 'path+scraps'
 //   shapes-hybrid  scanned page read by the app's own reader, 'hybrid' (its default), pairing 'path+scraps'
 //                  (scan-view.js: pairNotes -> syncTake -> scanClicks(scanClickOptionsFor) -> scanVerdicts)
-//   Tuning 'cents' (the default) read whole (no lazy queue), goodWithin 8 (chart-utils.js default tolerance), a4 440.
+//   Tuning 'cents' (the default) read whole (no lazy queue), goodWithin 8 (chart-utils.js default tolerance). A4 = the take's
+//   own (manifest a4: urmp parts are tuned 437.5-448, MusicNet 440), as a player sets it in the app: heard at 440, a part
+//   at 448 starts ~31 c sharp and a +20 c shift would cross into the next semitone (code review, 2026-12-06).
 //   Scan pages: the wave 4 gaps harness's stored readings (reads-strips / reads-shapes, read once by the app's own reader);
 //   a truth note is the detected head within 0.75 staff spaces of where it is printed (as e2e-gaps.mjs). Cello takes only.
 //
@@ -68,7 +70,6 @@ const SHEETS = join(homedir(), 'data/sheets');
 const READS = { strips: join(BENCH, 'wave4/gaps/scan/reads-strips'), shapes: join(BENCH, 'wave4/gaps/scan/reads-shapes') };
 const CELLO = ['2217', '2218', '2219', '2220', '2221', '2222'];
 const SPENT = /229[3-8]|fresh/;
-const A4 = 440;
 const GOOD = 8;
 const ALL_ROUTES = ['old', 'jar', 'strips-jumps', 'shapes-hybrid'];
 const NOTATION = { old: 'old', jar: 'jumps+attack+repeats' };
@@ -81,13 +82,19 @@ const TAP = 0.75;
   if (b.good !== BANDS.good || b.badly !== BANDS.badly || GOOD !== b.good) throw new Error(`detune: bands ${JSON.stringify(BANDS)} are not the app's ${JSON.stringify(b)}`);
 }
 
-const profileFor = (name) => (INSTRUMENTS.find((f) => f.examples.split(/[,\s]+/).includes(name)) ?? instrumentById(undefined)).id;
+// the instrument family a manifest's name belongs to; a word of the list may be a prefix of the name ('sax' -> 'saxophone':
+// matched as whole words only, the six urmp saxophone parts got the strings profile; code review, 2026-12-06)
+// A whole word first, so 'bassoon' is a wind and not a 'bass'.
+const wordsOf = (f) => f.examples.split(/[,\s]+/).filter(Boolean);
+const profileFor = (name) => (INSTRUMENTS.find((f) => wordsOf(f).includes(name))
+  ?? INSTRUMENTS.find((f) => wordsOf(f).some((w) => w.length >= 3 && name?.startsWith(w))) ?? instrumentById(undefined)).id;
+export { profileFor };
 
 // --- the take as main.js hears it (feed + finishRecording: both segmenters, in the order they are collected) ------------
-function hear(samples, sr) {
+function hear(samples, sr, a4) {
   const analyzer = new Analyzer(sr, { dual: true, hopSize: 512 });
-  const main = new NoteSegmenter({ a4: A4, ...segmentation() });
-  const second = new NoteSegmenter({ a4: A4, ...segmentation(), minDuration: 0.12 });
+  const main = new NoteSegmenter({ a4, ...segmentation() });
+  const second = new NoteSegmenter({ a4, ...segmentation(), minDuration: 0.12 });
   const notes = []; const readings = [];
   const take = (n, chord) => { if (Number.isFinite(n?.midi)) notes.push(chord ? Object.assign(n, { chord: true }) : n); };
   for (let at = 0; at < samples.length; at += 512) {
@@ -105,16 +112,16 @@ function hear(samples, sr) {
 
 // --- the routes ---------------------------------------------------------------------------------------------------------
 const tuningOf = (audio) => ({ a2: false, cents: true, audio }); // tuning-option.js 'cents', read whole
-function notationRoute(id, { notes, readings }, score, audio, family) {
+function notationRoute(id, { notes, readings }, score, audio, family, a4) {
   const aligned = alignScore(notes, score, { nearMiss: false });
   const chosen = ALIGNERS[id];
   const options = chosen ? { ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps } } : {}), audio } : null;
   const everySound = [...new Set([...(aligned?.attempts ?? []).map((a) => a?.played), ...(aligned?.extras ?? [])])]
     .filter((n) => Number.isFinite(n?.start)).sort((a, b) => a.start - b.start);
   const clicks = clicksFromAlignment(aligned.attempts, options ? { ...options, ...(options.aligner === 'jumps' ? { heard: everySound } : {}) } : undefined);
-  return notationVerdicts({ attempts: aligned.attempts, clicks, heard: everySound, readings, a4: A4, nearMiss: false, family, goodWithin: GOOD, tuning: tuningOf(audio) });
+  return notationVerdicts({ attempts: aligned.attempts, clicks, heard: everySound, readings, a4, nearMiss: false, family, goodWithin: GOOD, tuning: tuningOf(audio) });
 }
-function scanRoute(route, { notes, readings }, layout, audio, family) {
+function scanRoute(route, { notes, readings }, layout, audio, family, a4) {
   const { choice } = SCAN[route];
   const heads = headsOf(layout);
   const played = notes;
@@ -123,7 +130,7 @@ function scanRoute(route, { notes, readings }, layout, audio, family) {
   const recording = { duration: audio.samples.length / audio.sampleRate, sampleRate: audio.sampleRate, extract: () => audio.samples };
   const options = scanClickOptionsFor(recording, choice, 'path+scraps');
   const clicks = scanClicks({ heads, bridge, pairing, options: { ...options, heard: played } });
-  return scanVerdicts({ heads, marks: pairing.marks, clicks, played, readings, a4: A4, family, octaveShift: pairing.octaveShift ?? 0, goodWithin: GOOD, tuning: tuningOf(audio) });
+  return scanVerdicts({ heads, marks: pairing.marks, clicks, played, readings, a4, family, octaveShift: pairing.octaveShift ?? 0, goodWithin: GOOD, tuning: tuningOf(audio) });
 }
 
 // which detected head each printed head is: nearest within TAP staff spaces, one to one (tools/e2e-gaps.mjs `match`)
@@ -140,16 +147,20 @@ function match(truthHeads, placed, heads) {
 }
 
 // for a cello take: per scan route, label row index -> detected head index (or absent)
-function scanMaps(rec, rows, cond) {
+export function scanMaps(rec, rows, cond) {
   const truth = JSON.parse(readFileSync(join(SHEETS, 'truth.json'), 'utf8'));
   const R = truth.recs[rec]; const S = truth.suites[R.suite];
   const pages = R.pages; const mine = new Set(R.mvs);
   const truthHeads = S.heads.filter((h) => pages.includes(h.page)).map((h) => ({ ...h, p: pages.indexOf(h.page), mine: mine.has(h.mv) }));
-  // a label row is a printed head of this movement, played once, sure, the same pitch and starting within 2 ms
+  // a label row is one playing of a printed head of this movement: sure, the same pitch, one of its occurrences starting within
+  // 2 ms. A head played twice (2218-2222 repeat most of their music) has two rows: both are shifted in the same round by the
+  // same amount (groupsOf below), and the head's one verdict is counted once, on its first row. (The first version took
+  // heads played once only and so measured the scan routes on 2217 alone: code review, 2026-12-06.)
   const tiOfRow = rows.map((r) => {
-    const ti = truthHeads.findIndex((h) => h.mine && h.sure && h.occ.length === 1 && h.midi === r.midi && Math.abs(h.occ[0].t - r.start) < 0.002);
+    const ti = truthHeads.findIndex((h) => h.mine && h.sure && h.midi === r.midi && h.occ.some((o) => Math.abs(o.t - r.start) < 0.002));
     return ti >= 0 ? ti : null;
   });
+  const firstRow = new Map(); tiOfRow.forEach((ti, i) => { if (ti !== null && !firstRow.has(ti)) firstRow.set(ti, i); });
   const out = {};
   for (const [route, { reader }] of Object.entries(SCAN)) {
     const file = join(READS[reader], `read-${rec}-${cond}.json`);
@@ -157,9 +168,9 @@ function scanMaps(rec, rows, cond) {
     const read = JSON.parse(readFileSync(file, 'utf8'));
     if (read.placed.length !== truthHeads.length) throw new Error(`detune: ${file} places ${read.placed.length} heads, truth has ${truthHeads.length}`);
     const t2d = match(truthHeads, read.placed, headsOf(read.layout));
-    out[route] = { layout: read.layout, di: tiOfRow.map((ti) => (ti === null || !t2d.has(ti) ? null : t2d.get(ti))) };
+    out[route] = { layout: read.layout, di: tiOfRow.map((ti, i) => (ti === null || !t2d.has(ti) || firstRow.get(ti) !== i ? null : t2d.get(ti))) };
   }
-  return out;
+  return { routes: out, tiOfRow };
 }
 
 // --- one take -----------------------------------------------------------------------------------------------------------
@@ -186,6 +197,7 @@ function runItem(job) {
   const item = JSON.parse(readFileSync(job.path, 'utf8'));
   if (item.split !== 'design' || SPENT.test(item.id) || SPENT.test(job.path)) throw new Error(`detune: ${item.id} is not a design item`);
   const profile = setInstrument(profileFor(item.instrument)).id;
+  const a4 = Number.isFinite(item.a4) ? item.a4 : 440;
   const { samples, sr } = readWavF32(item.wav);
   const midiOf = new Map(item.scoreNotes.map((n) => [n.id, n.midi]));
   const count = new Map(); for (const t of item.truth) count.set(t.scoreId, (count.get(t.scoreId) ?? 0) + 1);
@@ -198,9 +210,18 @@ function runItem(job) {
   const score = item.scoreNotes.map((n, k) => ({ n, k })).sort((a, b) => a.n.onsetBeats - b.n.onsetBeats || a.n.midi - b.n.midi || a.k - b.k)
     .map(({ n }) => ({ id: n.id, midi: n.midi, onsetBeats: n.onsetBeats, durBeats: n.durBeats }));
   const routes = job.routes.filter((r) => NOTATION[r] || (SCAN[r] && job.cello));
-  const scan = job.cello && routes.some((r) => SCAN[r]) ? scanMaps(job.rec, clean, job.cond) : null;
+  const maps = job.cello ? scanMaps(job.rec, clean, job.cond) : null;
+  const scan = maps?.routes ?? null;
+  // THE UNIT A ROUND SHIFTS: a printed note. On notation every row is its own note; on the cello takes the rows that are
+  // playings of one printed head (a repeat) go together, so the scan route's one verdict for that head has one shift behind it.
+  const groupOf = clean.map((r, i) => (maps && maps.tiOfRow[i] !== null ? `h${maps.tiOfRow[i]}` : `r${i}`));
+  const groups = [...new Set(groupOf)];
+  const gIndex = new Map(groups.map((g, k) => [g, k]));
   const salt = [...item.id].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % job.shifts.length;
-  const rounds = plan(clean.length, job.rounds, job.shifts, salt);
+  const rounds = plan(groups.length, job.rounds, job.shifts, salt).map((pick) => {
+    const by = new Map(pick.map((p) => [p.index, p.cents]));
+    return clean.map((r, i) => ({ index: i, cents: by.get(gIndex.get(groupOf[i])) })).filter((p) => p.cents !== undefined);
+  });
   // THE NULL CONTROL (on by default, --no-null): round 0's notes spliced again from the take put through the shifter at a ratio of
   // exactly 1. What moves there is the resynthesis and the fades, not the pitch: the floor under every number of the real rounds.
   const nullPick = job.null ? rounds[0].map((p) => ({ index: p.index, cents: 0 })) : null;
@@ -215,17 +236,17 @@ function runItem(job) {
   for (const pass of passes) {
     const take = pass.samples();
     const audio = { samples: take, sampleRate: sr };
-    const heard = hear(take, sr);
+    const heard = hear(take, sr, a4);
     for (const route of routes) {
       let at;
-      if (NOTATION[route]) { const vm = notationRoute(NOTATION[route], heard, score, audio, profile); at = clean.map((r) => vm.get(r.id)); }
-      else { const vm = scanRoute(route, heard, scan[route].layout, audio, profile); at = clean.map((r, i) => (scan[route].di[i] === null ? undefined : vm.get(scan[route].di[i]))); }
+      if (NOTATION[route]) { const vm = notationRoute(NOTATION[route], heard, score, audio, profile, a4); at = clean.map((r) => vm.get(r.id)); }
+      else { const vm = scanRoute(route, heard, scan[route].layout, audio, profile, a4); at = clean.map((r, i) => (scan[route].di[i] === null ? undefined : vm.get(scan[route].di[i]))); }
       got[route].push(at.map((v) => (v === undefined ? null : [v?.kind ?? 'none', Number.isFinite(v?.cents) ? Math.round(v.cents * 100) / 100 : null])));
     }
   }
   const cpu = process.threadCpuUsage(t0);
   return {
-    id: item.id, set: item.set, instrument: item.instrument, profile, seconds: samples.length / sr, sr,
+    id: item.id, set: item.set, instrument: item.instrument, profile, a4, seconds: samples.length / sr, sr,
     rows: clean.map((r) => [r.id, r.midi, Math.round(r.start * 1e4) / 1e4, Math.round(r.end * 1e4) / 1e4]),
     rounds: rounds.map((pick) => pick.map((p) => [p.index, p.cents])), nullRound: nullPick ? nullPick.map((p) => p.index) : null, got,
     cpuSeconds: (cpu.user + cpu.system) / 1e6, wallSeconds: (Date.now() - w0) / 1000, rubberbandWallSeconds: rbSeconds, passes: passes.length,
