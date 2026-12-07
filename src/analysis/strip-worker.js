@@ -94,6 +94,11 @@ async function readLines({ base, photo, page, found: fromFinder, staves: mode },
 // the pieces from the picture's left end to a space past the token after the key, and where the reader put the clef, the
 // key and that token, in staff spaces from the picture's left end. Null where the line opens with no signature.
 function signatureOf(data, squeeze, tokens, at) {
+  // only the 'cut' clef/key choice reads it: whatever goes wrong here must not cost a line its reading
+  try { return signatureAt(data, squeeze, tokens, at); } catch { return null; }
+}
+
+function signatureAt(data, squeeze, tokens, at) {
   const { key } = opening(tokens);
   if (!key || key === 'key-0') return null;
   const k = tokens.indexOf(key);

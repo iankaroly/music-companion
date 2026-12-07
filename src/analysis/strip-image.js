@@ -515,7 +515,7 @@ export function signatureMarks(data, squeeze = 1, from = 0, to = WIDTH) {
   const marks = [];
   for (const box of boxes) {
     const same = marks.find((m) => Math.min(m.r, box.r) - Math.max(m.l, box.l) + 1 >= 0.5 * Math.min(m.r - m.l + 1, box.r - box.l + 1));
-    if (same) { same.l = Math.min(same.l, box.l); same.r = Math.max(same.r, box.r); same.t = Math.min(same.t, box.t); same.b = Math.max(same.b, box.b); same.px.push(...box.px); }
+    if (same) { same.l = Math.min(same.l, box.l); same.r = Math.max(same.r, box.r); same.t = Math.min(same.t, box.t); same.b = Math.max(same.b, box.b); for (const q of box.px) same.px.push(q); } // a loop: a spread of a big piece's pixels overflows the argument limit
     else marks.push({ ...box, px: [...box.px] });
   }
   const round = (v) => Math.round(v * 100) / 100;

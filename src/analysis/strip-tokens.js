@@ -164,7 +164,11 @@ export function carryLines(lines, { sure = null, least = 0, lend = null } = {}) 
   let clef = null; let key = null; let clefSure = 1; let lent = true;
   lines.forEach((tokens, i) => {
     const from = [];
-    // `lend` false: this line's own opening clef is not lent to a neighbour (a clef changed further along it still is)
+    // `lend` false: this line's own opening is not lent to a neighbour (a clef changed further along it still is), and
+    // its key is not asked either. As a veto (the line above may carry its key down only if this one agrees) it cost
+    // more than it saved: on the design pages 2 more lines named wrong (a key changed mid-line the reader did not see,
+    // design d35 cut 2.4) and 2 fewer (d31: a C-major line took seven flats from below), against hiding it.
+    // Measured on the design half of the clef/key bench, wave 7.
     const below = opens.findIndex((o, j) => j > i && o.clef);
     const next = below >= 0 && (!lend || lend[below]) ? opens[below] : undefined;
     let c = opens[i].clef;

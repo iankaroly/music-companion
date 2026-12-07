@@ -792,8 +792,15 @@ describe('pages cut through their clefs (clefkey cut)', () => {
     expect(signatureLonger(seven, 'key-5b', 'tenor')).toBe('key-7b');
     expect(signatureLonger(seven, 'key-7b', 'tenor')).toBe(null);
     expect(signatureLonger(seven, 'key-5b', 'bass')).toBe(null);
-    // three flats and a note after them are not four flats
+    // three flats and a note after them are not four flats, nor is the first note's own flat just past the key token
     expect(signatureLonger(marks([0, 1.5, -0.5], 'b'), 'key-3b', 'treble')).toBe(null);
+    const own = marks([0, 1.5, -0.5], 'b');
+    own.pieces.push({ x: 7, top: 2.4, bottom: 0.5, w: 0.9 }); own.next = 6.8;
+    expect(signatureLonger(own, 'key-3b', 'treble')).toBe(null);
+    // a fourth mark too far on from the third is no part of it either
+    const far = marks([0, 1.5, -0.5], 'b');
+    far.pieces.push({ x: 7.6, top: 2.4, bottom: 0.5, w: 0.9 }); far.next = 9.5;
+    expect(signatureLonger(far, 'key-3b', 'treble')).toBe(null);
     // tenor clef: the 4th line is middle C, flat under seven flats and not under five
     const read = three([['clef-C4', 'key-5b'], ['clef-C4', 'key-5b'], ['clef-C4', 'key-5b']], [11, 11, 11], { sigs: [seven, seven, seven] })
       .map((l) => ({ ...l, tokens: l.tokens.map((t) => (t === 'note-L3_4' ? 'note-L4_4' : t)) }));
@@ -814,6 +821,13 @@ describe('pages cut through their clefs (clefkey cut)', () => {
     const doubt = three([['clef-F4', 'key-3b'], altoRead, ['clef-F4', 'key-3b']], [5, 5, 5], { sigs: [null, null, bassSig] });
     expect(names(doubt, 'agree').every((m) => m === null)).toBe(true);
     expect(names(doubt, 'cut')).toEqual([null, null, null, null, 50, 51]);
+    // a line whose opening is withheld lends its key to no line above (design d31 cut 1.0: a C-major line took seven
+    // flats from a line the signature confirmed)
+    expect(carryLines([['note-L3_4'], ['clef-C3', 'key-7b', 'note-L3_4']], { lend: [true, false] })[0].key).toBe('key-0');
+    expect(carryLines([['note-L3_4'], ['clef-C3', 'key-7b', 'note-L3_4']])[0].key).toBe('key-7b');
+    // a line at the edge whose marks say treble, its alto clef unread, borrows no clef from the whole lines around it
+    const held = three([['clef-F4', 'key-3b'], altoRead, ['clef-F4', 'key-3b']], [30, 5, 30], { sigs: [bassSig, trebleSig, bassSig] });
+    expect(names(held, 'cut')).toEqual([50, 51, null, null, 50, 51]);
   });
   it('takes a line a finder column further in than one at the edge as at the edge too (nearEdge)', () => {
     // MEASURED (wave 7): on a page cut a space through its alto clefs, the finder starts one line in its second column
