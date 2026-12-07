@@ -319,11 +319,147 @@ function arbitrated(pack) {
   const evidence = own.evidenceOf?.(pitches) ?? frameEvidence(own.audio.samples, own.audio.sampleRate, pitches);
   const { clicks, runs } = arbitrate({ mine, other, pitchesOf, evidence, pitches });
   own.onStats?.({ arbiter: runs });
-  if (!playings) return clicks;
-  const how = String(playings).split('+');
-  const later = arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open: how.includes('open'), both: how.includes('both'), ...(how.includes('free') ? { near: 0 } : {}) });
-  own.onStats?.({ arbiterLater: later.runs });
-  return later.clicks;
+  let out = clicks;
+  if (playings) {
+    const how = String(playings).split('+');
+    const later = arbitrateLater({ clicks, mine, other, pitchesOf, evidence, pitches, open: how.includes('open'), both: how.includes('both'), ...(how.includes('free') ? { near: 0 } : {}) });
+    own.onStats?.({ arbiterLater: later.runs });
+    out = later.clicks;
+  }
+  if (!arbiter.time) return out;
+  const timed = arbitrateTime({ clicks: out, other, pitchesOf, evidence, pitches, heard: own.heard, ...(typeof arbiter.time === 'object' ? arbiter.time : {}) });
+  own.onStats?.({ arbiterTime: timed.stretches });
+  return timed.clicks;
+}
+
+// THE TAKE'S OWN TIMELINE, NOT THE PAGE'S ORDER (`arbiter.time`, laterplay track, wave 7; off unless asked). `arbitrate`
+// cuts the two answers into runs of heads in PRINTED order and weighs a run by its heads' FIRST times; `arbitrateLater` does
+// the same for the k-th time through. Both miss the commonest way a repeat goes wrong on a page the app's reader read: the
+// pairing runs ON past the end of the repeated stretch, onto the heads printed after it, and comes back late (design 2220
+// vector: the first pass runs on to head 104 where the take went back after head 85, and the second starts at head 16, so
+// heads 86-104 were given the second time through's opening and heads 0-15 no time at all; 2222 photo the same, 72 heads
+// on and 121 back). Weighed by first times, the path's answer there (heads 0-15 at 0.6-8.7 s, where the hybrid has
+// nothing, then 49.6-58.0 s) is "somewhere else" from the hybrid's stretch and is not taken.
+// Here every time through of every head is an EVENT on the take's timeline. Events both answers give (same head, within
+// AGREE) are agreed; between two agreed events each answer says which heads begin when, and the stretch of take between
+// them is the same audio for both, so there is no other passage to come from. Each answer is worth what its heads explain
+// of that audio: frame by frame the head(s) it has sounding, their own pitch's evidence over ARB_THETA (`fill`), plus how
+// much each of its notes rises where it begins (`rise`, as `arbitrate`'s worth). The path's events replace the hybrid's in
+// a stretch where it is worth more by `margin` (per frame of the stretch), and never where that leaves a head of the
+// hybrid's with no time at all that the path gives none (as `arbitrate`: a time is not traded for none).
+// `room` (heads; null = off): the path's heads in a stretch must be printed within `room` of the agreed heads either side of
+// it, or between them (a look-alike passage elsewhere on the page sounds as well as the right one).
+const TIME_GROUP = 0.03;
+export function arbitrateTime({ clicks, other, pitchesOf, evidence: F, pitches, margin = 0.02, rise = 0, room = null, theta = ARB_THETA, score = 'fill', least = 0.3, heard = null, near = 0.08, same = 0, alone = null }) {
+  const row = new Map(pitches.map((m, r) => [m, r]));
+  const timed = (c) => Number.isFinite(c?.start);
+  const timesOf = (c) => (c?.times?.length ? c.times : timed(c) ? [c] : []).filter(timed);
+  const events = (answer, side) => answer.flatMap((c, i) => (pitchesOf[i]?.length ? timesOf(c).map((obj) => ({ i, t: obj.start, obj, side })) : []));
+  const A = events(clicks, 'A');
+  const B = events(other, 'B');
+  const ofHead = new Map();
+  for (const b of B) (ofHead.get(b.i) ?? ofHead.set(b.i, []).get(b.i)).push(b);
+  for (const a of A) {
+    let best = null;
+    for (const b of ofHead.get(a.i) ?? []) if (!b.agreed && Math.abs(b.t - a.t) < AGREE && (!best || Math.abs(b.t - a.t) < Math.abs(best.t - a.t))) best = b;
+    if (best) { a.agreed = true; best.agreed = true; }
+  }
+  const anchors = A.filter((a) => a.agreed).sort((x, y) => x.t - y.t);
+  const stretchOf = (t) => { let lo = 0; let hi = anchors.length; while (lo < hi) { const m = (lo + hi) >> 1; if (anchors[m].t < t) lo = m + 1; else hi = m; } return lo; };
+  const open = new Map();
+  for (const e of [...A, ...B]) if (!e.agreed) { const k = stretchOf(e.t); (open.get(k) ?? open.set(k, { A: [], B: [] }).get(k))[e.side].push(e); }
+  const frameOf = (t) => Math.round((t - F.frameSeconds / 2) / F.hop); // the frame centred at t
+  const level = (i, f) => {
+    let best = 0;
+    for (const m of pitchesOf[i]) { const r = row.get(m); if (r !== undefined && f >= 0 && f < F.frames) best = Math.max(best, F.ev[r][f]); }
+    return best;
+  };
+  const reach = Math.max(1, Math.round(ARB_REACH / F.hop));
+  const whole = Math.ceil(F.frameSeconds / F.hop);
+  const mean = (i, a, b) => { let s = 0; let n = 0; for (let f = a; f < b; f++) { s += level(i, f); n++; } return n ? s / n : 0; };
+  const risen = (e) => { const f = Math.round(e.t / F.hop); return Math.max(0, mean(e.i, f, f + reach) - mean(e.i, f - whole - reach, f - whole)); };
+  // what an answer's heads explain of the frames from..to: `start` sounding first (the agreed heads at the left end)
+  const worth = (list, start, from, to) => {
+    const moments = [];
+    for (const e of [...list].sort((x, y) => x.t - y.t)) {
+      const last = moments[moments.length - 1];
+      if (last && e.t - last.t < TIME_GROUP) last.heads.push(e.i); else moments.push({ t: e.t, heads: [e.i] });
+    }
+    let s = 0;
+    let now = start;
+    let next = 0;
+    for (let f = from; f < to; f++) {
+      const at = F.hop * f + F.frameSeconds / 2;
+      while (next < moments.length && moments[next].t <= at) now = moments[next++].heads;
+      if (now.length) s += now.reduce((sum, i) => sum + level(i, f), 0) / now.length - theta;
+    }
+    return s + rise * reach * list.reduce((sum, e) => sum + risen(e), 0);
+  };
+  const how = new Set(String(score).split('+'));
+  const sounds = (heard ?? []).filter((n) => Number.isFinite(n?.start) && Number.isFinite(n?.midi));
+  const take = new Set();
+  const stretches = [];
+  for (const [k, { A: a, B: b }] of open) {
+    if (!b.length) continue;
+    const left = k > 0 ? anchors[k - 1] : null;
+    const right = k < anchors.length ? anchors[k] : null;
+    const ts = [...a, ...b].map((e) => e.t);
+    const from = frameOf(left ? left.t : Math.min(...ts));
+    const tail = Math.max(1, ...ts) - Math.min(...ts);
+    const to = frameOf(right ? right.t : Math.max(...ts) + Math.min(2, Math.max(0.5, tail / Math.max(1, b.length))));
+    const start = left ? anchors.filter((x) => Math.abs(x.t - left.t) < TIME_GROUP).map((x) => x.i) : [];
+    // 'events': each answer worth the sum over its own notes in the stretch of `arbitrate`'s worth (its pitch's evidence
+    // just after it begins, over ARB_THETA, and how much it rose there), taken by `least` more
+    const own = (e) => { const f = Math.round(e.t / F.hop); return mean(e.i, f, f + reach) - theta + risen(e); };
+    // 'heard' (+'events'): a note is worth 1 where the segmenter heard a sound of its pitch begin within `near` of it
+    const met = (e) => (sounds.some((n) => Math.abs(n.start - e.t) <= near && pitchesOf[e.i].includes(n.midi)) ? 1 : 0);
+    const by = (list) => list.reduce((x, e) => x + (how.has('heard') ? met(e) : 0) + (how.has('events') ? own(e) : 0), 0);
+    const counted = how.has('heard') || how.has('events');
+    const wa = counted ? by(a) : worth(a, start, from, to);
+    const wb = counted ? by(b) : worth(b, start, from, to);
+    let ok = counted ? wb - wa > least : wb - wa > margin * Math.max(1, to - from);
+    // `alone`: where the hybrid has no note of its own in the stretch there is nothing to weigh the path against, and its
+    // notes must each be worth this much on average (a path a note late lands on rises as well; 2219 photo)
+    if (ok && alone !== null && !a.length) ok = wb / b.length >= alone;
+    // a time the hybrid has is not traded for none
+    if (ok) {
+      const losing = new Set(a.map((e) => e.i));
+      for (const i of losing) {
+        const keeps = timesOf(clicks[i]).length > a.filter((e) => e.i === i).length;
+        if (!keeps && !b.some((e) => e.i === i)) { ok = false; break; }
+      }
+    }
+    if (ok && room !== null && (left || right)) {
+      const ends = [left?.i, right?.i].filter((x) => x !== undefined);
+      const lo = Math.min(...ends) - room; const hi = Math.max(...ends) + room;
+      ok = b.every((e) => e.i >= lo && e.i <= hi);
+    }
+    stretches.push({ from: from * F.hop, to: to * F.hop, mine: wa, other: wb, a: a.length, b: b.length, taken: ok });
+    if (ok) take.add(k);
+  }
+  if (!take.size) return { clicks, stretches };
+  const kept = new Map();
+  const put = (i, obj) => (kept.get(i) ?? kept.set(i, []).get(i)).push(obj);
+  const changed = new Set();
+  // `same` (s): in a stretch taken, a time of the path's that the hybrid has for the same head within `same` is the same
+  // playing placed a little apart, and the hybrid's stays (its times sit closer on the note: within 100 ms fell where the
+  // path's replaced them)
+  const twin = (e, list) => same > 0 && list.some((x) => x.i === e.i && !x.agreed && Math.abs(x.t - e.t) <= same && stretchOf(x.t) === stretchOf(e.t));
+  for (const a of A) { if (!a.agreed && take.has(stretchOf(a.t)) && !twin(a, B)) changed.add(a.i); else put(a.i, a.obj); }
+  for (const b of B) {
+    if (b.agreed || !take.has(stretchOf(b.t)) || twin(b, A)) continue;
+    changed.add(b.i);
+    put(b.i, { start: b.obj.start, estimated: !!b.obj.estimated });
+  }
+  const out = clicks.map((c, i) => {
+    if (!changed.has(i)) return c;
+    const list = [];
+    for (const x of (kept.get(i) ?? []).sort((p, q) => p.start - q.start)) if (!list.length || x.start - list[list.length - 1].start >= AGREE) list.push(x);
+    if (!list.length) return null;
+    const [first] = list;
+    return { start: first.start, estimated: !!first.estimated, ...(first.toward !== undefined ? { toward: first.toward } : {}), ...(list.length > 1 ? { times: list } : {}) };
+  });
+  return { clicks: out, stretches };
 }
 
 // EVERY TIME THROUGH, NOT ONLY THE FIRST (`arbiter.playings`, playings track, wave 7; off unless asked). `arbitrate` weighs
