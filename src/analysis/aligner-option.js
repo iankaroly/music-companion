@@ -129,6 +129,14 @@ const SCAN = 'scan-aligner';
 // ALIGNERS above, where 'jumps+attack+repeats' stays a choice and the default is off. false = the scan routes as before.
 export const SCAN_REPEATS = true;
 const scanRepeats = SCAN_REPEATS ? { repeats: true } : {};
+// EVERY TIME THROUGH OF A REPEAT WEIGHED BY THE ARBITER, NOT ONLY THE FIRST (playings track, wave 7; scan-clicks.js
+// `arbitrateLater`, option `arbiter.playings`). 'hybrid+jumps' chose between its two answers by each head's FIRST time, so a
+// head both agreed on there kept the hybrid's later times however wrong, and a head the pairing played once kept one time
+// where the path had found the repeat. With it on, design e2e 2217-2222, app routes, PER PLAYING (each time through a head
+// is played scored on its own press; see ~/data/sync-bench/wave7/playings/REPORT.md for the full tables): see the FINAL
+// there. OFF: the pre-written rule asked +2.0 points per playing on the plain pool and this is well short of it.
+// The first time through never moves, so right note as measured so far, the rings and their colours are unchanged.
+export const SCAN_ARBITER_PLAYINGS = false;
 export const SCAN_ALIGNERS = Object.freeze({
   hybrid: { aligner: 'hybrid', ...(SCAN_REPEATS ? { hybrid: { ...scanRepeats } } : {}) },
   jumps: { aligner: 'jumps', names: 'heard', ...(SCAN_REPEATS ? { jumps: { ...scanRepeats } } : {}) },
@@ -138,7 +146,10 @@ export const SCAN_ALIGNERS = Object.freeze({
   // moved that run and did not take it from another passage. Costs both aligners' CPU and one more frame-evidence pass.
   'hybrid+jumps': {
     aligner: 'hybrid', ...(SCAN_REPEATS ? { hybrid: { ...scanRepeats } } : {}),
-    arbiter: { aligner: 'jumps', names: 'heard', ...(SCAN_REPEATS ? { jumps: { ...scanRepeats } } : {}) },
+    arbiter: {
+      aligner: 'jumps', names: 'heard', ...(SCAN_REPEATS ? { jumps: { ...scanRepeats } } : {}),
+      ...(SCAN_ARBITER_PLAYINGS ? { playings: SCAN_ARBITER_PLAYINGS } : {}),
+    },
   },
 });
 // THE SCANNED-PAGE ALIGNER DEFAULT FOLLOWS THE READER THAT READ THE PAGES (wave 4, lead's decision after the strip reader
