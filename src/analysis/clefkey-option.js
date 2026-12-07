@@ -19,8 +19,8 @@ export const CLEFKEY_CHOICES = ['old', 'agree', 'cut'];
 // THE DEFAULT (wave 7, clefcut track): 'cut'. Measured, strip route, against 'agree' (main 610cc01), lines named under a
 // WRONG opening clef or key: design pages (now with cut 1.8) 7 -> 2; wave 6's held-out, now seen: MuseScore survey
 // 77 -> 36 (cut1.0 6 -> 0, cut1.8 43 -> 28, cut2.4 28 -> 8), verovio Bravura/Leland/Petaluma 26 -> 10 (cut1.0 10 -> 0,
-// cut1.8 11 -> 6, tight 1 -> 0); higher on no page kind, photographs included. Opening read right 76.3 -> 80.4,
-// 72.5 -> 77.4, 83.7 -> 87.1%, lower on no kind; mid-line changes named wrong 14 -> 12, 3 -> 3, 4 -> 4. New held-out
+// cut1.8 11 -> 6, tight 1 -> 0); higher on no page kind, photographs included. Opening read right 77.5 -> 81.6,
+// 74.0 -> 79.0, 83.7 -> 87.1%, lower on no kind; mid-line changes named wrong 14 -> 12, 3 -> 3, 4 -> 4. New held-out
 // numbers (abcm2ps, LilyPond + Gonville, unused MuseScore pages): ~/data/sync-bench/wave7/clefcut/REPORT.md. A stored
 // 'agree' or 'old' stays what it was.
 export const DEFAULT_CLEFKEY = 'cut';
