@@ -156,9 +156,15 @@ for (const aligner of ALIGNERS) {
   const coloured = got.rows.filter((r) => ['good', 'sharp', 'flat'].includes(r.kind));
   check(`notation (${aligner}): the page matched and notes are coloured`, got.ok && coloured.length >= 6,
     `${coloured.length} of ${got.rows.length} coloured: ${got.rows.map((r) => r.kind).join(' ')}`);
-  check(`notation (${aligner}): every coloured note is judged on the sound its press starts at`,
-    coloured.every((r) => !r.clickEstimated && Math.abs(r.soundStart - r.clickStart) < 1e-3),
-    coloured.filter((r) => r.clickEstimated || Math.abs(r.soundStart - r.clickStart) >= 1e-3).map((r) => r.sid).join(',') || 'all');
+  // a sure press is the sound's start; under TUNING a2 / cents+a2 a guessed press inside a sound of the printed pitch is judged,
+  // under cents+near only one within NEAR_S (50 ms) of that sound's start (note-verdict.js guessedAsSure / nearAsSure)
+  const guessOk = (r) => r.clickEstimated && r.soundMidi === r.printed && (/a2/.test(TUNING ?? '') ? r.clickStart >= r.soundStart - 1e-3
+    : /near/.test(TUNING ?? '') ? Math.abs(r.clickStart - r.soundStart) <= 0.05 + 1e-6 : false);
+  const onSound = (r) => (!r.clickEstimated && Math.abs(r.soundStart - r.clickStart) < 1e-3) || guessOk(r);
+  check(`notation (${aligner}): every coloured note is judged on the sound its press starts at${/a2|near/.test(TUNING ?? '') ? ` (or, under ${TUNING}, a guess its rule allows)` : ''}`,
+    coloured.every(onSound),
+    coloured.filter((r) => !onSound(r)).map((r) => `${r.sid} est ${r.clickEstimated} off ${Math.round(1000 * (r.clickStart - r.soundStart))} ms`).join(',')
+      || `all${coloured.some(guessOk) ? `; guesses judged: ${coloured.filter(guessOk).map((r) => `${r.sid} ${Math.round(1000 * (r.clickStart - r.soundStart))} ms`).join(',')}` : ''}`);
   check(`notation (${aligner}): …by its cents from the PRINTED note (worked out here)`,
     coloured.every((r) => r.soundMidi === r.printed && hue(r.source ? r.cents : 100 * (r.soundMidi - r.printed) + r.soundCents) === r.kind),
     coloured.map((r) => `${r.kind}${Math.round(r.cents)}`).join(' '));

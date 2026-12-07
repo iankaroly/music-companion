@@ -53,14 +53,48 @@ export function samplesOf(recording) {
   return samples;
 }
 
-export function clickOptionsFor(recording, aligner = loadAligner()) {
+export function clickOptionsFor(recording, aligner = loadAligner(), { a4 = null, listen = PATH_LISTEN } = {}) {
   const chosen = ALIGNERS[known(aligner)];
   if (!chosen || typeof recording?.extract !== 'function') return null;
   const samples = samplesOf(recording);
   if (!samples?.length) return null;
   // a new options object each time (the samples shared): the route may add to its options (heard, pins), and the table
   // above stays as it is
-  return { ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps } } : {}), audio: { samples, sampleRate: recording.sampleRate } };
+  return listenAt({ ...chosen, ...(chosen.jumps ? { jumps: { ...chosen.jumps } } : {}), audio: { samples, sampleRate: recording.sampleRate } }, a4, listen);
+}
+
+// WHERE THE PATH LISTENS FOR EACH PRINTED PITCH (wave 6 keepcolour; ~/data/sync-bench/wave6/keepcolour/REPORT.md). The path with
+// jumps and the hybrid confirm a note's place by the rise of its pitch's evidence (gap-path.js frameEvidence: the strongest
+// harmonic peak within `halfCents` of where the pitch is, at `a4`). Their defaults are A 440 and +-25 c, whatever A the player
+// set. A note played 30 c sharp on a part tuned to A 448 (+31 c: urmp is tuned 437.5-448) sits ~60 c above where it is listened
+// for: its evidence never rises, its place is refused as a guess and the note goes grey ('its place in the recording is a guess').
+// Known-detune bench, fit half, jumps+attack+repeats: of the coloured notes that lost their colour once shifted, 69 % went that way.
+//   'a440'  as before 2026-12-07: A 440, +-25 c.
+//   'a4'    the A the player set (the one the colours are judged against), and +-PATH_HALF_CENTS.
+// Notation only: a scanned page's routes (scanClickOptionsFor) are unchanged.
+//   'a4off'  as 'a4' only where the player's A is more than PATH_OFF_CENTS from 440; otherwise exactly 'a440' (wave 6 keepcolour
+//            round 2: the +-40 c band alone cost MusicNet (A 440) 0.5 @100 on the path, 86.1 -> 85.6, free-bench design).
+export const PATH_LISTENS = Object.freeze(['a440', 'a4', 'a4off']);
+// DEFAULT since 2026-12-07 (wave 6 keepcolour, LEAD'S CALL with the owner asleep, flagged to him): PATH_LISTEN 'a4off' with tuning
+// 'cents+near2'. Known-detune bench (tools/detune-bench.mjs), CHECK half (urmp 04 06 10 13 17 21 23 28 30 32 43 + MusicNet 2218/2220/2222,
+// run once), jumps+attack+repeats: share of shifted coloured notes that lose their colour 34.8 -> 17.8 % against a pre-written bar of
+// 17.4 % = clause 1 MISSED by 0.4 points (a +-1 c shift alone loses 13.5 % on the fit half: the clause mostly measures the shifter);
+// coloured as recorded 29.3 -> 38.2 %, sign right 99.5 -> 99.5 %, wrong-way 1 -> 1, err p90 1.44 -> 1.46 c; route old 17.4 -> 17.2 % lost.
+// Notation @100 / RIGHT0 unchanged (free-bench design: MusicNet 86.1 / 77.7 identical; urmp at its own A 97.5 -> 97.6 / 90.1 -> 90.6).
+// ~/data/sync-bench/wave6/keepcolour/REPORT.md FINAL-2.
+export const PATH_LISTEN = 'a4off';
+export const PATH_HALF_CENTS = 40;
+export const PATH_OFF_CENTS = 5;
+const offCents = (a4) => (Number.isFinite(a4) && a4 > 0 ? Math.abs(1200 * Math.log2(a4 / 440)) : 0);
+/** The click options with the path's evidence listening at `a4` (+-PATH_HALF_CENTS) under 'a4' (and 'a4off' where the A is off
+ * 440); as given under 'a440' or for 'old'. */
+export function listenAt(options, a4, listen = PATH_LISTEN) {
+  if (listen === 'a4off' && offCents(a4) <= PATH_OFF_CENTS) return options;
+  if (!options || (listen !== 'a4' && listen !== 'a4off')) return options;
+  const at = { ...(Number.isFinite(a4) && a4 > 0 ? { a4 } : {}), halfCents: PATH_HALF_CENTS };
+  if (options.aligner === 'jumps') return { ...options, jumps: { ...(options.jumps ?? {}), gap: { ...(options.jumps?.gap ?? {}), ...at } } };
+  if (options.aligner === 'hybrid') return { ...options, hybrid: { ...(options.hybrid ?? {}), ...at } };
+  return options;
 }
 
 // How a take is found on a scanned page: the note aligner with its agreement floor ('old'), or one path through the page
