@@ -162,13 +162,15 @@ export const SCAN_ALIGNERS = Object.freeze({
 // PAGES READ BY SHAPES ALONE: 'hybrid+jumps' SINCE WAVE 6 (slow track; the rule pre-written in ~/data/sync-bench/wave6/briefs/
 // slow.md, design 2217-2222, against 7be8ebf, app routes, together with fragmentJump 25 in PAIRINGS below). Pooled right note
 // of sure heads over x0.5 + x0.75 + rb0.5 + rb0.75 (shapes vector + photo on this choice, strips vector on 'jumps'): 83.33 ->
-// 85.70 (shapes 79.43 -> 82.97; fit half 2217/2219/2221 +2.28, check half +2.50). Every other row up, none down: plain vector
-// 85.7 -> 86.5, raster 84.2 -> 86.2, photo 82.2 -> 82.7, photo-soft 40.5 -> 41.5, suite 85.9 -> 87.2; x1.5 83.6 -> 85.4 /
-// 80.0 -> 82.4, x2 82.0 -> 83.3 / 76.0 -> 82.0, rubato 84.6 -> 86.7 / 78.8 -> 81.7, accel 81.3 -> 82.8 / 83.9 -> 84.6
-// (vector / photo). Within the fit half alone photo-soft (-1.1) and accel photo (-1.2) are lower, on 1211 heads each.
-// Costs: both aligners and one more frame-evidence pass: median design take, each computing its own evidence as the app
-// does, 17.2 s against the hybrid's 6.1 and the path's 7.1 (busy machine), so about 4.7 s of CPU per minute of audio
-// against 1.7. A stored 'hybrid' keeps the hybrid alone.
+// 85.67 (shapes 79.43 -> 82.94; fit half 2217/2219/2221 +2.23, check half 2218/2220/2222 +2.51; re-measured after the code
+// review fixes, 0406900). Every other row up, none down: plain vector 85.7 -> 86.6, raster 84.2 -> 86.2, photo 82.2 -> 82.7,
+// photo-soft 40.5 -> 41.9, suite 85.9 -> 87.3; x1.5 83.6 -> 86.1 / 80.0 -> 81.7, x2 82.0 -> 85.1 / 76.0 -> 80.8, rubato
+// 84.6 -> 86.9 / 78.8 -> 81.7, accel 81.3 -> 82.8 / 83.9 -> 84.7 (vector / photo). Within the check half alone accel photo is
+// lower (75.5 -> 74.5, 1211 heads); the fit half has no row lower. Refusal on the app route: no wrong-piece take accepted,
+// right takes accepted unchanged (slow REPORT).
+// Costs: both aligners and one more frame-evidence pass: median design take (about 3.7 min), each computing its own
+// evidence as the app does, 19.4 s against the hybrid's 5.9 and the path's 7.3 (busy machine), so about 5.2 s of CPU per
+// minute of audio against 1.6. A stored 'hybrid' keeps the hybrid alone.
 export const SCAN_DEFAULT_BY_READER = Object.freeze({ strips: 'jumps', shapes: 'hybrid+jumps' });
 export const DEFAULT_SCAN_ALIGNER = 'hybrid';
 
