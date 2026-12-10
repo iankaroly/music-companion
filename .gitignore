@@ -28,5 +28,8 @@ server/
 docs/store/*.png
 docs/store/framed/*.png
 
-# The strip reader (docs/strip-reader.md): model and runtime, copied in by tools/strip-reader-assets.mjs, never committed.
-public/strip-reader/
+# The strip reader (docs/strip-reader.md): model and runtime, copied in by tools/strip-reader-assets.mjs --simd-only.
+# COMMITTED since 2026-12-10: the site deploys from git, so without them in the repo the live app never had the strip
+# reader and every scan fell back to the shapes reader. int8 weights + the SIMD runtime only (19.4 MB, 9.6 MB gzipped);
+# the non-SIMD build for iOS 15.0-16.3 (9.8 MB) stays out: those phones fall back to the shapes reader, as before.
+public/strip-reader/ort-wasm.wasm
