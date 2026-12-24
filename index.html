@@ -1355,7 +1355,12 @@
       background: #fff;
       box-shadow: 0 1px 3px rgb(var(--sh) / 0.12);
     }
-    .scan-page canvas { width: 100%; height: auto; display: block; }
+    /* !important, because paper.js writes the size it DREW the page at on the
+       canvas itself (sizeToBand). The marks are placed in fractions of this
+       box, so after a rotation or a resize a page kept at its old size sits
+       under marks laid out for the new one: 390 -> 844 wide put the rings
+       208 px off their notes and a press played another note. */
+    .scan-page canvas { width: 100% !important; height: auto !important; display: block; }
     /* The marks sit in the same box as the picture and are placed in
        fractions of it, so they cannot drift from the music at any width. */
     .scan-marks { position: absolute; inset: 0; }
