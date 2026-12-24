@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { causeOf, landing, match, misread, occurrences } from '../tools/gen/measure.mjs';
+import { causeOf, landing, match, misread, occurrences, okAfter } from '../tools/gen/measure.mjs';
 
 describe('tools/gen/measure.mjs', () => {
   it('a press is right from 30 ms before the note to the next note, and the label slack widens both ends only for okSlack', () => {
@@ -9,7 +9,13 @@ describe('tools/gen/measure.mjs', () => {
     expect(landing(occ, 1.2).ok).toBe(false);
     expect(landing(occ, 1.25, 0.1)).toMatchObject({ ok: false, okSlack: true });
     expect(landing(occ, 1.31, 0.1).okSlack).toBe(false);
-    expect(landing(occ, null)).toEqual({ ok: false, okSlack: false, off: null });
+    expect(landing(occ, null)).toEqual({ ok: false, okSlack: false, off: null, gap: null });
+  });
+  it('a constant delay can be taken off afterwards', () => {
+    const { off, gap } = landing([{ t: 1, next: 1.2 }], 0.94);
+    expect(okAfter(1000 * off, 1000 * gap, 0)).toBe(false);
+    expect(okAfter(1000 * off, 1000 * gap, -40)).toBe(true);
+    expect(okAfter(null, null, 0)).toBe(false);
   });
   it('a head played twice may be pressed at either playing, and off is from the nearer', () => {
     const r = landing([{ t: 1, next: 2 }, { t: 9, next: 10 }], 9.1);

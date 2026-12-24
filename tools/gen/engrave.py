@@ -306,6 +306,7 @@ def main():
                 if not why: save(one_voice(ET.parse(xml).getroot()), xml)
             elif s == 'bach-violin': save(clean(f'{H}/data/bach-violin/scores/{score[:7]}/{score}.mxl'), xml)
             else: run([MSCORE, '-o', xml, f'{H}/data/expressive-violin/{score[3:]}.mscz']); save(clean(xml), xml)
+        if s == 'urmp' and not why and any(t.findtext('actual-notes') != '3' for t in ET.parse(xml).getroot().iter('time-modification')): why = 'odd tuplets on the page (written-out ornament)'
         if why: skipped.append((d['id'], why)); log('LEFT OUT', d['id'], why); continue
         jn = js_notes(xml)
         same = len(jn) == len(sn) and all(a[1] == b['midi'] + shift for a, b in zip(jn, sn))

@@ -22,7 +22,7 @@ import { createRequire } from 'node:module';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { homedir, tmpdir } from 'node:os';
-import { CAUSES, causeOf, landing, match, misread, occurrences } from './measure.mjs';
+import { CAUSES, causeOf, landing, match, misread, occurrences, okAfter } from './measure.mjs';
 
 const argv = process.argv.slice(2); const CMD = argv[0];
 const has = (n) => argv.includes(`--${n}`);
@@ -39,7 +39,7 @@ const STORE = JSON.parse(flag('store', '{}'));
 const EXTRA = JSON.parse(flag('extra', '{}'));
 const deep = (a, b) => { if (!b) return a; const o = { ...(a ?? {}) }; for (const [k, v] of Object.entries(b)) o[k] = v && typeof v === 'object' && !Array.isArray(v) ? deep(o[k], v) : v; return o; };
 const storage = { getItem: (k) => STORE[k] ?? null, setItem: () => {}, removeItem: () => {} };
-const SLACK = { 'bach-violin': 0.1, urmp: 0, expressive: 0, mutopia: 0 };
+const SLACK = { 'bach-violin': 0.1, urmp: 0.03, expressive: 0.03, mutopia: 0 }; // s: what the labels themselves may be out by (bench-data makers)
 const finite = Number.isFinite;
 if (SPLIT === 'check' && !has('unseal')) { console.error('the check half is sealed: run it with tools/gen/run-check.sh'); process.exit(2); }
 const src = (p) => import(pathToFileURL(join(ROOT, 'src', p)).href);
@@ -213,8 +213,13 @@ async function readIn(page, { b64, kind, heads, look }) {
         const jpeg = await new Promise((go) => shot.toBlob(go, 'image/jpeg', 0.6)); const photo = await createImageBitmap(jpeg);
         const held = document.createElement('canvas'); held.width = photo.width; held.height = photo.height; held.getContext('2d').drawImage(photo, 0, 0);
         let cut; const WHOLE = [[0, 0], [1, 0], [1, 1], [0, 1]];
+        // where no outline is found the app crops to the bright part and tells nobody where (straighten.js cropToBright): the crop is seen in
+        // the canvas call that makes it, or every printed head would be looked for in the wrong place
+        const draw = CanvasRenderingContext2D.prototype.drawImage; let crop = null;
+        CanvasRenderingContext2D.prototype.drawImage = function (im, ...a) { if (a.length === 8 && a[4] === 0 && a[5] === 0) crop = [a[0] / im.width, a[1] / im.height, (a[0] + a[2]) / im.width, (a[1] + a[3]) / im.height]; return draw.call(this, im, ...a); };
         const square = straightenCanvas(held, held.width, held.height, kind === 'photo-soft' ? WHOLE : null, { onQuad: (q) => { cut = q; } });
-        if (!cut) { notes.push(`page ${n}: no corners found`); cut = WHOLE; }
+        CanvasRenderingContext2D.prototype.drawImage = draw;
+        if (!cut) { notes.push(`page ${n}: no corners found${crop ? ', cropped to the bright part' : ''}`); cut = crop ? [[crop[0], crop[1]], [crop[2], crop[1]], [crop[2], crop[3]], [crop[0], crop[3]]] : WHOLE; }
         const back = homography(cut.map(([x, y]) => [x * held.width, y * held.height]), WHOLE); const size = { w: held.width, h: held.height };
         maps.push((u, v) => { const [fx, fy] = frameOf(u, v); return through(back, fx * size.w, fy * size.h); });
         const blob = await new Promise((go) => square.toBlob(go, 'image/jpeg', 0.9)); files.push(new File([blob], `page${n}.jpg`, { type: 'image/jpeg' }));
@@ -278,7 +283,7 @@ async function scoreOne(it) {
       const h = T[ti]; const di = t2d.get(ti); const d = di === undefined ? null : heads[di]; const c = d ? r.clicks[di] : null; const t = c?.start ?? null; const l = landing(h.occ, t, slack);
       const v = d ? verdicts.get(di) : null; const o = h.occ[0]; const name = d ? nameOf(d) : null;
       const cause = causeOf({ found: !!d, placed: r.pairing.placed, t, right: slack ? l.okSlack : l.ok, off: l.off, pitchRight: name === h.midi, neighbours: [...(evs.get(h.ev - 1) ?? []), ...(evs.get(h.ev + 1) ?? [])] });
-      return [ti, l.ok ? 1 : 0, l.okSlack ? 1 : 0, l.off === null ? null : Math.round(l.off * 1000), cause, h.midi, name, d ? misread(name, h.midi) : null, v?.kind ?? 'unringed', finite(v?.cents) ? Math.round(v.cents * 10) / 10 : null, REF(o.t, o.end ?? o.next, h.midi - (P.shift ?? 0)), v?.why ?? null, c?.estimated ? 1 : 0, Math.round((o.next - o.t) * 1000)];
+      return [ti, l.ok ? 1 : 0, l.okSlack ? 1 : 0, l.off === null ? null : Math.round(l.off * 1000), cause, h.midi, name, d ? misread(name, h.midi) : null, v?.kind ?? 'unringed', finite(v?.cents) ? Math.round(v.cents * 10) / 10 : null, REF(o.t, o.end ?? o.next, h.midi - (P.shift ?? 0)), v?.why ?? null, c?.estimated ? 1 : 0, Math.round((l.gap ?? o.next - o.t) * 1000)];
     });
     const row = {
       id: it.id, set: it.set, work: it.work, performer: it.performer, instrument: it.instrument, family: it.family, eng, cond, slack, key: P.key, heads: mine.length, sure: sure.length, found: found.length,
@@ -325,19 +330,21 @@ async function look() {
 }
 
 // ---- the table ----------------------------------------------------------------------
+const DELAY = {}; // ms: each set's own median press delay, over everything in the table (right0)
 const pc = (a, b) => (b ? ((100 * a) / b).toFixed(1) : '-');
 function tally(rs) {
   const R = rs.flatMap((r) => r.rows); const n = R.length; const c = (f) => R.filter(f).length; const col = R.filter((r) => ['good', 'sharp', 'flat'].includes(r[8])); const err = col.filter((r) => r[9] !== null && r[10] !== null).map((r) => Math.abs(r[9] - r[10])).sort((a, b) => a - b); const s = (k) => rs.reduce((a, r) => a + r[k], 0);
   const on = rs.filter((r) => r.placed).flatMap((r) => r.rows);
-  return { pages: rs.length, placed: rs.filter((r) => r.placed).length, n, right: pc(c((r) => r[1]), n), slack: pc(c((r) => r[2]), n), w100: pc(c((r) => r[3] !== null && Math.abs(r[3]) <= 100), n), w250: pc(c((r) => r[3] !== null && Math.abs(r[3]) <= 250), n), placedSlack: pc(on.filter((r) => r[2]).length, on.length), found: pc(s('found'), s('heads')), pitch: pc(s('pitchOk'), s('found')), coloured: pc(col.length, n), p90: err.length > 9 ? err[Math.floor(0.9 * (err.length - 1))].toFixed(1) : '-', lost: Object.fromEntries(CAUSES.slice(1).map((k) => [k, c((r) => r[4] === k)])) };
+  return { pages: rs.length, placed: rs.filter((r) => r.placed).length, n, right: pc(c((r) => r[1]), n), slack: pc(c((r) => r[2]), n), w100: pc(c((r) => r[3] !== null && Math.abs(r[3]) <= 100), n), w250: pc(c((r) => r[3] !== null && Math.abs(r[3]) <= 250), n), right0: pc(rs.reduce((a, r) => a + r.rows.filter((q) => okAfter(q[3], q[13], DELAY[r.set] ?? 0)).length, 0), n), placedSlack: pc(on.filter((r) => r[2]).length, on.length), found: pc(s('found'), s('heads')), pitch: pc(s('pitchOk'), s('found')), coloured: pc(col.length, n), p90: err.length > 9 ? err[Math.floor(0.9 * (err.length - 1))].toFixed(1) : '-', lost: Object.fromEntries(CAUSES.slice(1).map((k) => [k, c((r) => r[4] === k)])) };
 }
 function table() {
   const rs = readdirSync(join(OUT, 'rows')).flatMap((f) => JSON.parse(readFileSync(join(OUT, 'rows', f), 'utf8'))); const L = []; const say = (x) => { L.push(x); log(x); };
-  const head = '| rows | placed/pages | sure heads | right | right +label slack | w100 | w250 | right where placed (slack) | heads found | pitch right (of found) | coloured | cents p90 | ' + CAUSES.slice(1).map((k) => `lost: ${k}`).join(' | ') + ' |';
-  const line = (name, x) => { const t = tally(x); say(`| ${name} | ${t.placed}/${t.pages} | ${t.n} | ${t.right} | ${t.slack} | ${t.w100} | ${t.w250} | ${t.placedSlack} | ${t.found} | ${t.pitch} | ${t.coloured} | ${t.p90} | ${CAUSES.slice(1).map((k) => pc(t.lost[k], t.n)).join(' | ')} |`); };
-  const group = (title, keyOf, list) => { say(`\n### ${title}\n${head}\n|${'---|'.repeat(18)}`); for (const k of [...new Set(list.map(keyOf))].sort()) line(k, list.filter((r) => keyOf(r) === k)); };
+  const head = '| rows | placed/pages | sure heads | right | right +label slack | right0 | w100 | w250 | right where placed (slack) | heads found | pitch right (of found) | coloured | cents p90 | ' + CAUSES.slice(1).map((k) => `lost: ${k}`).join(' | ') + ' |';
+  const line = (name, x) => { const t = tally(x); say(`| ${name} | ${t.placed}/${t.pages} | ${t.n} | ${t.right} | ${t.slack} | ${t.right0} | ${t.w100} | ${t.w250} | ${t.placedSlack} | ${t.found} | ${t.pitch} | ${t.coloured} | ${t.p90} | ${CAUSES.slice(1).map((k) => pc(t.lost[k], t.n)).join(' | ')} |`); };
+  const group = (title, keyOf, list) => { say(`\n### ${title}\n${head}\n|${'---|'.repeat(19)}`); for (const k of [...new Set(list.map(keyOf))].sort()) line(k, list.filter((r) => keyOf(r) === k)); };
+  for (const s of new Set(rs.map((r) => r.set))) { const o = rs.filter((r) => r.set === s && r.eng !== 'mscore-part').flatMap((r) => r.rows).map((q) => q[3]).filter((x) => x !== null).sort((a, b) => a - b); DELAY[s] = o[o.length >> 1] ?? 0; }
   const main = rs.filter((r) => r.eng !== 'mscore-part'); const part = rs.filter((r) => r.eng === 'mscore-part');
-  say(`# ${SET === 'mutopia' ? 'mutopia' : SPLIT}: ${new Set(rs.map((r) => r.id)).size} takes, ${rs.length} take/page pairs; code ${ROOT}; store ${JSON.stringify(STORE)}${has('extra') ? ` extra ${JSON.stringify(EXTRA)}` : ''}`);
+  say(`# ${SET === 'mutopia' ? 'mutopia' : SPLIT}: ${new Set(rs.map((r) => r.id)).size} takes, ${rs.length} take/page pairs; code ${ROOT}; store ${JSON.stringify(STORE)}${has('extra') ? ` extra ${JSON.stringify(EXTRA)}` : ''}\nlabel slack (s) ${JSON.stringify(SLACK)}; median press delay taken off for right0 (ms) ${JSON.stringify(DELAY)}`);
   group('all (sounding pitch printed)', () => 'all', main); group('set', (r) => r.set, main); group('set x engraver', (r) => `${r.set} / ${r.eng}`, main); group('set x page kind', (r) => `${r.set} / ${r.cond}`, main); group('engraver x page kind', (r) => `${r.eng} / ${r.cond}`, main); group('set x instrument', (r) => `${r.set} / ${r.instrument}`, main); group('player', (r) => `${r.set} / ${r.performer}`, main); group('work', (r) => `${r.set} / ${r.work}`, main);
   if (part.length) { group("the player's own transposed part", (r) => r.instrument, part); }
   const w = rs.filter((r) => r.worth);

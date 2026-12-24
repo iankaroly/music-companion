@@ -17,17 +17,20 @@ export function match(truth, placed, heads) {
   return { t2d, d2t };
 }
 
-/** ok: on the note (any playing of it). okSlack: the same with the labels' own error (`slack` s) given on both sides. off: s from the nearest start. */
+/** ok: on the note (any playing of it). okSlack: the same with the labels' own error (`slack` s) given on both sides. off: s from the nearest start,
+ *  gap: s from that start to the next note's (so a table can ask again with a constant delay taken off: `okAfter`). */
 export function landing(occ, t, slack = 0) {
-  if (!finite(t)) return { ok: false, okSlack: false, off: null };
-  let off = Infinity; let ok = false; let okSlack = false;
+  if (!finite(t)) return { ok: false, okSlack: false, off: null, gap: null };
+  let gap = null; let off = Infinity; let ok = false; let okSlack = false;
   for (const o of occ) {
     if (t >= o.t - EARLY && t < o.next) ok = true;
     if (t >= o.t - EARLY - slack && t < o.next + slack) okSlack = true;
-    if (Math.abs(t - o.t) < Math.abs(off)) off = t - o.t;
+    if (Math.abs(t - o.t) < Math.abs(off)) { off = t - o.t; gap = o.next - o.t; }
   }
-  return { ok, okSlack, off };
+  return { ok, okSlack, off, gap };
 }
+/** RIGHT0 of the notation bench: on the note once the set's own median delay (ms) is taken off every press; off, gap in ms */
+export const okAfter = (off, gap, delay) => off !== null && off - delay >= -1000 * EARLY && off - delay < gap;
 
 /** starts: every labelled start of the take, sorted. occ of each label = its start and the next different start. */
 export function occurrences(rows) {
