@@ -104,6 +104,14 @@ describe('the pairing of a transposed part', () => {
     }
   });
 
+  it('music that is its own reverse is believed outright at the printed pitch only, never at a moved one', () => {
+    const up = Array.from({ length: 15 }, (_, i) => i - 3); const scale = [...up, ...up.slice(0, -1).reverse()]; const midis = scale.map((s) => sound(s));
+    const plain = pairNotes(page(scale), play(midis), pairingOptions('path+scraps'));
+    expect(plain.placed).toBe(true);
+    expect(pairNotes(page(scale), play(midis), asked({ family: 'winds', set: 2 }))).toEqual(plain);
+    for (const by of [2, 14]) for (const who of [{ family: 'winds' }, { family: 'winds', set: 2 }]) expect([by, pairNotes(page(scale), play(midis.map((m) => m - by)), asked(who)).placed]).toEqual([by, false]);
+  });
+
   it('a part nobody set has to win by the wider margin', () => {
     // a few notes: enough to be believed where the player said what they play, not where the app is guessing
     const few = play(written.slice(30, 46).map((m) => m - 2));

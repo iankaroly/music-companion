@@ -27,8 +27,8 @@ export const PARTS = Object.freeze([
 ]);
 const every = (part) => [...new Set([...part.winds, ...part.brass])];
 
-// What a part nobody said the player reads has to win by (scan-match.js MATCH: margin 3, floor 12, whole 0.6).
-export const STRICT = Object.freeze({ margin: 4.5, floor: 24, whole: 0.75 });
+// What a part nobody said the player reads has to win by (scan-match.js MATCH: margin 3, floor 12).
+export const STRICT = Object.freeze({ margin: 4.5, floor: 24 });
 
 const TUNER = 'tunerSettings'; // main.js applyTunerSettings: [transpose, temperament, root]
 

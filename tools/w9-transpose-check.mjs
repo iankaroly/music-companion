@@ -4,7 +4,8 @@
 //   right   every dev take on its own pages, in every mode: placed or not, by which part (and at concert pitch: the same marks as mode none?)
 //   wrong   every dev take on every page of ANOTHER work, in every mode: must be refused
 //   shift   a take on its own page with every printed pitch moved by 1..11 semitones either way: refused, unless that is a part of the mode
-//   --cut N  not the whole take but three stretches of N notes of it (at 1/4, 1/2, 3/4): a short take proves less
+//   --cut N  not the whole take but three stretches of N notes of it (at 1/4, 1/2, 3/4; --at 0.1,0.6 for others): a short take proves less
+//   --own-pages  (right) the player's own part only, not the concert pages
 //   all     `right` (concert pages), `wrong` or `shift` with every mode at once (w9-transpose-modes.mjs): `--every right|wrong|shift`; --proof asks the modes always
 //   --shard i/n  only every n-th page/take pair from the i-th, for jobs side by side
 // Modes: none | strings | winds | brass (only the family is known) | set2 set3 set7 set9 (the tuner says so; the family is the take's own).
@@ -26,7 +27,7 @@ const split = JSON.parse(readFileSync(join(DATA, 'split.json'), 'utf8')).works;
 const ITEMS = JSON.parse(readFileSync(join(DATA, 'items.json'), 'utf8')).items.filter((it) => split[it.work] === 'dev');
 const notesOf = (it) => JSON.parse(readFileSync(join(HEARD, `${it.id}.json`), 'utf8')).notes.filter((n) => Number.isFinite(n.midi));
 const CUT = Number(flag('cut', 0));
-const takesOf = (it) => { const all = notesOf(it); return CUT && all.length > CUT ? [0.25, 0.5, 0.75].map((f) => { const a = Math.floor(f * (all.length - CUT)); return all.slice(a, a + CUT); }) : [all]; };
+const takesOf = (it) => { const all = notesOf(it); return CUT && all.length > CUT ? flag('at', '0.25,0.5,0.75').split(',').map(Number).map((f) => { const a = Math.floor(f * (all.length - CUT)); return all.slice(a, a + CUT); }) : [all]; };
 const headsAt = (key) => { const f = join(READS, `${key}.json`); if (!existsSync(f)) throw new Error(`no reading of ${key} in ${READS}`); return headsOf(JSON.parse(readFileSync(f, 'utf8')).layout); };
 const partShift = (it) => (it.engravings['mscore-part'] ? JSON.parse(readFileSync(join(DATA, 'pages', `${it.engravings['mscore-part']}.json`), 'utf8')).partShift : 0);
 const MODES = flag('modes', 'none,strings,winds,brass,set2,set3,set7,set9').split(',');
@@ -60,7 +61,7 @@ function one(it) {
   if (EVERY) return every(it);
   const rows = []; const eng = Object.keys(it.engravings);
   if (CMD === 'right') {
-    for (const notes of takesOf(it)) for (const e of eng) for (const cond of e === 'mscore-part' ? ['vector', 'photo'] : ['vector', 'raster', 'photo-soft', 'photo']) {
+    for (const notes of takesOf(it)) for (const e of has('own-pages') ? ['mscore-part'] : eng) for (const cond of e === 'mscore-part' ? ['vector', 'photo'] : ['vector', 'raster', 'photo-soft', 'photo']) {
       const heads = headsAt(`${it.score}-${e}-${cond}`); let base;
       for (const mode of MODES) { const p = pairNotes(heads, notes, optionsOf(mode, it.family)); if (mode === 'none') base = sign(p); rows.push(row(p, { page: `${it.score}-${e}-${cond}`, take: it.id, instrument: it.instrument, family: it.family, e, cond, mode, want: e === 'mscore-part' ? partShift(it) : 0, same: sign(p) === base })); }
     }

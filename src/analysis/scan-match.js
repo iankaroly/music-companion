@@ -321,7 +321,7 @@ export function matchMoved(heads, played, options, parts) {
   const best = bestMove(heads, played, options, parts);
   if (!best) return null;
   const moved = played.map((n) => (Number.isFinite(n?.midi) ? { ...n, midi: n.midi + best.by } : n));
-  const found = matchWhole(heads, moved, { ...options, octaves: false });
+  const found = matchWhole(heads, moved, { ...options, octaves: false, outright: false });
   return found?.accepted ? { ...found, octave: best.by, part: { id: best.id, name: best.name } } : null;
 }
 /** The one interval of `parts` that fits the page as it was read better than the take as played does ({ id, name, by }), or null. */
@@ -386,7 +386,8 @@ function matchWhole(heads, played, options) {
   const perfect = P.reduce((sum, p) => sum + Math.log2(o.exact / ((often.get(p) + 0.5) / (P.length + 20))), 0);
   // MUSIC THAT IS ITS OWN REVERSE. A scale up and down, an arpeggio, is the same music backwards and nearly the same
   // moved by a fourth, so it can never beat what is made of it. It does not have to where the page explains it outright.
-  if (verdict.bits >= Math.max(2 * o.floor, o.whole * perfect)) verdict.need = Math.min(verdict.need, verdict.bits);
+  // Not for a take moved to the player's own part (`outright: false`, matchMoved): 16 notes of another piece got in this way, a tone off.
+  if (o.outright !== false && verdict.bits >= Math.max(2 * o.floor, o.whole * perfect)) verdict.need = Math.min(verdict.need, verdict.bits);
   const answer = { ...verdict, perfect, accepted: false, octave, notes: P.length, otherClef: null, segs: [] };
   if (verdict.bits < verdict.need) return answer;
   // IN ANOTHER KEY. A take moved by a fifth is the page read in tenor clef, so the rivals above, which may read any clef,
