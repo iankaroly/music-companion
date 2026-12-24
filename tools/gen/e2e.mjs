@@ -77,7 +77,8 @@ function pageOf(it, eng, cond) {
   // a label the audio does not support (audit) or whose pitch is another note is no truth; an extra played note is a start all the same
   B.truth.forEach((t, i) => { if (t.mispitch || t.collapsed || (it.set === 'bach-violin' && t.suspect)) { doubt.add(t.scoreId); return; } (by.get(t.scoreId) ?? by.set(t.scoreId, []).get(t.scoreId)).push(occ[i]); });
   // the ids of the page file are those of the take it was first made for; the map of the printed notes to THIS take's labels
-  const sid = P.sids?.[it.id] ? (h) => P.sids[it.id][h.k] : (h) => h.sid;
+  if (!P.sids?.[it.id]) throw new Error(`${base}.json has no label map for ${it.id}: run tools/gen/engrave.py with no arguments`);
+  const sid = (h) => P.sids[it.id][h.k];
   return {
     key: `${it.score}-${eng}-${cond}`, pdf: `${base}${cond === 'raster' ? '-raster' : ''}.pdf`, shift: P.partShift,
     heads: P.heads.map((h) => { const s = sid(h); const o = by.get(s) ?? []; return { p: h.p, x: h.x, y: h.y, dx: h.dx, dy: h.dy, step: h.step, midi: h.midi, sys: h.sys, ev: h.ev, sid: s ?? null, clef: h.clef, mine: true, sure: !!s && !h.bad && !h.tie && !h.grace && o.length > 0 && !doubt.has(s), occ: o }; }),

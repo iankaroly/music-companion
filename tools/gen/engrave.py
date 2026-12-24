@@ -27,7 +27,7 @@ H = os.path.expanduser('~'); HERE = os.path.dirname(os.path.abspath(__file__))
 BENCH = f'{H}/data/sync-bench'; DATA = os.environ.get('GEN_DATA', f'{BENCH}/wave9/generalise/data')
 MSCORE = f'{H}/.local/opt/musescore-headless/MuseScore 4.app/Contents/MacOS/mscore'
 STEPS = 'CDEFGAB'; SEMI = [0, 2, 4, 5, 7, 9, 11]
-arg = sys.argv[1:]; ONLY = arg[arg.index('--only') + 1] if '--only' in arg else None; FORCE = '--force' in arg
+arg = sys.argv[1:]; ONLY = arg[arg.index('--only') + 1] if '--only' in arg else None; FORCE = '--force' in arg; MADE = set()
 LOG = []
 def log(*a): s = ' '.join(str(x) for x in a); LOG.append(s); print(s, flush=True)
 
@@ -241,7 +241,9 @@ ENG = {'verovio': by_verovio, 'mscore': by_mscore, 'lilypond': by_lilypond}
 
 def engrave(score, xml, eng, ids, shift=0):
     d = f'{DATA}/pages/{score}'; os.makedirs(d, exist_ok=True); base = f'{d}/{eng}'
-    if os.path.exists(base + '.json') and not FORCE: return json.load(open(base + '.json'))
+    # --force makes a page once a run: a second take of the same score adds its labels to it, it does not wipe the first one's
+    if os.path.exists(base + '.json') and (not FORCE or base in MADE): return json.load(open(base + '.json'))
+    MADE.add(base)
     tmp = f'{DATA}/tmp/{score}-{eng}'; os.makedirs(tmp, exist_ok=True)
     r = clean(xml); notes = number(r, True); save(r, f'{tmp}/col.musicxml'); r2 = clean(xml); number(r2, False); save(r2, f'{tmp}/black.musicxml')
     at = ENG[eng.split('-')[0]](f'{tmp}/col.musicxml', f'{tmp}/black.musicxml', base, tmp)
@@ -290,6 +292,10 @@ def nw(a, b):
     return out[::-1]
 
 def main():
+    # one run at a time: two of them write the same pages and the later one's items.json wins, whatever code it was started with
+    import fcntl; lock = open(f'{DATA}/.engrave.lock', 'w')
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError: sys.exit('another engrave.py is running')
     os.makedirs(f'{DATA}/scores', exist_ok=True); B = bench_items(); items = []; skipped = []
     use = pick_urmp([d for d in B if d['set'] == 'urmp']) + [d for d in B if d['set'] != 'urmp']
     for d in use:
