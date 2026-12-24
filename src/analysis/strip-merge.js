@@ -10,7 +10,7 @@
 // carry `midi` themselves; notesInOrder takes that and works nothing out from the clef and key.
 import { placeOf, staffPath, interp, SIDE, LONG, TRACE_STEP } from './strip-image.js';
 import { DEFAULT_CLEFKEY } from './clefkey-option.js';
-import { accidentalsFit, agreeAtBreaks, carryLines, closingOf, notesOf, oneMark, opening, repaired, withoutOpening } from './strip-tokens.js';
+import { accidentalsFit, agreeAtBreaks, carryLines, closingOf, notesOf, meterAfter, oneMark, opening, repaired, withoutOpening } from './strip-tokens.js';
 
 const CLEF_NAME = { 'clef-G2': 'treble', 'clef-F4': 'bass', 'clef-C3': 'alto', 'clef-C4': 'tenor' };
 // CTC marks a note a little before its head's middle (measured, docs/strip-reader.md); in staff spaces.
@@ -422,12 +422,14 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
   const staves = (page?.staves ?? []).map((s) => ({ ...s, heads: s.heads.map((x) => ({ ...x })) }));
   const count = { notes: 0, paired: 0, added: 0, unnamed: 0, borrowed: 0, staves: 0, made: 0, moved: 0 };
   const added = [];
+  let meter = null; // the time signature stands on the first line only
+  const meters = lines.map((_, i) => { const above = meter; meter = meterAfter(tokens[i], meter); return above; });
   lines.forEach((line, i) => {
     let si = line.staff;
     if (si < 0) { staves.push(madeStaff(line, w, h, strips)); si = staves.length - 1; count.made += 1; }
     const staff = staves[si];
     if (unsure[i]) { count.unsure = (count.unsure ?? 0) + 1; return; }
-    let { notes, bars } = notesOf(tokens[i], starts[i]);
+    let { notes, bars } = notesOf(tokens[i], { ...starts[i], meter: meters[i] });
     // A LINE NAMED ON ITS SIGNATURE'S WORD IS NOT NAMED PAST A CHANGE IT DID NOT WITNESS. On a page whose openings are
     // refused, the signature witnesses the opening and nothing after it: a key changed further along was misread as often
     // as on a whole page (seven sharps read surely as five), and so was a clef read half-surely; such lines used to be
@@ -455,12 +457,14 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
     const made = [];
     spots.forEach((n, k) => {
       const beats = n.grace ? null : n.beats;
+      // which column of which line the reader heard it in, and that column's place in time (notesOf): scan-clicks.js `written`
+      const when = { line: i, column: n.moment, at: n.at, until: n.until };
       if (head[k] >= 0) {
         const target = staff.heads[mine[head[k]].k];
-        Object.assign(target, { named: true, midi: n.midi, beats, step: n.place, accidental: null, grace: n.grace || undefined, sure: line.sure[n.token], under: n.under });
+        Object.assign(target, { named: true, midi: n.midi, beats, step: n.place, accidental: null, grace: n.grace || undefined, sure: line.sure[n.token], under: n.under, when });
         count.paired += 1;
       } else if (addMissed) {
-        made.push({ x: at[k] / w, y: n.y / h, step: n.place, accidental: null, via: 'strip', beats, beams: 0, named: true, midi: n.midi, grace: n.grace || undefined, sure: line.sure[n.token], under: n.under });
+        made.push({ x: at[k] / w, y: n.y / h, step: n.place, accidental: null, via: 'strip', beats, beams: 0, named: true, midi: n.midi, grace: n.grace || undefined, sure: line.sure[n.token], under: n.under, when });
         count.added += 1;
       }
     });
@@ -495,5 +499,5 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
   const kept = staves.sort((a, b) => a.lines[2][strips >> 1] - b.lines[2][strips >> 1]);
   const spaces = kept.map((s) => s.space).sort((a, b) => a - b);
   count.lines = lines.map((l) => [l.source, l.staff, l.tokens.filter((t) => /^note-/.test(t)).length, l.tokens.slice(0, 3).join(' '), +(l.sure.reduce((a, b) => a + b, 0) / l.sure.length).toFixed(3), +[...l.sure].sort((a, b) => a - b)[l.sure.length >> 2].toFixed(3), l.strength]);
-  return { ...(page ?? { strips, key: null, keySource: null, keyAgreement: { systems: 0, read: 0, agreed: 0, scanned: 0, empty: 0 }, keyReach: null }), staves: kept, space: page?.space ?? spaces[spaces.length >> 1] ?? 0.01, names: count };
+  return { ...(page ?? { strips, key: null, keySource: null, keyAgreement: { systems: 0, read: 0, agreed: 0, scanned: 0, empty: 0 }, keyReach: null }), tall: h / w, staves: kept, space: page?.space ?? spaces[spaces.length >> 1] ?? 0.01, names: count };
 }

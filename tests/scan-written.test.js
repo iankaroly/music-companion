@@ -1,0 +1,176 @@
+import { describe, it, expect } from 'vitest';
+import { headsOf, pairNotes } from '../src/ui/scan-view.js';
+import { mergeStrips } from '../src/analysis/strip-merge.js';
+import { syncTake } from '../src/analysis/scan-sync.js';
+import { columnsOf, packClicks, scanClicks, writtenColumns, writtenSteps } from '../src/analysis/scan-clicks.js';
+import { notesOf } from '../src/analysis/strip-tokens.js';
+import { SCAN_ALIGNERS, SCAN_WRITTEN } from '../src/analysis/aligner-option.js';
+
+// WHAT THE PRINTED PAGE SAYS ABOUT WHEN (presses track, wave 9; scan-clicks.js option `written`).
+const RATE = 22050;
+const hz = (m) => 440 * 2 ** ((m - 69) / 12);
+function render(played) {
+  const out = new Float32Array(Math.ceil((Math.max(...played.map((p) => p.end)) + 0.5) * RATE));
+  for (const { midi, start, end } of played) {
+    const a = Math.floor(start * RATE); const b = Math.min(out.length, Math.floor(end * RATE));
+    for (let i = a; i < b; i++) {
+      const env = Math.min(1, (i - a) / RATE / 0.02) * Math.min(1, (b - i) / RATE / 0.03);
+      let s = 0;
+      for (let h = 1; h <= 8; h++) s += Math.sin(2 * Math.PI * hz(midi) * h * (i / RATE)) / h;
+      out[i] += 0.2 * env * s;
+    }
+  }
+  return out;
+}
+const MIDIS = [57, 60, 64, 62, 65, 59, 69, 67, 71, 66, 64, 72, 70, 62, 57, 68, 65, 73, 61, 60, 67, 63, 70, 58, 66, 69, 74, 62, 71, 59, 64, 68, 61, 72, 65, 57, 63, 69, 60, 66];
+const LONG = 0.75; const SHORT = 0.25; // a dotted quaver and a semiquaver, in crotchets
+const headAt = (midi, x, more = {}) => ({ page: 0, staff: 0, x, y: 0.2, space: 0.01, tall: 1, midi, matchMidi: midi, ...more });
+// heads on two staves of twenty, each a column of its staff's line, in dotted rhythm
+function page() {
+  const heads = []; let at = 0;
+  MIDIS.forEach((m, i) => {
+    if (i === 20) at = 0;
+    const until = at + (i % 2 ? SHORT : LONG);
+    heads.push(headAt(m, 0.05 + (i % 20) * 0.04, { staff: i < 20 ? 0 : 1, when: { line: i < 20 ? 0 : 1, column: i % 20, at, until } }));
+    at = until;
+  });
+  return heads;
+}
+function played(heads, sec = 0.6) {
+  let t = 0.4;
+  return heads.map((h, i) => { const d = (i % 2 ? SHORT : LONG) * sec; const n = { midi: h.midi, start: t, end: t + d }; t += d; return n; });
+}
+function ask(heads, take, heard, options = {}) {
+  const pairing = pairNotes(heads, heard);
+  const bridge = syncTake({ heads, played: heard, pairing });
+  return scanClicks({ heads, bridge, pairing, options: { aligner: 'jumps', names: 'heard', audio: { samples: render(take), sampleRate: RATE }, heard, jumps: { minRun: 3, gap: { confirmRise: 0.1 } }, ...options } });
+}
+const heardOf = (take) => take.map((n) => ({ ...n, end: n.end - 0.02, cents: 0 }));
+const blank = ({ when, ...h }) => ({ ...h, midi: null, matchMidi: null });
+const W = { written: true };
+
+describe("the strip reader's line in time (strip-tokens.js notesOf, `at` and `until`)", () => {
+  const times = (line) => notesOf(line.split(' '), { clef: 'clef-F4', key: 'key-0' }).notes.map((n) => [n.at, n.until]);
+  it('a rest takes its time: a quaver and its rest last as long as the crotchet before them', () => {
+    expect(times('note-L1_4 note-L2_8 rest-8 note-L1_4 note-L2_8 rest-8')).toEqual([[0, 1], [1, 2], [2, 3], [3, 4]]);
+  });
+  it('a note held in one voice does not hold back the other, and does not push it on', () => {
+    expect(times('time-4/4 note-L4_2 chord note-L1_4 note-L1_2 note-L4_2 note-L1_4 barline note-L1_4'))
+      .toEqual([[0, 1], [0, 1], [1, 2], [2, 3], [3, 4], [4, 5]]);
+  });
+  it('a length misread in a chord does not reach the notes after it where the measure is full without it', () => {
+    // the chord's upper note read a dotted crotchet beside its crotchet: as voices the third note would come early
+    expect(times('time-3/4 note-L4_4. chord note-L1_4 note-L2_4 note-L3_4 barline')).toEqual([[0, 1], [0, 1], [1, 2], [2, 3]]);
+  });
+  it('a `chord` with nothing before it (a line start, after a bar line or a rest) is a column of its own, and loses no name', () => {
+    expect(times('chord note-L4_4 note-L5_4')).toEqual([[0, 1], [1, 2]]);
+    expect(times('note-L1_4 barline chord note-L4_4 rest-4 chord note-L5_4 time-3/4 chord note-L3_4')).toEqual([[0, 1], [1, 3], [3, 4], [3, 4]]);
+  });
+  it("a measure's rest lasts as the meter says, else as the line's usual measure; several measures' and a grace note no time", () => {
+    expect(times('time-3/4 rest-measure barline note-L1_4 rest-2 barline grace-L1 note-L2_2.')).toEqual([[3, 6], [6, 6], [6, 9]]);
+    expect(times('note-L1_4 barline multirest count-1 count-2 barline note-L1_4')).toEqual([[0, 1], [1, 2]]);
+    expect(times('note-L1_4 barline note-L1_2. barline note-L1_2. barline rest-measure barline note-L1_4')).toEqual([[0, 1], [1, 4], [4, 10], [10, 11]]);
+  });
+});
+
+it("the merge leaves the line's time and the page's shape on every head it names, and the meter carries to the next line", () => {
+  const five = (y) => [0, 1, 2, 3, 4].map((k) => Array.from({ length: 17 }, (_, i) => [50 + (900 * i) / 16, y + k * 10]));
+  const line = (y, tokens) => ({ lines: five(y), tokens, at: tokens.map((_, k) => 2 + k * 6), sure: tokens.map(() => 1), source: 'finder' });
+  const heads = headsOf([mergeStrips(null, [
+    line(100, ['clef-F4', 'key-0', 'time-3/4', 'note-L4_4', 'note-L5_8', 'rest-8', 'note-S4_4', 'barline']),
+    // full only as two voices: a dotted minim held over a crotchet and a minim
+    line(300, ['clef-F4', 'key-0', 'note-L4_2.', 'chord', 'note-L1_4', 'note-L2_2', 'barline', 'note-L4_4']),
+  ], 1000, 500)]);
+  expect(heads.map((h) => h.tall)).toEqual(heads.map(() => 0.5));
+  expect(heads.map((h) => [h.when.line, h.when.column, h.when.at, h.when.until]).sort((a, b) => a[0] - b[0] || a[2] - b[2]))
+    .toEqual([[0, 0, 0, 1], [0, 1, 1, 2], [0, 2, 2, 3], [1, 0, 0, 1], [1, 0, 0, 1], [1, 1, 1, 3], [1, 2, 3, 4]]);
+});
+
+describe('the page as columns and steps (`written`)', () => {
+  it('steps: the usual one is 1, a grace note a quarter of it, a rest counted, a line end closed by the last note', () => {
+    const when = (line, column, at, until) => ({ when: { line, column, at, until } });
+    const heads = [headAt(60, 0.1, when(0, 0, 0, 1)), headAt(62, 0.2, when(0, 1, 1, 1)), headAt(64, 0.3, when(0, 2, 1, 3)), headAt(65, 0.4, when(0, 3, 3, 4)), headAt(67, 0.1, { staff: 1, ...when(1, 0, 0, 1) }), headAt(69, 0.2, { staff: 1, ...when(1, 1, 1, 2) })];
+    expect(writtenSteps(heads, writtenColumns(heads))).toEqual([0, 1, 1.25, 3.25, 4.25, 5.25]);
+  });
+  it('a rest that opens the next line is counted', () => {
+    const on = (staff, column, at, until) => headAt(60, 0.1 + column * 0.1, { staff, when: { line: staff, column, at, until } });
+    const heads = [on(0, 0, 0, 1), on(0, 1, 1, 2), on(0, 2, 2, 3), on(1, 0, 2, 3), on(1, 1, 3, 4)];
+    expect(writtenSteps(heads, writtenColumns(heads))).toEqual([0, 1, 2, 5, 6]);
+  });
+  it('a line read a constant factor out is the same line, and a page without its times keeps its columns', () => {
+    const heads = page(); const cols = writtenColumns(heads);
+    const twice = heads.map((h) => ({ ...h, when: { ...h.when, at: h.when.at * 2, until: h.when.until * 2 } }));
+    expect(writtenSteps(twice, cols)).toEqual(writtenSteps(heads, cols));
+    expect(writtenSteps(heads.map((h, i) => (i % 3 ? { ...h, when: undefined } : h)), cols)).toBe(cols);
+  });
+  it('one chord is what the reader read as one, however far apart its heads, and notes close together are not', () => {
+    const at = (column, x) => headAt(60 + column, x, { when: { line: 0, column, at: column, until: column + 1 } });
+    expect(writtenColumns([at(0, 0.1), at(0, 0.118), at(1, 0.13), at(2, 0.139)])).toEqual([0, 0, 1, 2]);
+  });
+  it('a head without a name is in the chord it overlaps, measured in the shape of the page', () => {
+    const one = headAt(60, 0.1, { when: { line: 0, column: 0, at: 0, until: 1 } });
+    const other = (x, tall) => writtenColumns([{ ...one, tall }, { ...blank(one), x, tall }]);
+    expect(other(0.111, 1)).toEqual([0, 0]);
+    expect(other(0.115, 1)).toEqual([0, 1]);
+    expect(other(0.115, 1.4)).toEqual([0, 0]);   // a page taller than wide: a space is a larger share of its width
+    expect(other(0.111, 0.5)).toEqual([0, 1]);
+    expect(other(0.111, undefined)).toEqual(columnsOf([one, { ...blank(one), x: 0.111 }])); // a page stored without its shape
+  });
+  it('goes to the worker only when asked for', () => {
+    const heads = page(); const audio = { samples: new Float32Array(10), sampleRate: RATE };
+    expect(packClicks({ heads, options: { aligner: 'jumps', audio } }).heads[0]).not.toHaveProperty('when');
+    expect(packClicks({ heads, options: { aligner: 'jumps', audio, ...W } }).heads[0]).toMatchObject({ tall: 1, when: { until: LONG } });
+  });
+});
+
+describe('press times on such a page', () => {
+  it('notes the audio says nothing of are placed by the lengths, not one step a column', () => {
+    const heads = page(); const take = played(heads, 1);
+    // four notes in the middle sound as one long note of no pitch on the page
+    const sound = [...take.slice(0, 9), { midi: 50, start: take[9].start, end: take[12].end }, ...take.slice(13)];
+    const off = (clicks) => Math.max(...[10, 11, 12].map((i) => Math.abs(clicks[i].start - take[i].start)));
+    expect(off(ask(heads, sound, heardOf(sound)))).toBeGreaterThan(0.5);
+    expect(off(ask(heads, sound, heardOf(sound), W))).toBeLessThan(0.2);
+  });
+  it('both heads of a second get one time', () => {
+    const heads = page(); const take = played(heads); const k = 8;
+    const second = { ...heads[k], midi: heads[k].midi + 2, matchMidi: heads[k].midi + 2, x: heads[k].x + 0.012 };
+    const list = [...heads.slice(0, k + 1), second, ...heads.slice(k + 1)];
+    const sound = [...take, { ...take[k], midi: second.midi }];
+    const [a, b] = ask(list, sound, heardOf(take), W).slice(k, k + 2).map((c) => c?.start);
+    expect(Math.abs(a - take[k].start)).toBeLessThan(0.1);
+    expect(b).toBe(a);
+    const without = ask(list, sound, heardOf(take));
+    expect(without[k + 1]?.start).not.toBe(without[k]?.start);
+  });
+  it('a head without a name has the time of its chord, as a guess; alone, or in a chord not played, none', () => {
+    const base = page(); const take = played(base).slice(0, 27);
+    const beside = (i) => blank({ ...base[i], x: base[i].x + 0.001 });
+    const heads = [...base.slice(0, 9), beside(8), ...base.slice(9, 33), beside(32), ...base.slice(33)].map((h, i) => (i === 5 ? blank(h) : h));
+    expect(ask(heads, take, heardOf(take))[9]).toBeNull();
+    const clicks = ask(heads, take, heardOf(take), W);
+    expect(clicks[9]).toEqual({ start: clicks[8].start, estimated: true });
+    expect(clicks[5]).toBeNull();
+    expect(clicks[34]).toBeNull();
+  });
+});
+
+it('a chord played twice: a mate has both times, and each time that was heard stays as it was', () => {
+  const base = page(); const once = played(base);
+  const end = once[once.length - 1].end + 0.6;
+  const take = [...once, ...once.map((n) => ({ ...n, start: n.start + end, end: n.end + end }))];
+  const mate = { ...base[8], midi: 73, matchMidi: 73, x: base[8].x + 0.012 };
+  const heads = [...base.slice(0, 9), mate, blank({ ...base[8], x: base[8].x + 0.001 }), ...base.slice(9)];
+  const [chord, second, nameless] = ask(heads, take, heardOf(take), W).slice(8, 11);
+  expect(chord.times.map((t) => t.estimated)).toEqual([false, false]);
+  for (const c of [second, nameless]) {
+    expect(c.times.map((t) => t.start)).toEqual(chord.times.map((t) => t.start));
+    expect(c.start).toBe(c.times[0].start);
+    expect(c.estimated).toBe(true);
+  }
+});
+
+it('the choices built on the path with jumps carry it, or none does (SCAN_WRITTEN); the arbiter never', () => {
+  for (const id of ['jumps', 'jumps+attack']) expect(!!SCAN_ALIGNERS[id].written).toBe(SCAN_WRITTEN);
+  expect(SCAN_ALIGNERS['hybrid+jumps'].arbiter).not.toHaveProperty('written');
+});

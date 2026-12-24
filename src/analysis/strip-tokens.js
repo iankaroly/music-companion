@@ -236,6 +236,7 @@ export function notesOf(tokens, start) {
   let marked = new Map(); let held = new Map(); let opens = new Map();
   let pending = null; let last = null; let stacked = false; let tremolo = false; let bar = 0; let column = -1;
   let group = [];
+  const line = []; let moment = null; let moments = -1; // what stands on the line in order, for `placeInTime`
   const flush = () => { notes.push(...group.sort((a, b) => a.place - b.place)); group = []; };
   tokens.forEach((token, i) => {
     const kind = kindOf(token); const rest = token.slice(kind.length + 1);
@@ -256,8 +257,11 @@ export function notesOf(tokens, start) {
         last = { count, alter };
         midi = 12 * (Math.floor(count / 7) + 1) + SEMITONE[((count % 7) + 7) % 7] + alter;
       }
+      // a `chord` with no note before it (a line's start, after a bar line or a rest) has nothing to stand on: a column of its own
+      if (!stacked || !group.length) { moment = { notes: [] }; line.push(moment); moments += 1; }
       if (!stacked) { flush(); column += 1; }
-      group.push({ token: i, place, midi, beats: kind === 'note' && tremolo ? beats / 2 : beats, grace: kind === 'grace', acc, bar, chord: column, under: [clefNow, keyNow] });
+      group.push({ token: i, place, midi, beats: kind === 'note' && tremolo ? beats / 2 : beats, grace: kind === 'grace', acc, bar, chord: column, moment: moments, under: [clefNow, keyNow] });
+      moment.notes.push(group[group.length - 1]);
       if (!stacked) tremolo = false;
       pending = null; stacked = false;
       return;
@@ -268,11 +272,61 @@ export function notesOf(tokens, start) {
     else if (token === 'tie') { if (last) opens.set(last.count, last.alter); }
     else if (kind === 'clef' && clefOk(token)) { bottom = bottomLine(token); clefNow = token; }
     else if (kind === 'key' && keyOk(token)) { sharps = keySharps(token); keyNow = token; }
-    else if (kind === 'rest' || kind === 'multirest') { flush(); tremolo = false; }
-    else if (BARS.has(token)) { flush(); tremolo = false; marked = new Map(); bars.push(i); bar += 1; }
+    else if (kind === 'rest' || kind === 'multirest') {
+      flush(); tremolo = false;
+      // a rest of several measures is counted by who plays along and skipped by who practises alone: it says nothing
+      line.push(token === 'rest-measure' ? { measure: true } : { rest: kind === 'rest' ? lengthOf(rest) ?? 0 : 0 });
+    } else if (kind === 'time') line.push({ meter: meterOf(token) });
+    else if (BARS.has(token)) { line.push({ bar: true }); flush(); tremolo = false; marked = new Map(); bars.push(i); bar += 1; }
   });
   flush();
+  placeInTime(line, start?.meter ?? null);
   return { notes, bars };
+}
+
+// WHEN EACH COLUMN OF THE LINE BEGINS, in crotchets from the line's start (`at`), and when the next one does (`until`; for
+// the last, when it has sounded out, the rests after it counted). A grace note takes no time.
+//
+// TWO WAYS TO COUNT A MEASURE, AND THE MEASURE ITSELF SAYS WHICH. As one line of notes: the next thing comes when the shortest
+// note of the column, or the rest, is over. As voices: it comes when the first of ALL that still sounds is over, so a note
+// held in one voice neither pushes the other on nor is forgotten. Voices are right where two are printed, and one length
+// misread in a chord then throws the rest of the measure out (design 2220, chords on a cello: 84 % of steps right against 93
+// as one line). So a measure is counted as voices only where that fills it and one line does not. How long a measure is: the
+// meter (printed on the first line only: `before` is what the lines above left it at), or the usual length of the line's
+// measures on which both ways agree.
+function countMeasure(items, voices, whole) {
+  let t = 0; let ends = [];
+  const at = items.map((x) => {
+    const here = t; const long = x.notes ? x.notes.map((n) => n.beats) : [x.rest ?? whole];
+    ends = voices ? [...ends.filter((e) => e > here + 1e-6), ...long.map((l) => here + l)] : [here + Math.min(...long)];
+    t = Math.min(...ends);
+    return here;
+  });
+  return { at, total: t };
+}
+function placeInTime(line, before) {
+  const measures = [[]]; const meters = []; let meter = before;
+  for (const x of line) {
+    if (x.meter !== undefined) meter = x.meter ?? meter;
+    else if (x.bar) { if (measures[measures.length - 1].length) measures.push([]); } else { measures[measures.length - 1].push(x); meters[measures.length - 1] = meter; }
+  }
+  const ways = (items, whole) => [false, true].map((voices) => countMeasure(items, voices, whole));
+  const agreed = measures.filter((m) => m.length && m.every((x) => !x.measure)).map((m) => ways(m)).filter(([a, b]) => near(a.total, b.total)).map(([a]) => a.total).sort((a, b) => a - b);
+  const usual = agreed.length ? agreed[agreed.length >> 1] : null;
+  let from = 0; let open = null;
+  measures.forEach((items, m) => {
+    const long = meters[m] ?? usual;
+    const [one, voices] = ways(items, long ?? 4);
+    const { at, total } = long !== null && near(voices.total, long) && !near(one.total, long) ? voices : one;
+    items.forEach((x, k) => {
+      if (!x.notes) return;
+      for (const n of open ?? []) n.until = from + at[k];
+      open = x.notes;
+      for (const n of open) n.at = from + at[k];
+    });
+    if (items.length) from += total;
+  });
+  for (const n of open ?? []) n.until = from;
 }
 
 /**
@@ -324,6 +378,8 @@ const meterOf = (token) => {
   const [count, unit] = text.split('/').map(Number);
   return count > 0 && unit > 0 ? (count * 4) / unit : null;
 };
+/** The measure's length in crotchets after this line: its last time signature's, or `before`. */
+export const meterAfter = (tokens, before = null) => tokens.filter((t) => t.startsWith('time-')).reduce((m, t) => meterOf(t) ?? m, before);
 const TIMED = new Set(['note', 'rest', 'multirest', 'grace', 'chord', 'count', 'tremolo']);
 const near = (a, b) => Math.abs(a - b) < 1e-6;
 
