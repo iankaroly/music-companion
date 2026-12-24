@@ -9,7 +9,7 @@ const ROOT = resolve(flag('root', join(dirname(fileURLToPath(import.meta.url)), 
 const CACHE = join(process.env.HOME, 'data/sync-bench/wave9/generalise/data/cache'); const dirs = (p) => readdirSync(CACHE).filter((d) => d.startsWith(p)).map((d) => join(CACHE, d));
 const json = (p, k) => { for (const d of dirs(p)) try { return JSON.parse(readFileSync(join(d, `${k}.json`), 'utf8')); } catch { /* the other cache */ } throw new Error(`no ${k}`); };
 const T = 'bv-emil-telmanyi_'; const B = ['1005_mov2', '1003_mov2', '1006_mov1', '1005_mov4', '1002_mov4', '1001_mov4', '1002_mov1', '1004_mov1', '1002_mov7', '1006_mov7', '1002_mov6', '1004_mov3', '1006_mov4', '1006_mov5'].map((x) => `bwv${x}`);
-const SIZES = { small: [['bwv1002_mov1'], ['bwv1002_mov1']], '0.9x': [['bwv1003_mov2'], ['bwv1003_mov2']], '1.3x': [['bwv1005_mov2'], ['bwv1005_mov2']], '4x': [B.slice(0, 5), B.slice(0, 2)], '10x': [B, B.slice(0, 5)], 'book-9min': [[...B, ...B], ['bwv1003_mov2']], '25x': [[...B, ...B], B.slice(0, 8)] };
+const SIZES = { small: [['bwv1002_mov1'], ['bwv1002_mov1']], '0.9x': [['bwv1003_mov2'], ['bwv1003_mov2']], '1.3x': [['bwv1005_mov2'], ['bwv1005_mov2']], '4x': [B.slice(0, 3), B.slice(0, 2)], '10x': [B, B.slice(0, 3)], 'book-9min': [[...B, ...B], ['bwv1003_mov2']], '20x': [[...B, ...B], B.slice(0, 3)] };
 const piece = ([book, takes]) => {
   const heads = []; const played = []; let page = 0; let at = 0; let sec = 0;
   for (const b of book) { const { layout } = json('read-', `${b}-mscore-vector`); heads.push({ layout, page }); page += layout.length; }
