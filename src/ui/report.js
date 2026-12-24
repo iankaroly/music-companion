@@ -6,12 +6,13 @@ import { renderOverviewChart, renderNoteChart } from './pitch-chart.js';
 import { intonationStatus, intonationHue, findNoteAt, cursorReading } from './chart-utils.js';
 import {
   noteHue, momentHue, noteMark, closeUpWords, watchPageVerdicts, clearPageVerdicts, notAnotherNote,
-  shownName, writtenName as midiToName,
 } from './page-verdicts.js';
 import { tuningOffset, sayTuningOffset, centreHz } from '../analysis/tuning-offset.js';
+import { midiToName } from '../analysis/note-utils.js';
 import { toggleMenu } from './controls.js';
 import { renderLanding, hideLanding } from './landing.js';
 import { initPassages, hidePassages, offerNote } from './passages.js';
+import { shownName, writtenName } from './page-verdicts.js'; // a transposed part: the page's names
 import { scheduleClick } from '../audio/metronome.js';
 import { rhythmReport } from '../analysis/rhythm.js';
 import { stopWrittenPitch, whenWrittenPitchStarts } from '../audio/written-pitch.js';
@@ -1082,7 +1083,7 @@ function showPlayback(root, tile, note, name, allNotes, recording, extras, tileB
     a4 * 2 ** ((cursorMidi() + Number(refOct.value) * 12 - 69) / 12) *
     INTERVAL_RATIOS[refInterval.value];
   const refreshRefLabel = () => {
-    refBtn.textContent = `+ in-tune ${midiToName(cursorMidi())} drone`;
+    refBtn.textContent = `+ in-tune ${writtenName(cursorMidi())} drone`;
   };
   // What the box says for a given moment: the note under it and how far off it
   // was. Written from two kept nodes rather than an innerHTML string — this
@@ -1115,7 +1116,7 @@ function showPlayback(root, tile, note, name, allNotes, recording, extras, tileB
     const { midi: m, cents } = cursorReading(mf, inside);
     // grey inside a sound the page did not colour, and outside every sound once there is a page
     selected.dataset.state = momentHue(inside, cents);
-    cursorName.textContent = midiToName(m);
+    cursorName.textContent = writtenName(m);
     // inside a sound the page did not colour, the page's words for it rather than cents nobody should read
     const words = inside ? closeUpWords(inside) : null;
     cursorCents.textContent = words ? ` · ${words}` : centsLabel(cents);

@@ -11,9 +11,9 @@
 // Keyed by the sound's start (to the millisecond) and pitch, not by object: the scan review's played notes are copies
 // of the take's (score.js analyseScanTake). Pure apart from the one module-level slot and its watchers.
 
+import { midiToName } from '../analysis/note-utils.js';
 import { intonationHue } from './chart-utils.js';
 import { sayVerdict } from '../analysis/note-verdict.js';
-import { midiToName } from '../analysis/note-utils.js';
 
 export const JUDGED = Object.freeze(new Set(['good', 'sharp', 'flat']));
 
