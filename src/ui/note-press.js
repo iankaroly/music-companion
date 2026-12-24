@@ -80,16 +80,16 @@ export function pillWords(verdict, { name = null, estimated = false } = {}) {
   // ONE RULE for the first words, whatever the verdict (wave 3 codefix review 2: "place a guess" beside "name unread · place
   // a guess" for neighbours on the same page): a note with a name leads with that name; a note whose name the page did not
   // give leads with 'name unread'. Only then comes what is known about the place and the judgement.
-  const called = (verdict?.kind === 'grey' ? verdict.printed : null) ?? name ?? null;
+  const called = (verdict?.kind === 'grey' || verdict?.estimate ? verdict.printed : null) ?? name ?? null;
   const lead = called ?? NAME_UNREAD;
+  // an estimate (cents-estimate.js, off by default) says its number and its +- in place of the reason; the reason stays in the
+  // ring's title and label
+  if (called && verdict?.estimate) return `${lead} · ${sayEstimate(verdict.estimate, { short: true })}`;
   if (verdict?.kind === 'grey') {
     if (verdict.why === 'the name on the page is a guess') {
       if (!called) return `${NAME_UNREAD} · ${estimated ? PLACE_GUESS : 'not judged'}`;
       return `${called}? · ${estimated ? BOTH_GUESS : NAME_GUESS}`;
     }
-    // an estimate (cents-estimate.js, off by default) says its number and its +- in place of the reason; the reason stays in
-    // the ring's title and label
-    if (called && verdict.estimate) return `${lead} · ${sayEstimate(verdict.estimate, { short: true })}`;
     if (verdict.why === 'its place in the recording is a guess') return `${lead} · ${PLACE_GUESS}`;
     const why = called ? SHORT_WHY[verdict.why] ?? null : null;   // an unnamed note's reason would not fit the pill
     return `${lead} · not judged${why ? `, ${why}` : ''}`;

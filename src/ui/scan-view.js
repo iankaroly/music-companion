@@ -1393,10 +1393,10 @@ export async function showScanScore(container, {
     });
     for (const dot of nodes) {
       const v = verdicts.get(Number(dot.dataset.at));
-      const about = estimateTone(v?.kind === 'grey' ? v.estimate : null);
+      const about = estimateTone(v?.estimate);
       if (about) dot.dataset.about = about; else delete dot.dataset.about;
-      if (!v || v.kind === 'none') { delete dot.dataset.tone; continue; }
-      dot.dataset.tone = v.kind;
+      if (!v || v.kind === 'none') delete dot.dataset.tone; else dot.dataset.tone = v.kind;
+      if (!v || (v.kind === 'none' && !v.estimate)) continue;
       const said = sayVerdict(v);
       dot.title = ['good', 'sharp', 'flat'].includes(v.kind) ? `${said} (A4 = ${reference} Hz)` : said;
       const plays = Number(dot.dataset.plays);

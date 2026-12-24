@@ -110,6 +110,8 @@ function describe(verdict, attempt, timing) {
   const bar = `bar ${attempt.score?.measure ?? '?'}`;
   const written = attempt.score?.midi != null ? `${midiToName(attempt.score.midi)}, ` : '';
   if (!verdict || verdict.kind === 'none') {
+    // a guessed press that plays into its own sound (note-verdict.js REACH_S): only with the estimates on
+    if (verdict?.estimate) return `${bar}: ${written}${sayEstimate(verdict.estimate, { spoken: true })}, an estimate, its place in the recording is a guess`;
     if (attempt.verdict === 'missed') return `${bar}: ${written}not played`;
     if (attempt.verdict === 'not-taken') return `${bar}: repeat not taken`;
     if (attempt.verdict === 'not-reached') return `${bar}: outside this take`;
@@ -699,7 +701,7 @@ export function paint(view, {
     }
     // AN ESTIMATE (cents-estimate.js, off by default): the notehead stays grey, and a thin dashed ring round it says which way it
     // probably lies. Never the solid colour, which is a verdict.
-    const about = estimateTone(verdict?.kind === 'grey' ? verdict.estimate : null);
+    const about = estimateTone(verdict?.estimate);
     if (about) {
       const head = (element.querySelector('.vf-notehead') ?? element).getBoundingClientRect();
       const ring = document.createElement('span');

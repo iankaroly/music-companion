@@ -7845,7 +7845,7 @@ function drawScanMarks(ctx) {
     const place = pageToScreen(head.page, head.x, head.y, head);
     if (place) {
       const verdict = state.verdicts?.get(head.headIndex);
-      drawOneMark(ctx, { ...head, tone: verdict?.tone ?? null, about: estimateTone(verdict?.kind === 'grey' ? verdict.estimate : null), mark: MARK[verdict?.kind] ?? null }, place, style, colours, i === soundingMark);
+      drawOneMark(ctx, { ...head, tone: verdict?.tone ?? null, about: estimateTone(verdict?.estimate), mark: MARK[verdict?.kind] ?? null }, place, style, colours, i === soundingMark);
     }
   }
   drawGuesses(ctx, state, style);
