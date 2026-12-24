@@ -116,14 +116,19 @@ function halfWidth(f, cents, m) {
   return Math.max(ESTIMATE.floor, Math.exp(y) - 2);
 }
 
-/** The estimate: { cents, plusMinus, way: 'sharp' | 'flat' | null }, or null where the app has nothing honest to say. */
-export function estimateOf(f) {
-  if (!f || !Number.isFinite(f.cents) || !CALIBRATED.includes(f.family)) return null;
-  if (f.family === 'brass' && f.midi < ESTIMATE.lowBrassBelow) return null;
+/** May a note of this family and sounding pitch have one at all? Asked before its audio is read: the reading is the dear part. */
+export const canEstimate = (family, midi) => CALIBRATED.includes(family) && !(family === 'brass' && midi < ESTIMATE.lowBrassBelow);
+
+/**
+ * The estimate: { cents, plusMinus, way: 'sharp' | 'flat' | null }, or null where the app has nothing honest to say. `goodWithin`:
+ * the player's own "in tune means" (Settings), so a way is never said of a distance the colours call in tune.
+ */
+export function estimateOf(f, { goodWithin = WAY.least } = {}) {
+  if (!f || !Number.isFinite(f.cents) || !canEstimate(f.family, f.midi)) return null;
   const cents = middleOf(f);
   const plusMinus = halfWidth(f, cents, MODEL);
   if (!(plusMinus <= ESTIMATE.limit)) return null;
-  const sure = Math.abs(cents) > WAY.times * plusMinus && Math.abs(cents) >= WAY.least
+  const sure = Math.abs(cents) > WAY.times * plusMinus && Math.abs(cents) >= Math.max(WAY.least, goodWithin)
     && readsOf(f).filter((x) => Math.abs(x - cents) <= WAY.within).length >= WAY.readings
     && f.heardPeriods >= WAY.periods && f.iqr !== null && f.iqr < WAY.iqrBelow && !(Number.isFinite(f.stretch) && f.stretch < WAY.stretch);
   return { cents, plusMinus, way: !sure ? null : cents > 0 ? 'sharp' : 'flat' };

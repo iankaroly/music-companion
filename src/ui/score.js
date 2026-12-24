@@ -10,6 +10,8 @@
 
 import { clickOptionsFor, scanClickOptionsForPages } from '../analysis/aligner-option.js';
 import { tuningFor } from '../analysis/tuning-option.js';
+import { CALIBRATED } from '../analysis/cents-estimate.js';
+import { instrument } from '../analysis/instruments.js';
 import { MARK, clearPageVerdicts } from './page-verdicts.js';
 import { scanShortLines } from './scan-summary.js';
 import { parseScore } from '../analysis/musicxml.js';
@@ -1879,7 +1881,7 @@ async function renderScoreTabOnce() {
   });
   legend(stage, [...(view.clicks?.values() ?? [])].some((c) => c.uncertain), pending?.a4 ?? 440,
     // the estimates are measured after the first paint, so their line is there whenever they are asked for
-    new Set([...[...(view.verdicts?.values() ?? [])].map((v) => v.kind), ...(view.last?.tuning?.estimate ? ['about'] : [])]));
+    new Set([...[...(view.verdicts?.values() ?? [])].map((v) => v.kind), ...(view.last?.tuning?.estimate && CALIBRATED.includes(view.last.family ?? instrument()?.id) ? ['about'] : [])]));
   follow(view.noteheadFor);
   syncDockVisibility();
   return view;

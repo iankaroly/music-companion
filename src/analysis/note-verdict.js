@@ -35,7 +35,7 @@
 
 import { midiToName } from './note-utils.js';
 import { noteCents } from './note-pitch.js';
-import { clarityOf, readSound, estimateFeatures, estimateOf, sayEstimate } from './cents-estimate.js';
+import { clarityOf, readSound, estimateFeatures, estimateOf, canEstimate, sayEstimate } from './cents-estimate.js';
 
 export const GATE = Object.freeze({
   iqrBelow: 40,         // cents, readings of the note
@@ -112,7 +112,7 @@ function estimateReading(tuning, sound, midi, nextStart, a4) {
   const key = `estimate|${sound.start}|${sound.end}|${nextStart}|${midi}|${a4}`;
   if (!memo.has(key)) {
     const run = () => { if (!memo.has(key)) memo.set(key, readNote(audio, sound, midi, nextStart, a4, true, readSound)); };
-    if (tuning.lazy && Array.isArray(tuning.queue)) { tuning.queue.push({ key, run }); return null; }
+    if (tuning.lazy && Array.isArray(tuning.queue)) { tuning.queue.push({ key, run, later: true }); return null; }
     run();
   }
   return { reading: memo.get(key) ?? null };
@@ -123,19 +123,20 @@ function estimateReading(tuning, sound, midi, nextStart, a4) {
 // that). On the design scans it is the largest single cause of a grey head (wave 8 stage 0: 23 %, half of them within 0.1 s);
 // there the press is on the right note for 90-100 % of heads (wave 9 tuning REPORT).
 export const REACH_S = 0.1;
-const reaching = (press, click, paired, printed) => (!press && paired && paired.midi === printed && Number.isFinite(click?.start)
+const LOW_BRASS = 'low brass cannot be read to the cent';
+const reaching = (press, click, paired, printed) => (!press && !click?.pinned && paired && paired.midi === printed && Number.isFinite(click?.start)
   && paired.start > click.start && paired.start - click.start <= REACH_S ? { sound: paired, sure: false } : null);
 
 // One estimator for a whole page. `presses` = each note's press as judged, `printed` its expected pitch, `reached(k)` the sound a
 // press on nothing plays into. Answers a function of (k, the strict verdict): that verdict, untouched but for an `estimate` beside
 // a grey one.
-function estimatorOf(tuning, { presses, printed, reached, heard, readings, features, stretch, nextStart, a4, family }) {
+function estimatorOf(tuning, { presses, printed, reached, heard, readings, features, stretch, nextStart, a4, family, goodWithin }) {
   if (!tuning?.estimate) return (k, v) => v;
   const clarity = clarityOf(heard, readings);
   // each note's own reading by the engine, for `around`: what the notes either side of this one read
   const own = presses.map((p, k) => (p?.sound && Number.isFinite(printed[k]) && p.sound.midi === printed[k] ? centsFrom(p.sound, printed[k]) : null));
   return (k, v) => {
-    if (!Number.isFinite(printed[k]) || (v.kind !== 'grey' && v.kind !== 'none')) return v;
+    if (!Number.isFinite(printed[k]) || (v.kind !== 'grey' && v.kind !== 'none') || !canEstimate(family, printed[k]) || v.why === LOW_BRASS) return v;
     const press = v.kind === 'none' ? reached(k) : own[k] !== null ? presses[k] : null;
     if (!press) return v;
     const got = estimateReading(tuning, press.sound, printed[k], nextStart(k, press), a4);
@@ -144,7 +145,7 @@ function estimatorOf(tuning, { presses, printed, reached, heard, readings, featu
       reading: got.reading, own, k, press, cents: centsFrom(press.sound, printed[k]), feature: features.get(press.sound), clarity: clarity.get(press.sound),
       stretch: stretch[k], midi: printed[k], family,
     });
-    const e = estimateOf(f);
+    const e = estimateOf(f, { goodWithin });
     // 'features' (benches): what the model saw, also where it said nothing
     if (tuning.estimate === 'features') return { ...v, estimate: { ...(e ?? { cents: null, plusMinus: null, way: null }), features: f } };
     return e ? { ...v, estimate: e } : v;
@@ -342,7 +343,7 @@ export function judgeNote({
   }
   const cents = centsFrom(sound, intended);
   if (!sure) return grey('its place in the recording is a guess', cents);
-  if (family === 'brass' && printed < GATE.lowBelow) return grey('low brass cannot be read to the cent', cents);
+  if (family === 'brass' && printed < GATE.lowBelow) return grey(LOW_BRASS, cents);
   const ms = 1000 * (sound.end - sound.start);
   const short = !(ms >= floorMs(intended, { a4, low: lowPart }));
   const alone = !!(sound.chord || !feature || feature.second > GATE.alone || feature.over > GATE.alone);
@@ -414,7 +415,7 @@ export function notationVerdicts({
   const beats = rows.map((a) => a.score.onsetBeats);
   const estimated = estimatorOf(tuning, {
     presses: judged, printed: rows.map((a) => a.score.midi), reached: (k) => reaching(judged[k], clicks?.get?.(rows[k].scoreNoteId), rows[k].played, rows[k].score.midi),
-    heard, readings, features, stretch, nextStart: (k, own) => nextStartOf(k, beats, presses, own), a4, family,
+    heard, readings, features, stretch, nextStart: (k, own) => nextStartOf(k, beats, presses, own), a4, family, goodWithin,
   });
   const out = new Map();
   rows.forEach((a, k) => {
@@ -629,7 +630,7 @@ export function scanVerdicts({
   const estimated = estimatorOf(tuning, {
     presses: judged, printed: heads.map((h, i) => (sureName(i) ? h.midi - shift : null)),
     reached: (i) => reaching(judged[i], clicks?.[i], byHead.get(i)?.[0]?.note, heads[i].midi - shift),
-    heard: played, readings, features, stretch, nextStart: (i, own) => (laterNext.has(i) ? laterNext.get(i) : nextStartOf(i, cols, presses, own)), a4, family,
+    heard: played, readings, features, stretch, nextStart: (i, own) => (laterNext.has(i) ? laterNext.get(i) : nextStartOf(i, cols, presses, own)), a4, family, goodWithin,
   });
   const out = new Map();
   for (const i of byHead.keys()) {

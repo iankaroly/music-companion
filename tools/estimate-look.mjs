@@ -67,13 +67,14 @@ async function show({ width, height, dark, on }) {
     // the times come from a worker and the second readings in slices after the first paint: wait until the page stands still
     const state = () => [...document.querySelectorAll('#score-stage .scan-note, #score-stage .vf-stavenote')].map((n) => `${n.dataset.tone ?? ''}${n.dataset.about ?? ''}${n.getAttribute('aria-label') ?? ''}`).join('|') + document.querySelectorAll('#score-stage .score-mark.about').length;
     let last = ''; let still = 0;
-    for (let i = 0; i < 400 && still < 12; i += 1) { await new Promise((r) => setTimeout(r, 250)); const s = state(); still = s === last && s.length > 5 ? still + 1 : 0; last = s; }
+    for (let i = 0; i < 800 && still < 40; i += 1) { await new Promise((r) => setTimeout(r, 250)); const s = state(); still = s === last && s.length > 5 ? still + 1 : 0; last = s; }
     const rings = [...document.querySelectorAll('#score-stage .scan-note')].map((n) => ({ tone: n.dataset.tone ?? '', about: n.dataset.about ?? '', label: n.getAttribute('aria-label') ?? '', border: getComputedStyle(n).borderTopColor, outline: getComputedStyle(n).outlineStyle }));
     const rows = xml ? [...view.verdicts].map(([sid, v]) => {
       const el = view.map.get(sid)?.gnote?.getSVGGElement?.(); const c = view.clicks.get(sid);
       return { tone: v.kind, cents: v.cents, estimate: v.estimate ?? null, label: el?.getAttribute('aria-label') ?? '', border: el?.querySelector('path')?.getAttribute('fill') ?? null, at: c?.start ?? null };
     }) : rings;
-    return { rows, abouts: document.querySelectorAll('#score-stage .score-mark.about').length, legend: document.querySelector('#score-legend')?.innerText ?? '', marks: document.querySelector('#score-stage .scan-ref-marks')?.textContent ?? '' };
+    return { rows, abouts: document.querySelectorAll('#score-stage .score-mark.about').length, legend: document.querySelector('#score-legend')?.innerText ?? '', marks: document.querySelector('#score-stage .scan-ref-marks')?.textContent ?? '',
+      paper: [...document.querySelectorAll('#score-stage .scan-page:not([hidden])')].map((h) => { const c = h.querySelector('canvas'); return [h, c].map((e) => Math.round(e.getBoundingClientRect().width)).concat(c.style.width || '-'); }) };
   }, { xml, pdf, notes, readings, audio, sr: wav.sr, a4, family });
   const file = join(OUT, `${name}-${width}-${dark ? 'dark' : 'light'}-${on ? 'on' : 'off'}.png`);
   await page.evaluate(() => { const s = document.querySelector('#score-stage'); scrollTo(0, s.getBoundingClientRect().top + scrollY - 150); });
@@ -103,6 +104,7 @@ for (const [width, height] of [[390, 844], [1280, 900]]) for (const dark of [fal
   const strict = (g) => JSON.stringify(g.rows.map((r) => [r.tone, r.cents ?? null, r.at ?? null, r.border]));
   check(`${at}: strict verdicts, colours and press times the same with the estimates on`, strict(off) === strict(on) && off.rows.length > 5, `${off.rows.length} notes, ${JSON.stringify(count(off.rows, 'tone'))}`);
   check(`${at}: off shows no estimate, on shows some`, off.abouts === 0 && !off.rows.some((r) => r.about || r.estimate || /estimate(?!d)/.test(r.label)) && on.rows.some((r) => r.about || r.estimate), `${on.rows.filter((r) => /an estimate/.test(r.label)).length} labels say one; about ${JSON.stringify(count(on.rows, 'about'))}; rings ${on.abouts}`);
+  if (on.paper.length) console.log('    paper: holder, canvas, its own width', JSON.stringify(on.paper));
   if (!dark) console.log('   ', on.marks || on.legend.replace(/\n+/g, ' | '));
 }
 await browser.close();

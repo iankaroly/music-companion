@@ -354,7 +354,7 @@ export function indexNoteheads(view, aligned) {
 // notes, said 'not played' and played its sound); its place is a guess and the pill says that instead.
 export function pressWords(verdict, attempt, { heard = false } = {}) {
   const name = attempt?.score?.midi != null ? midiToName(attempt.score.midi) : null;
-  return verdict && verdict.kind !== 'none' ? pillWords(verdict)
+  return verdict && (verdict.kind !== 'none' || verdict.estimate) ? pillWords(verdict)
     : heard ? pillWords(verdict, { name, estimated: true })
       : name ? `${name}${attempt.verdict === 'missed' ? ' · not played' : ''}` : null;
 }
@@ -501,6 +501,7 @@ export function paint(view, {
     return best;
   };
 
+  const abouts = [];
   for (const [scoreNoteId, engravedNote] of map) {
     const attempts = aligned.byNote.get(scoreNoteId) ?? [];
     // A repeated notehead is drawn once and played more than once. It wears
@@ -703,15 +704,9 @@ export function paint(view, {
     // probably lies. Never the solid colour, which is a verdict.
     const about = estimateTone(verdict?.estimate);
     if (about) {
-      const head = (element.querySelector('.vf-notehead') ?? element).getBoundingClientRect();
-      const ring = document.createElement('span');
-      ring.className = `score-mark about ${about}`;
-      ring.setAttribute('aria-hidden', 'true');
-      ring.style.left = `${head.left - hostBox.left + head.width / 2}px`;
-      ring.style.top = `${head.top - hostBox.top + head.height / 2}px`;
-      ring.style.width = `${head.width + 7}px`;
-      ring.style.height = `${head.height + 7}px`;
-      overlay.append(ring);
+      // this note's OWN head: in a chord the group's first head is the lowest note's
+      const head = gnote.getNoteheadSVGs?.()?.[gnote.vfnote?.[1] ?? 0] ?? element.querySelector('.vf-notehead') ?? element;
+      abouts.push({ host, overlay, head, about });
     }
     let offset = 0;
     for (const mark of comparison ? [] : marks) {
@@ -724,5 +719,32 @@ export function paint(view, {
       overlay.append(el);
       offset += 12;
     }
+  }
+  ringAbouts(abouts);
+}
+
+// The estimates' rings, measured last. They only exist on the repaint after the slices (tuning-refine.js), when the reader has
+// hidden every page but one, and a hidden page has no box: its rings would pile up in its corner. So a hidden page is shown for
+// the length of the measuring, which nobody sees (no frame is painted in between).
+function ringAbouts(abouts) {
+  for (const host of new Set(abouts.map((a) => a.host))) {
+    const mine = abouts.filter((a) => a.host === host);
+    const was = host.style.display;
+    const hidden = host.hidden;
+    if (!host.getClientRects().length) { host.hidden = false; host.style.display = 'block'; }
+    const hostBox = host.getBoundingClientRect();
+    const boxes = mine.map((a) => a.head.getBoundingClientRect());
+    host.style.display = was; host.hidden = hidden;
+    mine.forEach(({ overlay, about }, i) => {
+      if (!boxes[i].width) return;
+      const ring = document.createElement('span');
+      ring.className = `score-mark about ${about}`;
+      ring.setAttribute('aria-hidden', 'true');
+      ring.style.left = `${boxes[i].left - hostBox.left + boxes[i].width / 2}px`;
+      ring.style.top = `${boxes[i].top - hostBox.top + boxes[i].height / 2}px`;
+      ring.style.width = `${boxes[i].width + 7}px`;
+      ring.style.height = `${boxes[i].height + 7}px`;
+      overlay.append(ring);
+    });
   }
 }

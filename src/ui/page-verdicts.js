@@ -106,6 +106,9 @@ export function noteSays(note) {
   return sayVerdict(v);
 }
 
+/** The page's estimate of this sound's tuning (cents-estimate.js, off by default), or null. */
+export const pageEstimateOf = (note) => pageVerdictOf(note)?.estimate ?? null;
+
 /**
  * The close-up's words for a sound the page did NOT colour (report.js, the box over the note inset): '✕ written A4',
  * '8ve written A4', '? the page says A4', 'not judged: too short to read', 'not on the page'. null where there is no

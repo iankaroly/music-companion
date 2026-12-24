@@ -9,7 +9,12 @@ export function refineTuning(tuning, repaint, { alive = () => true, sliceMs = 8,
   const queue = tuning?.queue;
   if (!tuning?.lazy || !Array.isArray(queue) || !queue.length) return () => {};
   const seen = new Set();
-  const work = queue.splice(0).filter((w) => !seen.has(w.key) && seen.add(w.key));
+  const all = queue.splice(0).filter((w) => !seen.has(w.key) && seen.add(w.key));
+  // The estimates' readings (`later`, note-verdict.js estimateReading) cost ten times a second opinion's and colour nothing, so the
+  // colours never wait for them: the second opinions are measured and painted first, and that repaint queues the estimates of the
+  // notes that are still grey, for a round of their own.
+  const first = all.filter((w) => !w.later);
+  const work = first.length ? first : all;
   let cancelled = false;
   let at = 0;
   const cancel = () => { cancelled = true; if (tuning.cancel === cancel) tuning.cancel = null; };

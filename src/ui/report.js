@@ -5,10 +5,11 @@ import { timeStretch } from '../audio/stretch.js';
 import { renderOverviewChart, renderNoteChart } from './pitch-chart.js';
 import { intonationStatus, intonationHue, findNoteAt, cursorReading } from './chart-utils.js';
 import {
-  noteHue, momentHue, noteMark, closeUpWords, watchPageVerdicts, clearPageVerdicts, notAnotherNote,
+  noteHue, momentHue, noteMark, closeUpWords, pageEstimateOf, watchPageVerdicts, clearPageVerdicts, notAnotherNote,
 } from './page-verdicts.js';
 import { tuningOffset, sayTuningOffset, centreHz } from '../analysis/tuning-offset.js';
 import { midiToName } from '../analysis/note-utils.js';
+import { sayEstimate } from '../analysis/cents-estimate.js';
 import { toggleMenu } from './controls.js';
 import { renderLanding, hideLanding } from './landing.js';
 import { initPassages, hidePassages, offerNote } from './passages.js';
@@ -1516,6 +1517,9 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
     // a note the page marks as another note has no cents: the played and the printed names instead
     const other = notAnotherNote(d.played);
     if (other) return `${other.spoken}${d.played.chord ? ', chord note' : ''}`;
+    // an estimated note says its estimate and no second number
+    const about = pageEstimateOf(d.played);
+    if (about) return `${d.name}, not judged, ${sayEstimate(about, { spoken: true })}${d.played.chord ? ', chord note' : ''}`;
     const cents = Math.round(d.played.cents);
     const how = cents === 0 ? 'exactly in tune'
       : `${Math.abs(cents)} cents ${cents > 0 ? 'sharp' : 'flat'}`;

@@ -6,7 +6,9 @@ import { notationVerdicts, scanVerdicts, sayVerdict, REACH_S } from '../src/anal
 import { clicksFromAlignment } from '../src/analysis/scan-sync.js';
 import { alignScore } from '../src/analysis/align-score.js';
 import { tuningFor, loadEstimates, saveEstimates, DEFAULT_ESTIMATES } from '../src/analysis/tuning-option.js';
+import { refineTuning } from '../src/analysis/tuning-refine.js';
 import { pillWords } from '../src/ui/note-press.js';
+import { pressWords } from '../src/ui/score-view.js';
 
 // a steady, well heard cello note whose four readings say 30 c sharp
 const clean = { family: 'strings', midi: 57, engine: 30, cents: 30, whole: 30.5, partials: 29.5, heardPeriods: 120, mad: 1, guess: 0, around: 5, aroundMad: 4, iqr: 5, clarity: 0.97, stretch: 1 };
@@ -35,6 +37,15 @@ describe('estimateOf', () => {
       const e = estimateOf({ ...clean, ...worse });
       expect(e, JSON.stringify(worse)).not.toBe(null); expect(e.way, JSON.stringify(worse)).toBe(null);
     }
+  });
+});
+
+describe('a way is never said of a distance the player calls in tune', () => {
+  it('the setting moves the least distance up, never down', () => {
+    const twelve = { ...clean, engine: 10, cents: 10, whole: 10, partials: 10 };
+    expect(estimateOf(twelve, { goodWithin: 5 }).way).toBe('sharp');
+    expect(estimateOf(twelve, { goodWithin: 8 }).way).toBe('sharp');
+    expect(estimateOf(twelve, { goodWithin: 12 }).way).toBe(null);
   });
 });
 
@@ -137,7 +148,30 @@ describe('beside the strict verdicts', () => {
     // 1.1..1.2 is a gap, so a press 60 ms early is on no sound at all
     const near = at(0.06); expect(near.kind).toBe('none'); expect(near.tone).toBe(null); expect(near.estimate?.cents).toBeCloseTo(20, 0);
     expect(sayVerdict(near)).toMatch(/an estimate: its place in the recording is a guess/);
+    const attempt = { score: { midi: 60 }, verdict: 'match' };
+    expect(pressWords(near, attempt)).toMatch(/^C4 · (about|within) /);
+    // a place the player set by hand is no guess, and gets none
+    const pinned = scanVerdicts({ heads, marks, clicks: [{ start: 0.5 }, { start: 1.14, estimated: false, pinned: true }], played: t.notes, readings: t.readings, family: 'strings', tuning: { a2: true, cents: false, estimate: true, audio: { samples: t.samples, sampleRate: RATE } } }).get(1);
+    expect(pinned.estimate).toBeUndefined();
     const far = at(REACH_S + 0.8); expect(far.estimate).toBeUndefined();
+  });
+});
+
+describe('the cost', () => {
+  it('nothing is read for a family that can have no estimate', () => {
+    const t = quick(28); const score = scoreOf(t.notes); const { attempts } = alignScore(t.notes, score);
+    const tuning = tuningFor({ duration: 3, sampleRate: RATE, extract: () => t.samples }, 'today', true);
+    notationVerdicts({ attempts, clicks: clicksFromAlignment(attempts), heard: t.notes, readings: t.readings, family: 'voice', tuning });
+    expect(tuning.queue.length).toBe(0);
+  });
+  it('the colours never wait for the estimates: second opinions first, a repaint, then the estimates', () => {
+    const ran = []; const tuning = { lazy: true, queue: [] };
+    const est = () => tuning.queue.push({ key: 'e', later: true, run: () => ran.push('estimate') });
+    est(); tuning.queue.push({ key: 's', run: () => ran.push('strict') });
+    const run = [];
+    const refine = () => refineTuning(tuning, () => { ran.push('paint'); if (ran.length < 3) { est(); refine(); } }, { schedule: (fn) => run.push(fn) });
+    refine(); while (run.length) run.shift()();
+    expect(ran).toEqual(['strict', 'paint', 'estimate', 'paint']);
   });
 });
 
