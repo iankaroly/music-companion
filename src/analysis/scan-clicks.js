@@ -120,18 +120,19 @@ export function writtenSteps(heads, columns) {
   return columns.map((c) => at[c]);
 }
 
-// Per column, whether a measure of rest stands after it: the page does not say how long that lasted (strip-tokens.js, `open`).
+// Per column, whether a measure of rest stands after it: the page does not say how long that lasted (strip-tokens.js, `restAfter` and `restBefore`; a
+// column can have both).
 export function openAfter(heads, columns) {
   const at = new Map(); // the first and the last column of each of the reader's (writtenColumns may have made two of one)
   heads.forEach((h, k) => {
-    if (!h.when?.open) return;
+    if (!h.when?.restBefore && !h.when?.restAfter) return;
     const key = `${h.pass}|${h.page}|${h.when.line}|${h.when.column}`;
-    at.set(key, { from: at.get(key)?.from ?? columns[k], to: columns[k], open: h.when.open });
+    at.set(key, { from: at.get(key)?.from ?? columns[k], to: columns[k], when: h.when });
   });
   const open = [];
-  for (const { from, to, open: side } of at.values()) {
-    if (side === 'after') open[to] = true;
-    else if (from > 0) open[from - 1] = true;
+  for (const { from, to, when } of at.values()) {
+    if (when.restAfter) open[to] = true;
+    if (when.restBefore && from > 0) open[from - 1] = true;
   }
   return open;
 }

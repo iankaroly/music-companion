@@ -50,6 +50,8 @@ const heardOf = (take) => take.map((n) => ({ ...n, end: n.end - 0.02, cents: 0 }
 const blank = ({ when, ...h }) => ({ ...h, midi: null, matchMidi: null });
 const W = { written: true };
 
+const mark = (n) => [n.restBefore && 'before', n.restAfter && 'after'].filter(Boolean).join('+') || undefined;
+
 describe("the strip reader's line in time (strip-tokens.js notesOf, `at` and `until`)", () => {
   const times = (line) => notesOf(line.split(' '), { clef: 'clef-F4', key: 'key-0' }).notes.map((n) => [n.at, n.until]);
   it('a rest takes its time: a quaver and its rest last as long as the crotchet before them', () => {
@@ -68,13 +70,31 @@ describe("the strip reader's line in time (strip-tokens.js notesOf, `at` and `un
     expect(times('note-L1_4 barline chord note-L4_4 rest-4 chord note-L5_4 time-3/4 chord note-L3_4')).toEqual([[0, 1], [1, 3], [3, 4], [3, 4]]);
   });
   it('a measure of rest takes no time and is marked, however it is written; a grace note takes none either', () => {
-    const open = (line) => notesOf(line.split(' '), { clef: 'clef-F4', key: 'key-0' }).notes.map((n) => [n.at, n.until, n.open]);
+    const open = (line) => notesOf(line.split(' '), { clef: 'clef-F4', key: 'key-0' }).notes.map((n) => [n.at, n.until, mark(n)]);
     expect(times('time-3/4 note-L1_4 rest-2 barline grace-L1 note-L2_2.')).toEqual([[0, 3], [3, 3], [3, 6]]);
     for (const rest of ['rest-measure', 'rest-measure barline rest-measure', 'multirest count-1 count-2', 'rest-1', 'rest-2.', 'rest-4 rest-2']) {
       expect(open(`time-3/4 note-L1_2. barline ${rest} barline note-L2_2. barline`)).toEqual([[0, 3, 'after'], [3, 6, undefined]]);
       expect(open(`time-3/4 ${rest} barline note-L2_2. barline note-L1_2.`)).toEqual([[0, 3, 'before'], [3, 6, undefined]]);
     }
-    expect(open('time-3/4 note-L1_4 rest-2 barline rest-4 note-L2_2 barline').map((n) => n[2])).toEqual([undefined, undefined]);
+    expect(open('time-3/4 note-L1_2 rest-4 barline rest-4 note-L2_2 barline')).toEqual([[0, 4, undefined], [4, 6, undefined]]);
+  });
+  it('the part of a measure beside a measure of rest goes with it, and two parts that make a measure are one', () => {
+    const of = (rest) => notesOf(`time-3/4 note-L1_4 ${rest} note-L2_4 barline`.split(' '), { clef: 'clef-F4', key: 'key-0' }).notes.map((n) => [n.at, n.until, mark(n)]);
+    for (const rest of ['rest-2 barline rest-measure barline rest-measure barline rest-2', 'rest-2 barline rest-2', 'rest-2 barline rest-measure barline', 'rest-4 rest-4 barline rest-1 rest-1 barline'])
+      expect(of(rest)).toEqual([[0, 1, 'after'], [1, 2, undefined]]);
+  });
+  it('a rest under a note another voice holds is no silence', () => {
+    const held = notesOf('time-3/4 note-L5_2. chord note-L1_4 rest-4 rest-4 barline note-L2_2.'.split(' '), { clef: 'clef-F4', key: 'key-0' }).notes;
+    expect(held.map((n) => [n.at, mark(n)])).toEqual([[0, undefined], [0, undefined], [3, undefined]]);
+    const long = notesOf('time-4/4 note-L5_1 chord note-L1_4 rest-4 rest-2 barline rest-2 note-L2_2'.split(' '), { clef: 'clef-F4', key: 'key-0' }).notes;
+    expect(long.map((n) => [n.at, mark(n)])).toEqual([[0, undefined], [0, undefined], [6, undefined]]);
+  });
+  it('a column between two measures of rest has both marks', () => {
+    const { notes } = notesOf('time-3/4 rest-measure barline note-L1_2. barline rest-measure barline note-L2_2.'.split(' '), { clef: 'clef-F4', key: 'key-0' });
+    expect(notes.map(mark)).toEqual(['before+after', undefined]);
+    const at = (staff, column, more) => headAt(60, 0.1 + column * 0.1, { staff, when: { line: staff, column, at: column, until: column + 1, ...more } });
+    const heads = [at(0, 0), at(1, 0, { restBefore: true, restAfter: true }), at(1, 1)];
+    expect(Object.keys(openAfter(heads, writtenColumns(heads)))).toEqual(['0', '1']);
   });
   it('a grace note in a chord does not end the chord', () => {
     expect(times('note-L1_4 chord grace-L3 note-L2_4')).toEqual([[0, 1], [0, 1], [1, 2]]);
@@ -99,10 +119,27 @@ it('a line of nothing but measures of rest marks the notes around it', () => {
   const five = (y) => [0, 1, 2, 3, 4].map((k) => Array.from({ length: 17 }, (_, i) => [50 + (900 * i) / 16, y + k * 10]));
   const line = (y, text) => { const tokens = ['clef-F4', 'key-0', ...text.split(' ')]; return { lines: five(y), tokens, at: tokens.map((_, k) => 2 + k * 6), sure: tokens.map(() => 1), source: 'finder' }; };
   const rest = (y) => line(y, 'rest-measure barline rest-measure barline'); const notes = (y) => line(y, 'note-L4_4 note-L5_4');
-  const marks = (...lines) => headsOf([mergeStrips(null, lines, 1000, 1000)]).map((h) => h.when.open ?? '');
-  expect(marks(notes(100), rest(250), notes(400))).toEqual(['', '', 'before', '']);
+  const marks = (...lines) => headsOf([mergeStrips(null, lines, 1000, 1000)]).map((h) => mark(h.when) ?? '');
+  expect(marks(notes(100), rest(250), notes(400))).toEqual(['', 'after', 'before', '']);
   expect(marks(rest(100), notes(250), notes(400), rest(550))).toEqual(['before', '', '', 'after']);
   expect(marks(notes(100), line(250, 'rest-4 barline'), notes(400))).toEqual(['', '', '', '']);
+});
+
+it('a rest across a line break: its two parts make a measure, or one of them is beside a measure of rest', () => {
+  const five = (y) => [0, 1, 2, 3, 4].map((k) => Array.from({ length: 17 }, (_, i) => [50 + (900 * i) / 16, y + k * 10]));
+  const line = (y, text) => { const tokens = ['clef-F4', 'key-0', ...text.split(' ')]; return { lines: five(y), tokens, at: tokens.map((_, k) => 2 + k * 6), sure: tokens.map(() => 1), source: 'finder' }; };
+  const page = (a, b) => { const heads = headsOf([mergeStrips(null, [line(100, `time-3/4 note-L4_4 ${a}`), line(300, `${b} note-L5_4 barline note-L4_4`)], 1000, 1000)]); return [heads.map((h) => [h.when.at, h.when.until, mark(h.when)]), writtenSteps(heads, writtenColumns(heads))]; };
+  const open = [[[0, 1, 'after'], [0, 1, 'before'], [1, 2, undefined]], [0, 1, 2]];
+  expect(page('rest-2 barline', 'rest-2')).toEqual(open);
+  expect(page('rest-2 barline', 'rest-measure barline')).toEqual(open);
+  expect(page('rest-measure barline', 'rest-2')).toEqual(open);
+  // the measure is the one the rest ends in, and a rest on one side only is what it is in its own line
+  expect(page('note-L4_4 barline time-4/4 note-L4_2 rest-2 barline', 'time-3/8')[0][2]).toEqual([2, 6, undefined]);
+  expect(page('note-L4_4 rest-4 barline time-2/4', 'rest-4')[0].map((h) => h[2])).toEqual([undefined, 'after', 'before', undefined]);
+  // under a note another voice holds the rest above counts: only the measure of rest after it has no length
+  expect(page('note-L5_4 note-L4_4 barline note-L5_2. chord note-L4_4 note-L3_4 rest-4 barline', 'rest-measure barline')[0][5]).toEqual([4, 6, 'after']);
+  expect(page('rest-4 note-L4_4 barline', 'rest-4')[1]).toEqual([0, 1, 2, 2.5]); // two thirds of a measure: counted
+
 });
 
 describe('the page as columns and steps (`written`)', () => {
@@ -135,14 +172,14 @@ describe('the page as columns and steps (`written`)', () => {
     expect(writtenColumns([at(0, 0.1, flat), at(0, 0.112, flat), at(1, 0.2, flat), at(1, 0.218, flat)])).toEqual([0, 0, 1, 2]);
   });
   it('a measure of rest is a mark between two columns, on whichever line it was printed', () => {
-    const on = (staff, column, open) => headAt(60, 0.1 + column * 0.1, { staff, when: { line: staff, column, at: column, until: column + 1, ...(open ? { open } : {}) } });
-    const heads = [on(0, 0, 'before'), on(0, 1, 'after'), on(0, 2), on(1, 0, 'before'), on(1, 1)];
+    const on = (staff, column, open) => headAt(60, 0.1 + column * 0.1, { staff, when: { line: staff, column, at: column, until: column + 1, ...(open ? { [open]: true } : {}) } });
+    const heads = [on(0, 0, 'restBefore'), on(0, 1, 'restAfter'), on(0, 2), on(1, 0, 'restBefore'), on(1, 1)];
     expect(Object.keys(openAfter(heads, writtenColumns(heads)))).toEqual(['1', '2']);
     // a chord split in two (above) has it after its second note, or before its first
     const pair = (open) => [on(0, 0), on(0, 1, open), { ...on(0, 1, open), x: 0.25 }, on(0, 2)];
-    expect(writtenColumns(pair('after'))).toEqual([0, 1, 2, 3]);
-    expect(Object.keys(openAfter(pair('after'), [0, 1, 2, 3]))).toEqual(['2']);
-    expect(Object.keys(openAfter(pair('before'), [0, 1, 2, 3]))).toEqual(['0']);
+    expect(writtenColumns(pair('restAfter'))).toEqual([0, 1, 2, 3]);
+    expect(Object.keys(openAfter(pair('restAfter'), [0, 1, 2, 3]))).toEqual(['2']);
+    expect(Object.keys(openAfter(pair('restBefore'), [0, 1, 2, 3]))).toEqual(['0']);
   });
   it('a head without a name is in the chord it overlaps, measured in the shape of the page', () => {
     const one = headAt(60, 0.1, { when: { line: 0, column: 0, at: 0, until: 1 } });
@@ -215,7 +252,7 @@ it('the choices built on the path with jumps carry it, or none does (SCAN_WRITTE
 // THE REVIEW'S CASES (tools/written-rests.mjs, whose takes these are; there every length of rest, six seeds each)
 describe('a measure of rest the player skips, or counts', () => {
   const both = (seed, skipped, more = {}) => {
-    const { lines, notes } = piece(seed, 4); const heads = pageOf(lines); const t = take(notes, seed, 4, skipped);
+    const { lines, notes } = piece(seed, 4); const heads = pageOf(lines); const t = take(notes, seed, skipped);
     return [{}, W].map((o) => rightOf(ask120(heads, t, { ...more, ...o }), t.played).filter(Boolean).length);
   };
   it.each([[true], [false]])('four measures, skipped %s: the presses around it stay on their notes', (skipped) => {
@@ -224,7 +261,7 @@ describe('a measure of rest the player skips, or counts', () => {
     expect(on).toBe(120);
   }, 30000);
   it('counted, where nothing was heard on one side of it: the path says how long it was', () => {
-    const { lines, notes } = piece(3, 4); const heads = pageOf(lines); const t = take(notes, 3, 4, false, { deaf: [106, 120] });
+    const { lines, notes } = piece(3, 4); const heads = pageOf(lines); const t = take(notes, 3, false, { deaf: [106, 120] });
     expect(rightOf(ask120(heads, t, W), t.played).filter(Boolean).length).toBe(120);
   }, 30000);
   it('a heard note near the path holds its place on such a page, though no beat line does', () => {

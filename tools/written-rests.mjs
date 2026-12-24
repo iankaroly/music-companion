@@ -3,7 +3,7 @@
 // known starts: 120 notes, a rest of N measures after every 12, 25-30 % of the notes not heard by the segmenter (they sound).
 // The page goes the app's own way: token lines -> mergeStrips -> headsOf -> pairNotes -> syncTake -> scanClicks.
 // With --chords instead: two notes the reader took for one chord, the second note's press.
-//   node tools/written-rests.mjs [--chords] [--seeds 6] [--rests 1,2,4] [--print measures|multi|lines] [--miss 0.6] [--deaf 105,120] [--more '{"ring":0.12}'] [--each]
+//   node tools/written-rests.mjs [--chords] [--seeds 6] [--rests 1,2,4] [--print measures|multi|lines|part|halves|edges] [--miss 0.6] [--deaf 105,120] [--more '{"ring":0.12}'] [--each]
 // Prints, per rest length and way of playing, the share of notes whose press is within 100 ms, option off -> on.
 import { headsOf, pairNotes } from '../src/ui/scan-view.js';
 import { mergeStrips } from '../src/analysis/strip-merge.js';
@@ -40,28 +40,43 @@ const SCALE = [0, 2, 3, 5, 7, 8, 10]; // letters of the bass staff from its bott
 const PLACES = ['L1', 'S1', 'L2', 'S2', 'L3', 'S3', 'L4', 'S4', 'L5', 'S5'];
 const midiOf = (place) => 43 + 12 * Math.floor(place / 7) + SCALE[place % 7];
 
-export function piece(seed, rest, print = 'measures') { // print 'lines': rests on lines of their own
+// `print`: how the rest between two groups of twelve notes is written.
+//   measures  `rest` measures of rest      multi  the same as one rest of several measures      lines  on lines of their own
+//   part      half a rest, `rest` measures, half a rest: note-4 rest-2 | rest-measure ... | rest-2 note-4
+//   halves    half a rest on either side of a bar line, which is a measure together: note-4 rest-2 | rest-2 note-4
+//   edges     lines of twelve notes, a measure of rest at the start and at the end of each
+// Lines are 24 notes long (12 for `edges`), so every other rest falls on a line break. `rests` on a note: the beats before it.
+export function piece(seed, rest, print = 'measures') {
   const rand = dice(seed); const lines = []; const notes = []; let place = 4;
+  const across = print === 'part' || print === 'halves'; const perLine = print === 'edges' ? EVERY : 2 * EVERY;
+  const beats = { measures: 3 * rest, multi: 3 * rest, lines: 3 * rest, part: 3 * rest + 4, halves: 4, edges: 6 }[print];
   let tokens = null; let beat = 0;
   while (notes.length < NOTES) {
-    if (notes.length % (2 * EVERY) === 0) { tokens = ['clef-F4', 'key-2b', ...(lines.length ? [] : ['time-3/4'])]; lines.push(tokens); }
-    let left = EVERY; const group = [];
+    const opens = notes.length > 0;
+    if (notes.length % perLine === 0) {
+      tokens = ['clef-F4', 'key-2b', ...(lines.length ? [] : ['time-3/4']), ...(print === 'edges' ? ['rest-measure', 'barline'] : [])]; lines.push(tokens);
+    }
+    let left = EVERY - (across ? 1 + opens : 0); const group = [];
     while (left > 0) {
       const fit = RHYTHMS.filter((r) => r.length === left || left - r.length >= 3);
       const r = fit[Math.floor(rand() * fit.length)]; group.push(r); left -= r.length;
     }
-    for (const r of group) {
+    if (across) { if (opens) group.unshift(['4']); group.push(['4']); }
+    group.forEach((r, g) => {
+      if (across && opens && g === 0) tokens.push('rest-2');
       for (const long of r) {
         // one note in seven repeats the one before it: nothing but the page's length says when it begins
         let next = place; if (rand() >= 1 / 7) do { next = place + Math.round((rand() - 0.5) * 7); } while (next === place || next < 0 || next > 9);
         place = next; tokens.push(`note-${PLACES[place]}_${long}`);
-        notes.push({ midi: midiOf(place), beat, beats: LONG[long], rests: notes.length % EVERY === 0 && notes.length ? 1 : 0 });
+        notes.push({ midi: midiOf(place), beat, beats: LONG[long], rests: notes.length % EVERY === 0 && notes.length ? beats : 0 });
         beat += LONG[long];
       }
+      if (across && g === group.length - 1) tokens.push('rest-2');
       tokens.push('barline');
-    }
-    if (notes.length < NOTES && rest) {
-      if (print === 'lines' && notes.length % (2 * EVERY) === 0) lines.push(['clef-F4', 'key-2b', ...Array.from({ length: rest }, () => ['rest-measure', 'barline']).flat()]);
+    });
+    if (print === 'edges') tokens.push('rest-measure', 'barline');
+    else if (notes.length < NOTES && rest && print !== 'halves') {
+      if (print === 'lines' && notes.length % perLine === 0) lines.push(['clef-F4', 'key-2b', ...Array.from({ length: rest }, () => ['rest-measure', 'barline']).flat()]);
       else if (print === 'multi') tokens.push('multirest', `count-${rest}`, 'barline');
       else for (let k = 0; k < rest; k += 1) tokens.push('rest-measure', 'barline');
     }
@@ -76,10 +91,10 @@ export function pageOf(lines) {
 }
 // `skipped`: the rest lasts as long as a breath, whatever is printed
 // `miss`: the share of notes not heard (25-30 % otherwise); `deaf` [from, to): notes not heard at all
-export function take(notes, seed, rest, skipped, { miss = null, deaf = [0, 0] } = {}) {
+export function take(notes, seed, skipped, { miss = null, deaf = [0, 0] } = {}) {
   const rand = dice(seed * 7919 + 13); let t = 0.4;
   const played = notes.map((n) => {
-    if (n.rests) t += skipped ? 0.15 : rest * 3 * BEAT;
+    if (n.rests) t += skipped ? 0.15 : n.rests * BEAT;
     const long = n.beats * BEAT * (1 + (rand() - 0.5) * 0.1); const one = { midi: n.midi, start: t, end: t + long }; t += long; return one;
   });
   const draw = 0.25 + 0.05 * rand(); const share = miss ?? draw;
@@ -116,7 +131,7 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()
   if (process.argv.includes('--chords')) {
     const off = []; const on = [];
     for (let seed = from; seed < from + seeds; seed += 1) {
-      const { lines, notes } = piece(seed, 0); const { heads, seconds } = misread(pageOf(lines)); const t = take(notes, seed, 0, true);
+      const { lines, notes } = piece(seed, 0); const { heads, seconds } = misread(pageOf(lines)); const t = take(notes, seed, true);
       const of = (o) => { const all = rightOf(ask(heads, t, { ...more, ...o }), t.played); return seconds.map((i) => all[i]); };
       off.push(...of({})); on.push(...of({ written: true }));
     }
@@ -125,15 +140,16 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()
   }
   for (const skipped of [true, false]) {
     for (const rest of arg('rests', '1,2,4').split(',').map(Number)) {
-      const off = []; const on = []; const each = [];
+      const off = []; const on = []; const each = []; const by = [[], []];
       for (let seed = from; seed < from + seeds; seed += 1) {
         const { lines, notes } = piece(seed, rest, arg('print', 'measures')); const heads = pageOf(lines);
         if (heads.length !== notes.length || heads.some((h, i) => h.midi !== notes[i].midi)) throw new Error(`the page is not the piece (${heads.length} heads)`);
-        const t = take(notes, seed, rest, skipped, { miss: arg('miss', null) === null ? null : Number(arg('miss')), deaf: arg('deaf', '0,0').split(',').map(Number) });
+        const t = take(notes, seed, skipped, { miss: arg('miss', null) === null ? null : Number(arg('miss')), deaf: arg('deaf', '0,0').split(',').map(Number) });
         const a = rightOf(ask(heads, t, more), t.played); const b = rightOf(ask(heads, t, { ...more, written: true }), t.played);
+        a.forEach((x, i) => { if (notes[i].rests || notes[i + 1]?.rests) { by[0].push(x); by[1].push(b[i]); } });
         off.push(...a); on.push(...b); each.push(`${pct(a).toFixed(1)}>${pct(b).toFixed(1)}`);
       }
-      console.log(`${skipped ? 'skipped' : 'played '} ${rest}: ${pct(off).toFixed(1)} -> ${pct(on).toFixed(1)}  (${off.length} notes)${process.argv.includes('--each') ? `  ${each.join(' ')}` : ''}`);
+      console.log(`${skipped ? 'skipped' : 'played '} ${rest}: ${pct(off).toFixed(1)} -> ${pct(on).toFixed(1)}  (${off.length} notes)  beside a rest ${pct(by[0]).toFixed(1)} -> ${pct(by[1]).toFixed(1)}${process.argv.includes('--each') ? `  ${each.join(' ')}` : ''}`);
     }
   }
 }

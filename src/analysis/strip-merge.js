@@ -10,7 +10,7 @@
 // carry `midi` themselves; notesInOrder takes that and works nothing out from the clef and key.
 import { placeOf, staffPath, interp, SIDE, LONG, TRACE_STEP } from './strip-image.js';
 import { DEFAULT_CLEFKEY } from './clefkey-option.js';
-import { accidentalsFit, agreeAtBreaks, carryLines, closingOf, notesOf, meterAfter, oneMark, opening, repaired, withoutOpening } from './strip-tokens.js';
+import { accidentalsFit, agreeAtBreaks, carryLines, closingOf, joinRests, notesOf, meterAfter, oneMark, opening, repaired, withoutOpening } from './strip-tokens.js';
 
 const CLEF_NAME = { 'clef-G2': 'treble', 'clef-F4': 'bass', 'clef-C3': 'alto', 'clef-C4': 'tenor' };
 // CTC marks a note a little before its head's middle (measured, docs/strip-reader.md); in staff spaces.
@@ -428,18 +428,21 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
   const added = [];
   let meter = null; // the time signature stands on the first line only
   const meters = lines.map((_, i) => { const above = meter; meter = meterAfter(tokens[i], meter); return above; });
-  // A LINE WITH NOTHING ON IT BUT MEASURES OF REST (isMusic leaves it out above) has no head to carry their mark (strip-tokens.js
-  // `open`): the first column named after it has it, or below the last named line that line's last column.
+  // THE LINES IN TIME, and the rests across their breaks (strip-tokens.js joinRests). A line with nothing on it but measures of
+  // rest (isMusic leaves it out above) has no head to carry their mark: the lines above and below it do.
   const middleOf = (l) => middleAt(l.lines, w / 2);
   const rests = read.filter((l) => !lines.some((x) => x.lines === l.lines) && isRests(l)).map(middleOf);
-  let ended = null; let quiet = false;
+  const timed = lines.map((_, i) => (unsure[i] ? null : notesOf(tokens[i], { ...starts[i], meter: meters[i] })));
+  for (let i = 0; i <= lines.length; i += 1) {
+    const [from, to] = [i ? middleOf(lines[i - 1]) : -Infinity, i < lines.length ? middleOf(lines[i]) : Infinity];
+    joinRests(timed[i - 1], timed[i], rests.some((y) => y >= from && y < to));
+  }
   lines.forEach((line, i) => {
-    if (rests.some((y) => y < middleOf(line) && (i === 0 || y >= middleOf(lines[i - 1])))) quiet = true;
     let si = line.staff;
     if (si < 0) { staves.push(madeStaff(line, w, h, strips)); si = staves.length - 1; count.made += 1; }
     const staff = staves[si];
     if (unsure[i]) { count.unsure = (count.unsure ?? 0) + 1; return; }
-    let { notes, bars } = notesOf(tokens[i], { ...starts[i], meter: meters[i] });
+    let { notes, bars } = timed[i];
     // A LINE NAMED ON ITS SIGNATURE'S WORD IS NOT NAMED PAST A CHANGE IT DID NOT WITNESS. On a page whose openings are
     // refused, the signature witnesses the opening and nothing after it: a key changed further along was misread as often
     // as on a whole page (seven sharps read surely as five), and so was a clef read half-surely; such lines used to be
@@ -464,12 +467,11 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
     const mine = staff.heads.map((x, k) => ({ k, x: x.x * w, y: x.y * h })).filter((x) => x.x >= left && x.x <= right && !staff.heads[x.k].named);
     const { head, at } = pairAlong(spots, mine, space);
     count.notes += notes.length;
-    const made = []; const whens = [];
+    const made = [];
     spots.forEach((n, k) => {
       const beats = n.grace ? null : n.beats;
       // which column of which line the reader heard it in, and that column's place in time (notesOf): scan-clicks.js `written`
-      const when = { line: i, column: n.moment, at: n.at, until: n.until, ...(n.open ? { open: n.open } : quiet && n.moment === notes[0].moment ? { open: 'before' } : {}) };
-      whens.push(when);
+      const when = { line: i, column: n.moment, at: n.at, until: n.until, ...(n.restBefore ? { restBefore: true } : {}), ...(n.restAfter ? { restAfter: true } : {}) };
       if (head[k] >= 0) {
         const target = staff.heads[mine[head[k]].k];
         Object.assign(target, { named: true, midi: n.midi, beats, step: n.place, accidental: null, grace: n.grace || undefined, sure: line.sure[n.token], under: n.under, when });
@@ -480,7 +482,6 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
       }
     });
     staff.heads.push(...made);
-    ended = whens.filter((x) => x.column === whens[whens.length - 1].column); quiet = false;
     for (const head of made) added.push({ staff, head, space });
     staff.clef = CLEF_NAME[starts[i].clef] ?? null;
     staff.clefConfidence = staff.clef ? 1 : 0;
@@ -488,7 +489,6 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
     staff.borrowed = starts[i].from;
     if (!staff.bars.length) staff.bars = bars.map((t) => placeOf(line.lines, line.at[t], 4).x / w);
   });
-  if (quiet || rests.some((y) => y >= middleOf(lines[lines.length - 1]))) for (const x of ended ?? []) x.open = 'after';
   // …and a staff the app found and the reader could make nothing of is not music on a page where it read the rest: its
   // heads keep their places and lose their names.
   for (const staff of staves) staff.named = true;
