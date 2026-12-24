@@ -92,15 +92,15 @@ describe("the pairing choice 'path+scraps+long'", () => {
   });
 });
 
-describe('a long piece is paired in a worker (ui/pair-soon.js)', () => {
+describe('a heavy pairing is made in a worker (ui/pair-soon.js)', () => {
   const heads = page(PIECE); const played = play(heard(DA_CAPO, 8));
-  const long = { match: 'path', maxCells: 5e4, long: true };
-  let pairSoon; let pairNotes; let workers;
+  const long = { match: 'path', maxCells: 5e4, long: true }; const fits = { match: 'path', ahead: 5e4 };
+  let pairSoon; let pairNotes; let soonFile; let workers;
   beforeEach(async () => {
     vi.resetModules(); workers = [];
-    ({ pairSoon, pairNotes } = await import('../src/ui/scan-view.js'));
+    ({ pairSoon, pairNotes } = await import('../src/ui/scan-view.js')); soonFile = await import('../src/ui/pair-soon.js');
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
   const stub = (answer) => vi.stubGlobal('Worker', class {
     constructor() { workers.push(this); }
 
@@ -108,26 +108,30 @@ describe('a long piece is paired in a worker (ui/pair-soon.js)', () => {
 
     terminate() { this.ended = true; }
   });
-  const work = (w) => { const { heads: h, played: p, options } = w.q; w.onmessage({ data: { found: matchTake(h, p, options) } }); };
+  const work = (w) => { const { heads: h, played: p, options } = w.q; w.onmessage({ data: { begun: true } }); w.onmessage({ data: { found: matchTake(h, p, options) } }); };
 
   it('places nothing and says so until the answer is in, then exactly what pairNotes says; two screens ask once', async () => {
-    stub(work);
-    const first = pairSoon(heads, played, long);
-    expect(first.pairing).toMatchObject({ placed: false, marks: [], heads: heads.length, played: played.length });
-    expect(first.pairing.why).toMatch(/still being found/);
-    const reader = pairSoon(structuredClone(heads), structuredClone(played), { ...long });
-    await Promise.all([first.soon, reader.soon]);
-    expect(workers).toHaveLength(1);
-    expect(workers[0].ended).toBe(true);
-    const then = pairSoon(heads, played, long);
-    expect(then.soon).toBe(null);
-    expect(then.pairing.placed).toBe(true);
-    expect(then.pairing).toEqual(pairNotes(heads, played, long));
+    for (const o of [long, fits]) {
+      workers = [];
+      stub(work);
+      const first = pairSoon(heads, played, o);
+      expect(first.pairing).toMatchObject({ placed: false, marks: [], heads: heads.length, played: played.length });
+      expect(first.pairing.why).toMatch(/still being found/);
+      expect(first.over).toBe(o === long);
+      const reader = pairSoon(structuredClone(heads), structuredClone(played), { ...o }, 'reader');
+      expect(await Promise.all([first.soon, reader.soon])).toEqual(['in', 'in']);
+      expect(workers).toHaveLength(1);
+      expect(workers[0].ended).toBe(true);
+      const then = pairSoon(heads, played, o);
+      expect(then.soon).toBe(null);
+      expect(then.pairing.placed).toBe(true);
+      expect(then.pairing).toEqual(pairNotes(heads, played, o));
+    }
   });
 
-  it('asks no worker for a piece that fits, or without the option', () => {
+  it('asks no worker for a small one, or one too long without the option', () => {
     stub(work);
-    for (const o of [{ match: 'path', long: true }, { match: 'path', maxCells: 5e4 }, { match: 'old' }]) {
+    for (const o of [{ match: 'path', long: true }, { match: 'path', ahead: 1e9 }, { match: 'path', maxCells: 5e4 }, { match: 'path', maxCells: 5e4, ahead: 1e4 }, { match: 'old', ahead: 1 }]) {
       const { pairing, soon } = pairSoon(heads, played, o);
       expect(soon).toBe(null);
       expect(pairing).toEqual(pairNotes(heads, played, o));
@@ -135,29 +139,65 @@ describe('a long piece is paired in a worker (ui/pair-soon.js)', () => {
     expect(workers).toHaveLength(0);
   });
 
-  it('answers as it always did for a piece too long where the worker fails', async () => {
-    stub((w) => w.onerror({ message: 'out of memory' }));
-    await pairSoon(heads, played, long).soon;
-    const { pairing, soon } = pairSoon(heads, played, long);
-    expect(soon).toBe(null);
-    expect(pairing).toEqual(pairNotes(heads, played, { ...long, long: false }));
+  it('a piece that fits is paired on the spot where the worker fails, cannot be made, or cannot be asked', async () => {
+    const whole = pairNotes(heads, played, fits);
+    expect(whole.placed).toBe(true);
+    const refuses = class { constructor() { throw new Error('no workers here'); } };
+    for (const make of [() => stub((w) => w.onerror({ message: 'out of memory' })), () => stub((w) => w.onmessage({ data: { error: 'x' } })), () => vi.stubGlobal('Worker', refuses)]) {
+      make();
+      expect(await pairSoon(heads, played, fits).soon).toBe('failed');
+      const { pairing, soon, failed } = pairSoon(heads, played, fits);
+      expect([soon, failed]).toEqual([null, false]);
+      expect(pairing).toEqual(whole);
+      soonFile.retryAhead();
+    }
   });
 
-  it('stops the worker when the take goes off the screen, and asks afresh if it comes back', async () => {
-    const { stopAhead } = await import('../src/ui/pair-soon.js');
+  it('a long piece says that it failed, and is asked again when that is wanted', async () => {
+    stub((w) => w.onerror({ message: 'out of memory' }));
+    expect(await pairSoon(heads, played, long).soon).toBe('failed');
+    const { pairing, soon, failed } = pairSoon(heads, played, long);
+    expect([soon, failed]).toEqual([null, true]);
+    expect(pairing).toEqual(pairNotes(heads, played, { ...long, long: false }));
+    expect(workers).toHaveLength(1);
+    stub(work); soonFile.retryAhead();
+    expect(await pairSoon(heads, played, long).soon).toBe('in');
+    expect(pairSoon(heads, played, long)).toMatchObject({ failed: false, pairing: { placed: true } });
+  });
+
+  it('gives up on a worker that never begins, or never answers', async () => {
+    vi.useFakeTimers();
+    for (const [begins, ms] of [[false, 16000], [true, 65000]]) {
+      stub(null);
+      const { soon } = pairSoon(heads, played, fits); const w = workers.at(-1);
+      if (begins) { w.onmessage({ data: { begun: true } }); vi.advanceTimersByTime(30000); expect(w.ended).toBe(undefined); }
+      vi.advanceTimersByTime(ms);
+      expect(await soon).toBe('failed');
+      expect(w.ended).toBe(true);
+      soonFile.retryAhead();
+    }
+  });
+
+  it('is stopped when nobody waits for it any more, says so, and is asked afresh', async () => {
     stub(null);
-    const { soon } = pairSoon(heads, played, long);
-    stopAhead();
-    await soon;
+    const review = pairSoon(heads, played, fits); pairSoon(heads, played, fits, 'reader');
+    soonFile.stopAhead('reader'); // the reader is closed: the review still waits
+    expect(workers[0].ended).toBe(undefined);
+    pairSoon(heads, played, fits, 'reader');
+    soonFile.stopAhead(); // a take is being recorded
+    expect(await review.soon).toBe('stopped');
     expect(workers[0].ended).toBe(true);
-    expect(pairSoon(heads, played, long).soon).not.toBe(null);
+    expect(pairSoon(heads, played, fits).soon).not.toBe(null);
     expect(workers).toHaveLength(2);
   });
 
-  it('stops the oldest of three questions, and settles it', async () => {
+  it('stops a question its screen has left for another, and no other screen\'s', async () => {
     stub(null);
-    const all = [played, played.slice(5), played.slice(9)].map((p) => pairSoon(heads, p, long));
+    const first = pairSoon(heads, played, fits); pairSoon(heads, played.slice(9), fits, 'reader');
+    pairSoon(heads, played.slice(5), fits);
     expect(workers.map((w) => !!w.ended)).toEqual([true, false, false]);
-    await all[0].soon;
+    expect(await first.soon).toBe('stopped');
+    pairSoon(heads, played.slice(0, 20), { match: 'path' }); // a small take now
+    expect(workers.map((w) => !!w.ended)).toEqual([true, false, true]);
   });
 });

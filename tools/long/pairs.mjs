@@ -1,6 +1,7 @@
 // THE PAIRING ALONE, ON EVERY DEV PAGE AND TAKE, FROM ANY WORKTREE: is the answer the same to the byte, and is a wrong long piece refused?
-//   node tools/long/pairs.mjs --root <worktree> --out FILE.jsonl [--opts '{"long":true}'] [--kinds own,foreign,wrong,book] [--jobs 3]
+//   node tools/long/pairs.mjs --root <worktree> --out FILE.jsonl [--opts '{"long":true}'] [--kinds own,foreign,wrong,book] [--jobs 3] [--worker] [--missing DONE.jsonl]
 //   node tools/long/pairs.mjs --compare OLD.jsonl NEW.jsonl      every answer under the old cap must have the same hash
+// --worker: asked as ui/pair-soon.js asks its worker (the question copied across, the answer copied back). --missing: only what that file has not.
 // own      every dev take on every reading of its own pages, and 2217-2222 on theirs (tools/gen/e2e.mjs caches; nothing is read or heard here)
 // foreign  the 4,400 pairs of the harness's refusal check (<gen>/out/dev/refuse)
 // wrong    OVER THE OLD CAP and not the piece: a Bach take against all the other dev movements bound together (three engravers, vector and
@@ -44,10 +45,13 @@ if (KINDS.includes('wrong')) {
   const T = (m) => `bv-emil-telmanyi_${m}`; const long = [[T('bwv1005_mov4'), T('bwv1003_mov2')], [T('bwv1005_mov4'), T('bwv1006_mov1'), T('bwv1001_mov4')], [T('bwv1003_mov2'), T('bwv1002_mov4')]];
   for (const take of long) for (const e of E) for (const c of ['vector', 'photo']) todo.push({ kind: 'wrong', take, pages: [`bwv1005_mov2-${e}-${c}`], sameWork: take.some((t) => /1005/.test(t)) });
 }
+const ASK = argv.includes('--worker') ? { ...(await src('ui/pair-soon.js')), ...(await src('analysis/scan-match.js')) } : null;
+const had = new Set(argv.includes('--missing') ? lines(flag('missing')).map((r) => r.id) : []);
 for (const [k, q] of todo.entries()) {
   if (k % JOBS !== Number(part)) continue;
   let at = 0; const played = q.take.flatMap((t) => { const ns = takeOf(t); const from = at; at += Math.max(...ns.map((n) => n.end)) + 1; return from ? ns.map((n) => ({ ...n, start: n.start + from, end: n.end + from })) : ns; });
+  const id = `${q.kind} ${q.take.join('+')} on ${q.pages.length > 1 ? `${q.pages.length} bound, ${q.pages[0].split('-').slice(1).join('-')}` : q.pages[0]}`; if (had.has(id)) continue;
   const heads = pagesOf(q.pages); const cells = heads.length * played.filter((n) => !n.chord).length * 6; if (q.kind === 'wrong' && cells <= CAP) continue;
-  const t = performance.now(); const p = pairNotes(heads, played, OPTS); const ms = Math.round(performance.now() - t);
-  appendFileSync(OUT, `${JSON.stringify({ id: `${q.kind} ${q.take.join('+')} on ${q.pages.length > 1 ? `${q.pages.length} bound, ${q.pages[0].split('-').slice(1).join('-')}` : q.pages[0]}`, kind: q.kind, cells, ms, placed: !!p.placed, bits: p.bits ?? null, need: p.need ?? null, why: p.why ?? null, sameWork: !!q.sameWork, home: q.home && p.placed ? p.marks.filter((m) => m.from === q.home).length / p.marks.length : null, hash: createHash('sha256').update(JSON.stringify(p)).digest('hex') })}\n`);
+  const t = performance.now(); const w = ASK && structuredClone(ASK.questionOf(heads, played, OPTS)); const p = pairNotes(heads, played, w ? { ...OPTS, found: structuredClone(ASK.matchTake(w.heads, w.played, w.options)) } : OPTS); const ms = Math.round(performance.now() - t);
+  appendFileSync(OUT, `${JSON.stringify({ id, kind: q.kind, cells, ms, placed: !!p.placed, bits: p.bits ?? null, need: p.need ?? null, why: p.why ?? null, sameWork: !!q.sameWork, home: q.home && p.placed ? p.marks.filter((m) => m.from === q.home).length / p.marks.length : null, hash: createHash('sha256').update(JSON.stringify(p)).digest('hex') })}\n`);
 }

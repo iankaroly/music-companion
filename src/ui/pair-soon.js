@@ -1,56 +1,93 @@
-// A LONG PIECE IS PAIRED WITHOUT HOLDING UP THE HAND.
+// A HEAVY PAIRING DOES NOT HOLD UP THE HAND.
 //
-// A take is judged against its pages where it is asked for, on the main thread, and that is as it was. Over the size that is
-// traced in one table (scan-match.js `maxCells`) the option `long` takes it on, and that is a matter of many seconds: so it is
-// asked in a worker, and whoever asked draws the page without rings and asks again when the answer is in. The review and the
-// reader pair the same take with the same page, so the answer is kept and shared. Two are kept, one for each of them; a third
-// question (a page more has been read, another take) stops the oldest if it is still being worked out.
+// A small take is judged against its pages where it is asked for, on the main thread. A big one is seconds of work (BWV 1003
+// mov 2, 9 minutes on 5 pages: 4 s on a laptop, several times that on a phone), and one over the size that is traced in one
+// table (scan-match.js `maxCells`, only with the option `long`) is up to minutes. Those are asked in a worker: whoever asked
+// draws the page without rings and asks again when the answer is in. The answer is the same to the last bit, it is the same
+// function.
+//
+// The review and the reader pair the same take with the same page, so a question is asked once and its answer shared. Each of
+// them (`who`) has one question at a time: a new one (a page more has been read, another A) lets go of the last, and a
+// question nobody waits for is stopped.
 import { sizeOfMatch } from '../analysis/scan-match.js';
 
-const KEEP = 2;
-const asked = []; // { key, found: undefined until it is in, soon, stop }, the newest last
+// From this many cells on a worker is asked (`ahead` in the pairing's options says otherwise). OFF: only over `maxCells`.
+export const AHEAD = Infinity;
+const KEEP = 2; // answers kept that nobody holds
+const BEGIN_MS = 15000; // a worker that has not said it began by then is not going to
+const longest = (cells) => 60000 + cells * 2e-3; // ... nor to answer: over ten times what a laptop takes
+
+const asked = []; // { key, who: Set, how: null until it settles, found, soon, stop }, the newest last
 
 const headFor = ({ page, staff, step, midi, matchMidi, clef, key }) => ({ page, staff, step, midi, matchMidi, clef, key });
 const noteFor = ({ midi, start, end, chord }) => ({ midi, start, end, chord });
+/** What a worker is asked: all that matchTake reads of a head, of a note and of the options, and nothing else. */
+export const questionOf = (heads, played, options) => ({
+  heads: heads.map(headFor), played: played.map(noteFor), options: { ...options, loops: options.match === 'path+loops' },
+});
 
-function inWorker(question) {
+function inWorker(question, cells) {
   const worker = new Worker(new URL('../analysis/scan-match-worker.js', import.meta.url), { type: 'module' });
-  let stop;
+  let stop; let timer;
   const answer = new Promise((resolve, reject) => {
-    const done = (how, what) => { worker.terminate(); how(what); };
-    worker.onmessage = ({ data }) => (data?.error ? done(reject, new Error(data.error)) : done(resolve, data.found));
+    const done = (how, what) => { clearTimeout(timer); worker.terminate(); how(what); };
+    const within = (ms) => { clearTimeout(timer); timer = setTimeout(() => done(reject, new Error('no answer')), ms); };
+    worker.onmessage = ({ data }) => {
+      if (data?.begun) within(longest(cells));
+      else if (data?.error) done(reject, new Error(data.error));
+      else done(resolve, data.found);
+    };
     worker.onerror = (err) => done(reject, new Error(String(err?.message ?? 'worker failed')));
     stop = () => done(reject, new Error('stopped'));
+    within(BEGIN_MS);
     worker.postMessage(question);
   });
   return { answer, stop };
 }
 
-// The take has gone off the screen: nobody waits for an answer, and it is asked afresh if somebody does again.
-export function stopAhead() {
-  for (const a of asked.splice(0)) if (a.found === undefined) a.stop();
+function letGo(a, who) {
+  a.who.delete(who);
+  if (a.who.size || a.how) return;
+  asked.splice(asked.indexOf(a), 1);
+  a.how = 'stopped';
+  a.stop();
+}
+
+/** `who` waits for nothing any more; without `who`, nobody does (a take is being recorded: the processor is the recorder's). */
+export function stopAhead(who = null) {
+  for (const a of [...asked]) for (const w of who ? [who] : [...a.who]) if (a.who.has(w)) letGo(a, w);
+}
+
+/** What failed is asked again at the next asking. */
+export function retryAhead() {
+  for (const a of asked.filter((x) => x.how === 'failed')) asked.splice(asked.indexOf(a), 1);
 }
 
 /**
- * @returns {{ options: object, soon: Promise<void>|null }} `soon` null: pair it now, with these options (they carry `found`,
- *   the answer, where a worker has already given it). Else the answer is being worked out: ask again when `soon` settles.
- *   A worker that fails answers null, which pairNotes takes as it always took a piece too long to ask.
+ * @returns {{ options: object, soon: Promise<'in'|'failed'|'stopped'>|null, failed?: boolean, over?: boolean }} `soon` null:
+ *   pair it now, with these options (they carry `found`, the answer, where a worker has given it). Else the answer is being
+ *   worked out: ask again when `soon` settles, unless it says 'stopped'. Where the worker fails, a piece that fits (not
+ *   `over`) is paired here and now as it always was; one that does not is `failed`: say so, and `retryAhead` to try again.
  */
-export function matchAhead(heads, played, options, ask = typeof Worker === 'function' ? inWorker : null) {
+export function matchAhead(heads, played, options, who = 'review', ask = typeof Worker === 'function' ? inWorker : null) {
   const now = { options, soon: null };
-  if (!options?.long || !String(options.match).startsWith('path') || !ask) return now;
-  const size = sizeOfMatch(heads.length, played.filter((n) => Number.isFinite(n?.midi) && !n.chord).length, options);
-  if (!size.over || !size.asked) return now;
-  const question = { heads: heads.map(headFor), played: played.map(noteFor), options: { ...options, loops: options.match === 'path+loops' } };
+  const size = ask && String(options?.match).startsWith('path')
+    ? sizeOfMatch(heads.length, played.filter((n) => Number.isFinite(n?.midi) && !n.chord).length, options) : null;
+  if (!size?.asked || !(size.over || size.cells > (options.ahead ?? AHEAD))) { stopAhead(who); return now; }
+  const question = questionOf(heads, played, options);
   const key = JSON.stringify(question);
   let mine = asked.find((a) => a.key === key);
+  for (const a of [...asked]) if (a !== mine && a.who.has(who)) letGo(a, who);
   if (!mine) {
-    let answer = Promise.resolve(null); let stop = () => {};
-    try { ({ answer, stop } = ask(question)); } catch { /* no worker to be had: as one that fails */ }
-    mine = { key, found: undefined, stop, soon: null };
-    mine.soon = answer.catch(() => null).then((found) => { mine.found = found ?? null; });
+    mine = { key, who: new Set(), how: null, found: null, stop: () => {}, soon: null };
+    let answer;
+    try { ({ answer, stop: mine.stop } = ask(question, size.cells)); } catch (err) { answer = Promise.reject(err); }
+    mine.soon = answer.then((found) => { mine.found = found ?? null; mine.how = 'in'; }, () => { mine.how ??= 'failed'; }).then(() => mine.how);
     asked.push(mine);
-    if (asked.length > KEEP) asked.shift().stop();
+    for (const a of asked.filter((x) => !x.who.size && x !== mine).slice(0, Math.max(0, asked.length - KEEP))) asked.splice(asked.indexOf(a), 1);
   }
-  return mine.found === undefined ? { options, soon: mine.soon } : { options: { ...options, found: mine.found }, soon: null };
+  mine.who.add(who);
+  if (!mine.how) return { options, soon: mine.soon, over: size.over };
+  if (mine.how === 'in') return { options: { ...options, found: mine.found }, soon: null };
+  return size.over ? { options: { ...options, found: null }, soon: null, failed: true } : now;
 }

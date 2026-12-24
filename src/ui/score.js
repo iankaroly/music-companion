@@ -28,7 +28,7 @@ import { showScore, paint } from './score-view.js';
 import { Pins, outlineOf } from '../analysis/click-correction.js';
 import { closeQuestionOf, createClickFix, formatClock } from './click-fix.js';
 import { showScanScore } from './scan-view.js';
-import { stopAhead } from './pair-soon.js';
+import { retryAhead, stopAhead } from './pair-soon.js';
 import { playTakeFrom } from './report.js';
 import { openReader, standAside as readerStandAside, transpositionOf } from './reader.js';
 import { intonationBounds } from './chart-utils.js';
@@ -784,7 +784,9 @@ async function addFromFile(file) {
 // SIBLINGS of the sheet, so showScore's replaceChildren does not touch them —
 // annotating twice without this leaves two of each.
 function resetSheet() {
-  stopAhead();
+  stopAhead('review');
+  undrawn = false;
+  handAt = null;
   stopFollowing();
   dropFixer();
   view?.destroy?.();
@@ -815,7 +817,9 @@ function resetSheet() {
 // chosen before is the caller's to remember and restore, because only it knows
 // there was an interruption.
 export function forgetTakeOnScoreTab() {
-  stopAhead();
+  stopAhead('review');
+  undrawn = false;
+  handAt = null;
   dropFixer();
   view?.destroy?.();
   view = null;
@@ -826,6 +830,7 @@ export function forgetTakeOnScoreTab() {
 
 // Used when the take itself goes away, not merely its page.
 export function clearSheet() {
+  stopAhead(); // the reader's question too: a take is about to be recorded, or another opened
   pending = null;
   pins = new Pins();
   keptHere = false;
@@ -1177,6 +1182,8 @@ export async function annotateTake(notes, { readings = null, a4 = 440, recording
       summary: scanSummary(analysis),
       takeDate: Date.now(),
     };
+    // its notes are still being found: they may be other notes now (another A), and the old question is stopped
+    if (view?.soon) { handAt = view.from; drawAgain(); }
     showScanReview(analysis);
     // …and the second of the two places it was said. `status` is the app's own
     // line under the header, shown on every tab, so this put the tally over the
@@ -1345,9 +1352,12 @@ async function renderScanTab() {
   const page = document.createElement('div');
   const stage = mountScore(page, '');
   if (!stage) return null;
+  const from = handAt;
+  handAt = null;
 
   try {
     view = await showScanScore(page, {
+      from,
       payload,
       layout: payload.layout,
       notes: ready.played,
@@ -1367,25 +1377,30 @@ async function renderScanTab() {
     status(saying('could not lay the pages out', err), 'bad');
     return null;
   }
-  // A LONG PIECE is paired in a worker (pair-soon.js): the page is here to look at meanwhile, and is drawn again with its rings
-  // when the answer is in, unless another take or another score is on the screen by then.
+  // A HEAVY PAIRING is made in a worker (pair-soon.js): the page is here to look at meanwhile, and is drawn again with its rings
+  // when the answer is in, unless another drawing has taken its place by then. The take may have been given again meanwhile
+  // (it was saved, the A was changed): that is asked by the new drawing.
   if (view.soon) {
-    const take = ready;
-    const waiting = document.createElement('p');
-    waiting.className = 'score-scan-gap';
-    waiting.textContent = 'Finding the notes you played. A long piece takes a while…';
+    const waiting = pairingNote(view.over ? 'Finding the notes you played. A long piece takes a while…' : 'Finding the notes you played…');
     stage.prepend(waiting);
     const drawn = view;
     view.soon.then(async () => {
       await rendering?.catch(() => {}); // this drawing may still be finishing
-      if (ready !== take || view !== drawn) return;
-      const showing = stageIsShowing(); // asked before the page is taken away
-      drawn.destroy();
-      view = null;
-      waiting.remove();
-      if (showing) renderScoreTab();
+      if (view !== drawn) return;
+      handAt = drawn.from;
+      await drawAgain();
     });
     return null;
+  }
+  if (view.failed) {
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'ctl';
+    again.textContent = 'Try again';
+    again.addEventListener('click', (event) => { event.stopPropagation(); retryAhead(); drawAgain(); });
+    const said = pairingNote('Finding the notes you played on this long piece did not work. ');
+    said.append(again);
+    stage.prepend(said);
   }
   // THE BARS GO ON WHATEVER THE PAIRING DID.
   //
@@ -1822,15 +1837,40 @@ onLayoutRead((id, fresh) => {
   if (!current || current.id !== id || !ready) return;
   const read = (fresh ?? []).filter(Boolean).length;
   if (read <= drewWithRead) return;
-  const showing = stageIsShowing();
+  drawAgain();
+});
+
+// Drawn again where somebody is looking, and left for the next look where
+// they are not: an inactive tab panel is display:none, and anything measured
+// inside one measures zero — the reason this whole function is called on the
+// way in rather than when the take arrives. The library's next look is its
+// 'Show the score' (scoreStageShown); the Score tab's is the tab.
+let undrawn = false;
+let handAt = null; // the page turned to and the press waiting on the drawing before this one (scan-view.js `from`)
+async function drawAgain() {
+  const stage = el('score-stage');
+  const showing = stageIsShowing(); // asked, and measured, before the page is taken away
+  const tall = showing ? stage?.offsetHeight ?? 0 : 0;
   view?.destroy?.();
   view = null;
-  // Drawn again where somebody is looking, and left for the next look where
-  // they are not: an inactive tab panel is display:none, and anything measured
-  // inside one measures zero — the reason this whole function is called on the
-  // way in rather than when the take arrives.
-  if (showing) renderScoreTab();
-});
+  undrawn = !showing;
+  if (!showing) return;
+  // the page keeps its height while it is empty, or the screen scrolls away from under the hand
+  if (tall) stage.style.minHeight = `${tall}px`;
+  try { await renderScoreTab(); } catch { /* said where it failed */ } finally { if (tall) stage.style.minHeight = ''; }
+}
+
+/** The page has been put back in front of somebody (main.js, 'Show the score'): draw what was left for this look. */
+export function scoreStageShown() {
+  if (undrawn) renderScoreTab().catch(() => {});
+}
+
+function pairingNote(words) {
+  const p = document.createElement('p');
+  p.className = 'score-scan-gap';
+  p.textContent = words;
+  return p;
+}
 
 // Is the page in front of somebody: on its own tab, or borrowed by the library (main.js), where it is as much on the screen?
 const stageIsShowing = () => scoreTabIsShowing() || !!el('score-stage')?.getClientRects().length;
@@ -1843,6 +1883,7 @@ export async function renderScoreTab() {
 
 async function renderScoreTabOnce() {
   if (!current || !ready) return null;
+  undrawn = false;
   if (view) return view; // already drawn for this take
   // A scan gets the photograph, with the same things live on it.
   //

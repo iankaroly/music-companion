@@ -19,7 +19,7 @@ try {
     try { if (p) localStorage.setItem('pairing', p); } catch { /* about:blank */ }
     // where the time goes: which worker was asked when, and how long it took
     const W = window.Worker; window.__work = [];
-    window.Worker = class extends W { constructor(u, o) { super(u, o); const w = { url: String(u).split('/').pop().split('?')[0] }; this.__w = w; this.addEventListener('message', () => { w.ms ??= Math.round(performance.now() - w.at); }); } postMessage(...a) { if (this.__w && this.__w.at === undefined) { this.__w.at = performance.now(); window.__work.push(this.__w); } return super.postMessage(...a); } };
+    window.Worker = class extends W { constructor(u, o) { super(u, o); const w = { url: String(u).split('/').pop().split('?')[0] }; this.__w = w; this.addEventListener('message', ({ data }) => { if (!data?.begun) w.ms ??= Math.round(performance.now() - w.at); }); } postMessage(...a) { if (this.__w && this.__w.at === undefined) { this.__w.at = performance.now(); window.__work.push(this.__w); } return super.postMessage(...a); } };
   }, PAIRING);
   await page.goto(server.resolvedUrls.local[0], { waitUntil: 'load' }); await new Promise((r) => setTimeout(r, 2000));
   await page.evaluate(async ({ b64, reading, wavUrl, notes, readings, name }) => {

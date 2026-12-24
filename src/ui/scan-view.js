@@ -41,7 +41,7 @@ import { midiToName } from '../analysis/note-utils.js';
 import { stopWrittenPitch } from '../audio/written-pitch.js';
 import { warmAudio } from '../audio/context.js';
 import {
-  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, nearestHead, oncePerHead, pressReach, sayAt, settleSay,
+  BUSY_HOLD_MS, FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, nearestHead, oncePerHead, pressReach, sayAt, settleSay,
 } from './note-press.js';
 
 // Every notehead the page reader found, in reading order, carrying the page it
@@ -757,16 +757,18 @@ function pairByPath(heads, played, options) {
   };
 }
 
-// `pairNotes`, or, for a take and a page so long that a worker is asked (pair-soon.js; only with the option `long`), a pairing
-// that places nothing yet and `soon`: ask again when it settles, and the answer is there.
-export function pairSoon(heads, played, options) {
-  const { options: known, soon } = matchAhead(heads, played, options);
-  if (!soon) return { pairing: pairNotes(heads, played, known), soon: null };
+// `pairNotes`, or, for a take and a page so big that a worker is asked (pair-soon.js), a pairing that places nothing yet and
+// `soon`: ask again when it settles, and the answer is there. `failed`: it could not be worked out (retryAhead asks again).
+export function pairSoon(heads, played, options, who = 'review') {
+  const { options: known, soon, failed = false, over = false } = matchAhead(heads, played, options, who);
+  if (!soon) return { pairing: pairNotes(heads, played, known), soon: null, failed };
   return {
     soon,
+    over,
+    failed: false,
     pairing: {
       marks: [], passes: [], heads: heads.length, played: played.length, unmarked: played.length, spare: heads.length,
-      placed: false, readPitch: true, aligned: false, octaveShift: 0, why: 'a long piece: your notes are still being found on it',
+      placed: false, readPitch: true, aligned: false, octaveShift: 0, why: 'your notes are still being found on these pages',
     },
   };
 }
@@ -948,11 +950,11 @@ function silentMarkers(layer, heads, indices) {
 // this file is read by node and that one is wound round the page. Without it
 // the page is a picture with rings on it, as it was.
 export async function showScanScore(container, {
-  payload, layout, notes, play = null, readings = null, a4 = 440, family = null, clickOptions = null, tuning = null,
+  payload, layout, notes, play = null, readings = null, a4 = 440, family = null, clickOptions = null, tuning = null, from = null,
 } = {}) {
   const played = notes ?? [];
   const heads = headsOf(layout);
-  const { pairing, soon } = pairSoon(heads, played, pairingOptions());
+  const { pairing, soon, failed: unpaired, over } = pairSoon(heads, played, pairingOptions());
   // Which notehead sounded when, in recording seconds — see scan-sync.js. It
   // does not align anything: it joins the pairing that has just been made to
   // the seconds the segmenter measured, and it answers null wherever there is
@@ -977,6 +979,8 @@ export async function showScanScore(container, {
   // Where a press on each head goes: null until it is in (scan-times.js).
   let clicks = null;
   let early = null;      // the press that came in before it was
+  let earlyAt = 0;       // ... and when
+  let turnedTo = null;   // the page the hand turned to, where it has
   const turns = createPressTurns();
 
   const pages = await openPaper(payload);
@@ -1204,7 +1208,7 @@ export async function showScanScore(container, {
       // reader on a click anywhere in the stage, so an arrow that did not stop
       // its own click would turn the page and then throw the part over the top
       // of it. The bar boxes do the same, for the same reason.
-      button.addEventListener('click', (event) => { event.stopPropagation(); go(); });
+      button.addEventListener('click', (event) => { event.stopPropagation(); go(); turnedTo = shown; });
       return button;
     };
     back = turn('‹', 'Previous page', () => showPage(shown - 1));
@@ -1273,6 +1277,8 @@ export async function showScanScore(container, {
       // The sound has to be unlocked by the finger, and the finger is here now.
       warmAudio();
       early = at;
+      earlyAt = performance.now();
+      turnedTo = index;
       // the times failed last time: this press asks again
       if (failed) { failed = false; timed = findTimes(); }
       sayAt(holders[index], FINDING, x, y, { clear: clearOf(at, box), busy: true });
@@ -1377,7 +1383,8 @@ export async function showScanScore(container, {
   }
 
   // Landing where the take is, not at the front of the part.
-  await showPage(wanted[0] ?? 0);
+  // (`from`: this take was on the screen while its notes were being found, and the hand had turned the page)
+  await showPage(from?.page ?? wanted[0] ?? 0);
   // …and the keyboard starts there too.
   if (keys) holders[shown].append(keys.button);
 
@@ -1464,12 +1471,18 @@ export async function showScanScore(container, {
     early = null;
   });
   let timed = soon ? Promise.resolve() : findTimes(); // no times to ask for before the notes are found: a press says so
+  // A press made while they were is still waiting for its answer, as long as its 'Finding the notes…' was up: not a sound out
+  // of the blue a minute later.
+  if (play && heads[from?.press] && performance.now() - from.pressedAt < BUSY_HOLD_MS) pressHead(from.press);
 
   return {
     pages: nodes,
     pairing,
-    // a long piece's pairing is not in yet: draw this again when it settles (pairSoon). Else null.
+    // a heavy pairing is not in yet: draw this again when it settles (pairSoon), `from` where the hand left it. Else null.
     soon,
+    get from() { return { page: turnedTo, press: early, pressedAt: earlyAt }; },
+    over,             // ... and it is a long one
+    failed: unpaired, // it could not be worked out: say so, and offer to try again
     bridge,
     heads,
     // Where a press on each head goes, or null: what the page will do, asked

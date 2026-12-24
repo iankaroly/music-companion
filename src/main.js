@@ -17,7 +17,7 @@ import {
   listSetlists, saveSetlist, deleteSetlist, setMoveTo, replacePages,
 } from './store/db.js';
 import {
-  initScoreCard, annotateTake, clearSheet, currentScoreId, selectScore, renderScoreTab,
+  initScoreCard, annotateTake, clearSheet, currentScoreId, selectScore, renderScoreTab, scoreStageShown,
   forgetTakeOnScoreTab,
   takeSaved, currentScoreStats, openScoreFromLibrary, scoreName,
   reviewIsWaiting, showTakeReview, scanPages, askScoreName,
@@ -1356,7 +1356,9 @@ function showScoreInLibrary(on) {
 document.querySelector('#library-take-back')?.addEventListener('click', closeTakeInLibrary);
 document.querySelector('#library-take-score')?.addEventListener('click', () => {
   const view = document.querySelector('#library-take');
-  showScoreInLibrary(view?.classList.contains('no-score') ?? false);
+  const on = view?.classList.contains('no-score') ?? false;
+  showScoreInLibrary(on);
+  if (on) scoreStageShown(); // rings that came in while it was hidden
 });
 
 async function openRecording(r, { from = 'library' } = {}) {
