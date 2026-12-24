@@ -2,8 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { headsOf, pairNotes } from '../src/ui/scan-view.js';
 import { mergeStrips } from '../src/analysis/strip-merge.js';
 import { syncTake } from '../src/analysis/scan-sync.js';
-import { columnsOf, packClicks, scanClicks, writtenColumns, writtenSteps } from '../src/analysis/scan-clicks.js';
+import { columnsOf, openAfter, packClicks, scanClicks, writtenColumns, writtenSteps } from '../src/analysis/scan-clicks.js';
 import { notesOf } from '../src/analysis/strip-tokens.js';
+import { ask as ask120, pageOf, piece, rightOf, take } from '../tools/written-rests.mjs';
 import { SCAN_ALIGNERS, SCAN_WRITTEN } from '../src/analysis/aligner-option.js';
 
 // WHAT THE PRINTED PAGE SAYS ABOUT WHEN (presses track, wave 9; scan-clicks.js option `written`).
@@ -66,10 +67,18 @@ describe("the strip reader's line in time (strip-tokens.js notesOf, `at` and `un
     expect(times('chord note-L4_4 note-L5_4')).toEqual([[0, 1], [1, 2]]);
     expect(times('note-L1_4 barline chord note-L4_4 rest-4 chord note-L5_4 time-3/4 chord note-L3_4')).toEqual([[0, 1], [1, 3], [3, 4], [3, 4]]);
   });
-  it("a measure's rest lasts as the meter says, else as the line's usual measure; several measures' and a grace note no time", () => {
-    expect(times('time-3/4 rest-measure barline note-L1_4 rest-2 barline grace-L1 note-L2_2.')).toEqual([[3, 6], [6, 6], [6, 9]]);
-    expect(times('note-L1_4 barline multirest count-1 count-2 barline note-L1_4')).toEqual([[0, 1], [1, 2]]);
-    expect(times('note-L1_4 barline note-L1_2. barline note-L1_2. barline rest-measure barline note-L1_4')).toEqual([[0, 1], [1, 4], [4, 10], [10, 11]]);
+  it('a measure of rest takes no time and is marked, however it is written; a grace note takes none either', () => {
+    const open = (line) => notesOf(line.split(' '), { clef: 'clef-F4', key: 'key-0' }).notes.map((n) => [n.at, n.until, n.open]);
+    expect(times('time-3/4 note-L1_4 rest-2 barline grace-L1 note-L2_2.')).toEqual([[0, 3], [3, 3], [3, 6]]);
+    for (const rest of ['rest-measure', 'rest-measure barline rest-measure', 'multirest count-1 count-2', 'rest-1', 'rest-2.', 'rest-4 rest-2']) {
+      expect(open(`time-3/4 note-L1_2. barline ${rest} barline note-L2_2. barline`)).toEqual([[0, 3, 'after'], [3, 6, undefined]]);
+      expect(open(`time-3/4 ${rest} barline note-L2_2. barline note-L1_2.`)).toEqual([[0, 3, 'before'], [3, 6, undefined]]);
+    }
+    expect(open('time-3/4 note-L1_4 rest-2 barline rest-4 note-L2_2 barline').map((n) => n[2])).toEqual([undefined, undefined]);
+  });
+  it('a grace note in a chord does not end the chord', () => {
+    expect(times('note-L1_4 chord grace-L3 note-L2_4')).toEqual([[0, 1], [0, 1], [1, 2]]);
+    expect(times('grace-L1 chord grace-L3 note-L2_4')).toEqual([[0, 0], [0, 0], [0, 1]]);
   });
 });
 
@@ -84,6 +93,16 @@ it("the merge leaves the line's time and the page's shape on every head it names
   expect(heads.map((h) => h.tall)).toEqual(heads.map(() => 0.5));
   expect(heads.map((h) => [h.when.line, h.when.column, h.when.at, h.when.until]).sort((a, b) => a[0] - b[0] || a[2] - b[2]))
     .toEqual([[0, 0, 0, 1], [0, 1, 1, 2], [0, 2, 2, 3], [1, 0, 0, 1], [1, 0, 0, 1], [1, 1, 1, 3], [1, 2, 3, 4]]);
+});
+
+it('a line of nothing but measures of rest marks the notes around it', () => {
+  const five = (y) => [0, 1, 2, 3, 4].map((k) => Array.from({ length: 17 }, (_, i) => [50 + (900 * i) / 16, y + k * 10]));
+  const line = (y, text) => { const tokens = ['clef-F4', 'key-0', ...text.split(' ')]; return { lines: five(y), tokens, at: tokens.map((_, k) => 2 + k * 6), sure: tokens.map(() => 1), source: 'finder' }; };
+  const rest = (y) => line(y, 'rest-measure barline rest-measure barline'); const notes = (y) => line(y, 'note-L4_4 note-L5_4');
+  const marks = (...lines) => headsOf([mergeStrips(null, lines, 1000, 1000)]).map((h) => h.when.open ?? '');
+  expect(marks(notes(100), rest(250), notes(400))).toEqual(['', '', 'before', '']);
+  expect(marks(rest(100), notes(250), notes(400), rest(550))).toEqual(['before', '', '', 'after']);
+  expect(marks(notes(100), line(250, 'rest-4 barline'), notes(400))).toEqual(['', '', '', '']);
 });
 
 describe('the page as columns and steps (`written`)', () => {
@@ -106,6 +125,24 @@ describe('the page as columns and steps (`written`)', () => {
   it('one chord is what the reader read as one, however far apart its heads, and notes close together are not', () => {
     const at = (column, x) => headAt(60 + column, x, { when: { line: 0, column, at: column, until: column + 1 } });
     expect(writtenColumns([at(0, 0.1), at(0, 0.118), at(1, 0.13), at(2, 0.139)])).toEqual([0, 0, 1, 2]);
+  });
+  it('two notes the reader took for one chord, three noteheads apart, are two: each lasts as it is written', () => {
+    const at = (column, x, more) => headAt(60 + column, x, { when: { line: 0, column, at: column, until: column + 1 }, ...more });
+    const heads = [at(0, 0.1), at(0, 0.136), at(1, 0.17), at(2, 0.2)];
+    expect(writtenColumns(heads)).toEqual([0, 1, 2, 3]);
+    expect(writtenSteps(heads, writtenColumns(heads))).toEqual([0, 1, 2, 3]);
+    const flat = { tall: 0.5 }; // the same print on a page twice as wide as it is high: a space is half as large a share of it
+    expect(writtenColumns([at(0, 0.1, flat), at(0, 0.112, flat), at(1, 0.2, flat), at(1, 0.218, flat)])).toEqual([0, 0, 1, 2]);
+  });
+  it('a measure of rest is a mark between two columns, on whichever line it was printed', () => {
+    const on = (staff, column, open) => headAt(60, 0.1 + column * 0.1, { staff, when: { line: staff, column, at: column, until: column + 1, ...(open ? { open } : {}) } });
+    const heads = [on(0, 0, 'before'), on(0, 1, 'after'), on(0, 2), on(1, 0, 'before'), on(1, 1)];
+    expect(Object.keys(openAfter(heads, writtenColumns(heads)))).toEqual(['1', '2']);
+    // a chord split in two (above) has it after its second note, or before its first
+    const pair = (open) => [on(0, 0), on(0, 1, open), { ...on(0, 1, open), x: 0.25 }, on(0, 2)];
+    expect(writtenColumns(pair('after'))).toEqual([0, 1, 2, 3]);
+    expect(Object.keys(openAfter(pair('after'), [0, 1, 2, 3]))).toEqual(['2']);
+    expect(Object.keys(openAfter(pair('before'), [0, 1, 2, 3]))).toEqual(['0']);
   });
   it('a head without a name is in the chord it overlaps, measured in the shape of the page', () => {
     const one = headAt(60, 0.1, { when: { line: 0, column: 0, at: 0, until: 1 } });
@@ -173,4 +210,32 @@ it('a chord played twice: a mate has both times, and each time that was heard st
 it('the choices built on the path with jumps carry it, or none does (SCAN_WRITTEN); the arbiter never', () => {
   for (const id of ['jumps', 'jumps+attack']) expect(!!SCAN_ALIGNERS[id].written).toBe(SCAN_WRITTEN);
   expect(SCAN_ALIGNERS['hybrid+jumps'].arbiter).not.toHaveProperty('written');
+});
+
+// THE REVIEW'S CASES (tools/written-rests.mjs, whose takes these are; there every length of rest, six seeds each)
+describe('a measure of rest the player skips, or counts', () => {
+  const both = (seed, skipped, more = {}) => {
+    const { lines, notes } = piece(seed, 4); const heads = pageOf(lines); const t = take(notes, seed, 4, skipped);
+    return [{}, W].map((o) => rightOf(ask120(heads, t, { ...more, ...o }), t.played).filter(Boolean).length);
+  };
+  it.each([[true], [false]])('four measures, skipped %s: the presses around it stay on their notes', (skipped) => {
+    const [off, on] = both(3, skipped);
+    expect(on).toBeGreaterThanOrEqual(off);
+    expect(on).toBe(120);
+  }, 30000);
+  it('counted, where nothing was heard on one side of it: the path says how long it was', () => {
+    const { lines, notes } = piece(3, 4); const heads = pageOf(lines); const t = take(notes, 3, 4, false, { deaf: [106, 120] });
+    expect(rightOf(ask120(heads, t, W), t.played).filter(Boolean).length).toBe(120);
+  }, 30000);
+  it('a heard note near the path holds its place on such a page, though no beat line does', () => {
+    const [off, on] = both(5, true, { ring: 0.12 });
+    expect(on).toBeGreaterThan(off + 12);
+  }, 30000);
+});
+it('two notes read as one chord: the second keeps its own time', () => {
+  const base = page(); const sound = played(base); const at = [3, 9, 14, 23, 29, 34];
+  // the pair as the reader left it: one column, one moment
+  const heads = base.map((h, i) => (at.includes(i - 1) ? { ...h, when: { ...h.when, column: base[i - 1].when.column, at: base[i - 1].when.at } } : h));
+  const near = (clicks) => at.filter((i) => Math.abs(clicks[i + 1].start - sound[i + 1].start) < 0.1).length;
+  expect(near(ask(heads, sound, heardOf(sound), W))).toBe(at.length);
 });

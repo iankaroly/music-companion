@@ -184,9 +184,10 @@ export const SCAN_ARBITER_TIME = true;
 // ~/data/sync-bench/wave9/presses/REPORT.md). The path with jumps takes from the strip reader's line which heads are one chord
 // and how long each note and rest lasts, instead of one step a printed column. Only for the choices built on that path (the
 // default of pages the strip reader read); a page without those lengths is timed as before. true = on.
-// MEASURED, design 2217-2222 x 5 page kinds (15090 sure heads a tempo), right note off -> on: plain 91.90 -> 92.96, x0.5 89.59 ->
-// 90.56, x0.75 91.19 -> 92.60, x1.5 92.22 -> 92.92, x2 92.45 -> 93.84; every kind at every tempo up (least +0.24); coloured heads
-// 2.74 % both, 4 wrong-way both. Plain is the ninth configuration tried and clears its bar (+1.0) by 0.06.
+// MEASURED, design 2217-2222 x 5 page kinds (15090 sure heads a tempo), right note off -> on: plain 91.90 -> 93.12, x0.5 89.59 ->
+// 90.78, x0.75 91.19 -> 92.64, x1.5 92.22 -> 93.20, x2 92.45 -> 94.05; every kind at every tempo up (least +0.43); coloured heads
+// 2.74 % both, 4 wrong-way both. The design pages print no measure of rest: those are judged on synthetic takes (tools/written-
+// rests.mjs), skipped 95.7 -> 99.3 and counted 86.5-93.1 -> 99.0-99.3 (rests of 1, 2 and 4 measures).
 export const SCAN_WRITTEN = false;
 const scanWritten = SCAN_WRITTEN ? { written: true } : {};
 export const SCAN_ALIGNERS = Object.freeze({

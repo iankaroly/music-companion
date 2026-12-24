@@ -143,6 +143,10 @@ export function isMusic(line) {
     && line.sure.reduce((a, b) => a + b, 0) / line.sure.length >= SURE;
 }
 
+/** ...or a line of music with no note on it, only measures of rest (its opening clef read, so no table and no title)? */
+const isRests = (line) => line.tokens.some((t) => t === 'rest-measure' || t.startsWith('multirest')) && !line.tokens.some((t) => /^(note|grace)-/.test(t))
+  && !!opening(line.tokens).clef && line.sure.reduce((a, b) => a + b, 0) / line.sure.length >= SURE;
+
 /**
  * Whether the openings of the lines that start at the page's edge are whole all the same: the page was cropped tight, or
  * scanned against the edge, and not cut by the straightening. `lines` are the page's, top to bottom, `atEdge` says which.
@@ -424,7 +428,13 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
   const added = [];
   let meter = null; // the time signature stands on the first line only
   const meters = lines.map((_, i) => { const above = meter; meter = meterAfter(tokens[i], meter); return above; });
+  // A LINE WITH NOTHING ON IT BUT MEASURES OF REST (isMusic leaves it out above) has no head to carry their mark (strip-tokens.js
+  // `open`): the first column named after it has it, or below the last named line that line's last column.
+  const middleOf = (l) => middleAt(l.lines, w / 2);
+  const rests = read.filter((l) => !lines.some((x) => x.lines === l.lines) && isRests(l)).map(middleOf);
+  let ended = null; let quiet = false;
   lines.forEach((line, i) => {
+    if (rests.some((y) => y < middleOf(line) && (i === 0 || y >= middleOf(lines[i - 1])))) quiet = true;
     let si = line.staff;
     if (si < 0) { staves.push(madeStaff(line, w, h, strips)); si = staves.length - 1; count.made += 1; }
     const staff = staves[si];
@@ -454,11 +464,12 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
     const mine = staff.heads.map((x, k) => ({ k, x: x.x * w, y: x.y * h })).filter((x) => x.x >= left && x.x <= right && !staff.heads[x.k].named);
     const { head, at } = pairAlong(spots, mine, space);
     count.notes += notes.length;
-    const made = [];
+    const made = []; const whens = [];
     spots.forEach((n, k) => {
       const beats = n.grace ? null : n.beats;
       // which column of which line the reader heard it in, and that column's place in time (notesOf): scan-clicks.js `written`
-      const when = { line: i, column: n.moment, at: n.at, until: n.until };
+      const when = { line: i, column: n.moment, at: n.at, until: n.until, ...(n.open ? { open: n.open } : quiet && n.moment === notes[0].moment ? { open: 'before' } : {}) };
+      whens.push(when);
       if (head[k] >= 0) {
         const target = staff.heads[mine[head[k]].k];
         Object.assign(target, { named: true, midi: n.midi, beats, step: n.place, accidental: null, grace: n.grace || undefined, sure: line.sure[n.token], under: n.under, when });
@@ -469,6 +480,7 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
       }
     });
     staff.heads.push(...made);
+    ended = whens.filter((x) => x.column === whens[whens.length - 1].column); quiet = false;
     for (const head of made) added.push({ staff, head, space });
     staff.clef = CLEF_NAME[starts[i].clef] ?? null;
     staff.clefConfidence = staff.clef ? 1 : 0;
@@ -476,6 +488,7 @@ export function mergeStrips(page, read, w, h, { addMissed = true, clefkey = DEFA
     staff.borrowed = starts[i].from;
     if (!staff.bars.length) staff.bars = bars.map((t) => placeOf(line.lines, line.at[t], 4).x / w);
   });
+  if (quiet || rests.some((y) => y >= middleOf(lines[lines.length - 1]))) for (const x of ended ?? []) x.open = 'after';
   // …and a staff the app found and the reader could make nothing of is not music on a page where it read the rest: its
   // heads keep their places and lose their names.
   for (const staff of staves) staff.named = true;

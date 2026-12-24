@@ -65,11 +65,13 @@ export function columnsOf(heads) {
 // head it named (`when`: its line, its column there, that column's place in time and the next one's, in crotchets), so on such
 // a page two things need no guess from where the ink stands:
 //   which heads are one moment. A head without a name is in the column of the heads it overlaps: nearer than a notehead's
-//   width (1.2 spaces) no engraver prints one note after another. `x` is a share of the page's width and `space` of its
-//   height, so this needs the page's shape (`tall`, height by width); without it, as columnsOf.
+//   width (1.2 spaces) no engraver prints one note after another. Heads read as one chord are one column only where they stand
+//   within CHORD_WIDE spaces: a chord with seconds in it is two noteheads wide, and two notes further apart that the reader
+//   took for a chord are two notes. `x` is a share of the page's width and `space` of its height, so this needs the page's shape (`tall`, height by width); without it, as columnsOf.
 //   how long each column lasts. The path expects a note to last as long as its step says; with one step a column, a dotted
 //   quaver and the semiquaver after it were expected to last equally long.
 const NOTEHEAD = 1.2;
+const CHORD_WIDE = 3;
 export function writtenColumns(heads) {
   const at = [];
   let k = -1;
@@ -78,8 +80,10 @@ export function writtenColumns(heads) {
   for (const h of heads ?? []) {
     const here = first && first.pass === h.pass && first.page === h.page && first.staff === h.staff;
     const by = told ?? first;
+    const chord = () => h.when.line === told.when.line && h.when.column === told.when.column
+      && !(h.tall && Math.abs(first.x - h.x) > CHORD_WIDE * h.tall * (h.space ?? 0.01));
     const wide = (h.space ?? 0.01) * (h.tall ? NOTEHEAD * h.tall : 0.45 * (h.aspect ?? 1));
-    const same = here && (h.when && told ? h.when.line === told.when.line && h.when.column === told.when.column : Math.abs(by.x - h.x) <= wide);
+    const same = here && (h.when && told ? chord() : Math.abs(by.x - h.x) <= wide);
     if (!same) { k += 1; first = h; told = null; }
     if (h.when) told = h;
     at.push(k);
@@ -114,6 +118,22 @@ export function writtenSteps(heads, columns) {
     at.push(at[c] + step / usual);
   }
   return columns.map((c) => at[c]);
+}
+
+// Per column, whether a measure of rest stands after it: the page does not say how long that lasted (strip-tokens.js, `open`).
+export function openAfter(heads, columns) {
+  const at = new Map(); // the first and the last column of each of the reader's (writtenColumns may have made two of one)
+  heads.forEach((h, k) => {
+    if (!h.when?.open) return;
+    const key = `${h.pass}|${h.page}|${h.when.line}|${h.when.column}`;
+    at.set(key, { from: at.get(key)?.from ?? columns[k], to: columns[k], open: h.when.open });
+  });
+  const open = [];
+  for (const { from, to, open: side } of at.values()) {
+    if (side === 'after') open[to] = true;
+    else if (from > 0) open[from - 1] = true;
+  }
+  return open;
 }
 
 const SKIP_COLUMNS = 4;   // a gap shorter than this says nothing about pace: one late onset moves it
@@ -1085,7 +1105,8 @@ function jumpsOfPack(pack) {
   if (options.written) {
     // the path alone goes by the written lengths; the estimate it starts from keeps the columns the pairing was made for
     // (with the lengths there too: design plain 92.09 against 92.37)
-    notes = notesOf(list, writtenSteps(asked, columns)).map((n, k) => ({ ...n, column: columns[k] }));
+    const open = openAfter(asked, columns);
+    notes = notesOf(list, writtenSteps(asked, columns)).map((n, k) => ({ ...n, column: columns[k], ...(open[columns[k]] ? { open: true } : {}) }));
     estimate = (h, part, pins) => estimateOf(h, part.map((n) => ({ ...n, onsetBeats: n.column })), pins);
   }
   // a part written for another transposition (as the notation route does it): the path listens for what was played

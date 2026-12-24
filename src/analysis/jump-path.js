@@ -603,7 +603,8 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   const free = freeBy(stray);
   const how = {
     ...o,
-    anchorNear: freeBy(strayLine) > 0.5 ? o.strayNear : 0,
+    // (nor does any beat line hold across a rest nobody knows the length of: gap-path.js openRests)
+    anchorNear: freeBy(strayLine) > 0.5 || events.some((e) => e.open) ? o.strayNear : 0,
     // `gap: null` means the defaults (as it does to gap-path.js itself), not a crash
     gap: { ...(o.gap ?? {}), attack: o.gap?.attack ?? o.attack, repeats: o.gap?.repeats ?? o.repeats, trust: 1 - (1 - o.trustMin) * free },
   };

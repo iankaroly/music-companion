@@ -274,8 +274,7 @@ export function notesOf(tokens, start) {
     else if (kind === 'key' && keyOk(token)) { sharps = keySharps(token); keyNow = token; }
     else if (kind === 'rest' || kind === 'multirest') {
       flush(); tremolo = false;
-      // a rest of several measures is counted by who plays along and skipped by who practises alone: it says nothing
-      line.push(token === 'rest-measure' ? { measure: true } : { rest: kind === 'rest' ? lengthOf(rest) ?? 0 : 0 });
+      line.push(kind === 'multirest' || token === 'rest-measure' ? { measure: true } : { rest: lengthOf(rest) ?? 0 });
     } else if (kind === 'time') line.push({ meter: meterOf(token) });
     else if (BARS.has(token)) { line.push({ bar: true }); flush(); tremolo = false; marked = new Map(); bars.push(i); bar += 1; }
   });
@@ -289,15 +288,21 @@ export function notesOf(tokens, start) {
 //
 // TWO WAYS TO COUNT A MEASURE, AND THE MEASURE ITSELF SAYS WHICH. As one line of notes: the next thing comes when the shortest
 // note of the column, or the rest, is over. As voices: it comes when the first of ALL that still sounds is over, so a note
-// held in one voice neither pushes the other on nor is forgotten. Voices are right where two are printed, and one length
-// misread in a chord then throws the rest of the measure out (design 2220, chords on a cello: 84 % of steps right against 93
+// held in one voice neither pushes the other on nor is forgotten. (A grace note in a chord does not end it.) Voices are right where two are printed,
+// and one length misread in a chord then throws the rest of the measure out (design 2220, chords on a cello: 84 % of steps right against 93
 // as one line). So a measure is counted as voices only where that fills it and one line does not. How long a measure is: the
 // meter (printed on the first line only: `before` is what the lines above left it at), or the usual length of the line's
 // measures on which both ways agree.
-function countMeasure(items, voices, whole) {
+//
+// A MEASURE OF REST HAS NO LENGTH HERE. Who plays along counts it, who practises alone skips it, and the page cannot say
+// which: counted in full it moved the presses around it for the one, counted as nothing for the other (synthetic takes,
+// tools/written-rests.mjs). So it takes no time and leaves a mark, `open`: 'after' on the notes before it, 'before' on the
+// first notes of a line that opens with it. How long it lasted is for the take to say (gap-path.js openRests).
+function countMeasure(items, voices) {
   let t = 0; let ends = [];
   const at = items.map((x) => {
-    const here = t; const long = x.notes ? x.notes.map((n) => n.beats) : [x.rest ?? whole];
+    const here = t; const real = x.notes?.filter((n) => !n.grace);
+    const long = !x.notes ? [x.rest ?? 0] : real.length ? real.map((n) => n.beats) : [0];
     ends = voices ? [...ends.filter((e) => e > here + 1e-6), ...long.map((l) => here + l)] : [here + Math.min(...long)];
     t = Math.min(...ends);
     return here;
@@ -310,17 +315,22 @@ function placeInTime(line, before) {
     if (x.meter !== undefined) meter = x.meter ?? meter;
     else if (x.bar) { if (measures[measures.length - 1].length) measures.push([]); } else { measures[measures.length - 1].push(x); meters[measures.length - 1] = meter; }
   }
-  const ways = (items, whole) => [false, true].map((voices) => countMeasure(items, voices, whole));
+  const ways = (items) => [false, true].map((voices) => countMeasure(items, voices));
   const agreed = measures.filter((m) => m.length && m.every((x) => !x.measure)).map((m) => ways(m)).filter(([a, b]) => near(a.total, b.total)).map(([a]) => a.total).sort((a, b) => a - b);
   const usual = agreed.length ? agreed[agreed.length >> 1] : null;
-  let from = 0; let open = null;
+  let from = 0; let open = null; let silent = false;
   measures.forEach((items, m) => {
     const long = meters[m] ?? usual;
-    const [one, voices] = ways(items, long ?? 4);
+    const [one, voices] = ways(items);
+    const rests = () => { silent = true; for (const n of open ?? []) n.open = 'after'; };
+    // a measure's rest read as a plain rest is one too: a whole rest alone in its measure, or rests that fill it
+    if (items.length && items.every((x) => !x.notes && !x.measure) && ((items.length === 1 && items[0].rest === 4) || (long !== null && near(one.total, long)))) { rests(); return; }
     const { at, total } = long !== null && near(voices.total, long) && !near(one.total, long) ? voices : one;
     items.forEach((x, k) => {
+      if (x.measure) rests();
       if (!x.notes) return;
       for (const n of open ?? []) n.until = from + at[k];
+      if (silent && !open) for (const n of x.notes) n.open = 'before';
       open = x.notes;
       for (const n of open) n.at = from + at[k];
     });
