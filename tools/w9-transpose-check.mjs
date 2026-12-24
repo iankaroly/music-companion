@@ -1,9 +1,10 @@
 // DOES A PLAYER'S OWN TRANSPOSED PART GET PLACED, AND NOTHING ELSE WITH IT? (wave 9 transpose) The pairing alone (pairNotes with the app's
 // own options and analysis/transposition.js transposeFor), on the dev half of the generalisation set, from tools/gen/e2e.mjs's caches.
-//   node tools/w9-transpose-check.mjs right|wrong|shift --out DIR [--jobs 4] [--only id] [--part-only]
+//   node tools/w9-transpose-check.mjs right|wrong|shift --out DIR [--jobs 4] [--only id] [--part-only] [--cut N]
 //   right   every dev take on its own pages, in every mode: placed or not, by which part (and at concert pitch: the same marks as mode none?)
 //   wrong   every dev take on every page of ANOTHER work, in every mode: must be refused
 //   shift   a take on its own page with every printed pitch moved by 1..11 semitones either way: refused, unless that is a part of the mode
+//   --cut N  not the whole take but three stretches of N notes of it (at 1/4, 1/2, 3/4): a short take proves less
 // Modes: none | strings | winds | brass (only the family is known) | set2 set3 set7 set9 (the tuner says so; the family is the take's own).
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -16,12 +17,14 @@ import { transposeFor } from '../src/analysis/transposition.js';
 
 const argv = process.argv.slice(2); const CMD = argv[0]; const has = (n) => argv.includes(`--${n}`); const flag = (n, d) => (has(n) ? argv[argv.indexOf(`--${n}`) + 1] : d);
 const DATA = flag('data', join(homedir(), 'data/sync-bench/wave9/generalise/data')); const OUT = flag('out', '/tmp/w9-transpose');
-const cache = (kind) => join(DATA, 'cache', flag(kind, readdirSync(join(DATA, 'cache')).filter((d) => new RegExp(`^${kind}-[0-9a-f]{12}$`).test(d))[0]));
-const HEARD = cache('heard'); const READS = cache('read');
+// the caches by NAME (--heard, --read for others): another branch's reader adds its own beside them, and the first of the list was once that
+const HEARD = join(DATA, 'cache', flag('heard', 'heard-972edbfb7976')); const READS = join(DATA, 'cache', flag('read', 'read-d3e5e056298c'));
 const split = JSON.parse(readFileSync(join(DATA, 'split.json'), 'utf8')).works;
 const ITEMS = JSON.parse(readFileSync(join(DATA, 'items.json'), 'utf8')).items.filter((it) => split[it.work] === 'dev');
 const notesOf = (it) => JSON.parse(readFileSync(join(HEARD, `${it.id}.json`), 'utf8')).notes.filter((n) => Number.isFinite(n.midi));
-const headsAt = (key) => { const f = join(READS, `${key}.json`); return existsSync(f) ? headsOf(JSON.parse(readFileSync(f, 'utf8')).layout) : null; };
+const CUT = Number(flag('cut', 0));
+const takesOf = (it) => { const all = notesOf(it); return CUT && all.length > CUT ? [0.25, 0.5, 0.75].map((f) => { const a = Math.floor(f * (all.length - CUT)); return all.slice(a, a + CUT); }) : [all]; };
+const headsAt = (key) => { const f = join(READS, `${key}.json`); if (!existsSync(f)) throw new Error(`no reading of ${key} in ${READS}`); return headsOf(JSON.parse(readFileSync(f, 'utf8')).layout); };
 const partShift = (it) => (it.engravings['mscore-part'] ? JSON.parse(readFileSync(join(DATA, 'pages', `${it.engravings['mscore-part']}.json`), 'utf8')).partShift : 0);
 const MODES = flag('modes', 'none,strings,winds,brass,set2,set3,set7,set9').split(',');
 const optionsOf = (mode, family) => {
@@ -35,21 +38,20 @@ const row = (p, extra) => ({ ...extra, placed: !!p.placed, by: p.octaveShift ?? 
 function one(it) {
   const rows = []; const eng = Object.keys(it.engravings);
   if (CMD === 'right') {
-    const notes = notesOf(it);
-    for (const e of eng) for (const cond of e === 'mscore-part' ? ['vector', 'photo'] : ['vector', 'raster', 'photo-soft', 'photo']) {
-      const heads = headsAt(`${it.score}-${e}-${cond}`); if (!heads) continue; let base;
+    for (const notes of takesOf(it)) for (const e of eng) for (const cond of e === 'mscore-part' ? ['vector', 'photo'] : ['vector', 'raster', 'photo-soft', 'photo']) {
+      const heads = headsAt(`${it.score}-${e}-${cond}`); let base;
       for (const mode of MODES) { const p = pairNotes(heads, notes, optionsOf(mode, it.family)); if (mode === 'none') base = sign(p); rows.push(row(p, { page: `${it.score}-${e}-${cond}`, take: it.id, instrument: it.instrument, family: it.family, e, cond, mode, want: e === 'mscore-part' ? partShift(it) : 0, same: sign(p) === base })); }
     }
   }
   if (CMD === 'wrong') {
     const pages = [...(has('part-only') ? [] : [[eng.includes('verovio') ? 'verovio' : eng[0], 'vector']]), ...(eng.includes('mscore-part') ? [['mscore-part', 'vector'], ['mscore-part', 'photo']] : [])];
     for (const [e, cond] of pages) {
-      const heads = headsAt(`${it.score}-${e}-${cond}`); if (!heads) continue;
-      for (const o of ITEMS) { if (o.work === it.work) continue; const notes = notesOf(o); for (const mode of MODES) rows.push(row(pairNotes(heads, notes, optionsOf(mode, 'brass')), { page: `${it.score}-${e}-${cond}`, take: o.id, mode })); }
+      const heads = headsAt(`${it.score}-${e}-${cond}`);
+      for (const o of ITEMS) { if (o.work === it.work) continue; for (const notes of takesOf(o)) for (const mode of MODES) rows.push(row(pairNotes(heads, notes, optionsOf(mode, 'brass')), { page: `${it.score}-${e}-${cond}`, take: o.id, mode })); }
     }
   }
   if (CMD === 'shift') {
-    const notes = notesOf(it); const e = eng.includes('verovio') ? 'verovio' : eng[0]; const heads = headsAt(`${it.score}-${e}-vector`); if (!heads) return rows;
+    const notes = notesOf(it); const e = eng.includes('verovio') ? 'verovio' : eng[0]; const heads = headsAt(`${it.score}-${e}-vector`);
     for (let by = -23; by <= 23; by += 1) {
       if (by % 12 === 0) continue;
       const moved = heads.map((h) => ({ ...h, midi: Number.isFinite(h.midi) ? h.midi + by : h.midi, matchMidi: Number.isFinite(h.matchMidi) ? h.matchMidi + by : h.matchMidi }));
@@ -65,7 +67,7 @@ if (!has('table')) {
   const list = ITEMS.filter((it) => (!has('only') || flag('only').split(',').some((x) => it.id.includes(x))) && (CMD === 'right' || !seen.has(it.score)) && seen.add(it.score) && (!has('part-only') || it.engravings['mscore-part'])); let k = 0;
   await Promise.all(Array.from({ length: Number(flag('jobs', 4)) }, async () => { while (k < list.length) { const it = list[k++]; await new Promise((ok) => { spawn(process.execPath, [fileURLToPath(import.meta.url), ...argv, '--id', it.id], { stdio: 'inherit' }).on('exit', (c) => { if (c) console.log(`FAILED ${it.id}`); ok(); }); }); } }));
 }
-const rows = readdirSync(join(OUT, CMD)).flatMap((f) => JSON.parse(readFileSync(join(OUT, CMD, f), 'utf8'))); const count = (l, f) => `${l.filter(f).length}/${l.length}`;
+const rows = readdirSync(join(OUT, CMD)).flatMap((f) => JSON.parse(readFileSync(join(OUT, CMD, f), 'utf8'))); console.log(`${CMD}: ${rows.length} rows, ${new Set(rows.map((r) => r.page)).size} pages, ${new Set(rows.map((r) => r.take)).size} takes`); const count = (l, f) => `${l.filter(f).length}/${l.length}`;
 for (const mode of MODES) {
   const r = rows.filter((x) => x.mode === mode); if (!r.length) continue;
   if (CMD === 'right') {

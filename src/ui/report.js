@@ -1033,7 +1033,7 @@ function showPlayback(root, tile, note, name, allNotes, recording, extras, tileB
     if (note.chord) selected.append(' · chord');
   };
   paintBox();
-  refreshSelected = () => { paintBox(); root.querySelector('#zoom-label').textContent = `${shownNow()} up close`; };
+  refreshSelected = () => { paintBox(); root.querySelector('#zoom-label').textContent = `${shownNow()} up close`; refreshRefLabel(); };
 
   // Reused by retuneCursorDrones below, which rewrites this box on every move
   // of a dragged cursor and should not be parsing HTML to do it.

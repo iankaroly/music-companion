@@ -138,6 +138,17 @@ describe('what the page says of it', () => {
     expect(low.every(([, x]) => x.kind === 'grey' && x.why === 'low brass cannot be read to the cent')).toBe(true);
   });
 
+  it('a part read as moved is as low as it SOUNDS: the same sounds on a page printed as they sound get the same verdicts', () => {
+    const steps = PIECE.map((s) => s - 1); const low = steps.map((s) => sound(s)); // printed from G3 or higher, sounding below a violin
+    const down = Math.min(...low) - 56; const heads = page(steps).map((h) => ({ ...h, midi: h.midi - down, matchMidi: h.matchMidi - down }));
+    const take = low.map((m, i) => ({ midi: m - down - 2, cents: 8, start: 1 + i * 0.25, end: 1 + i * 0.25 + 0.2 }));
+    const own = pairNotes(heads, take, asked({ family: 'strings', set: 2 }));
+    expect([own.placed, own.octaveShift]).toEqual([true, 2]);
+    const asSounds = heads.map((h) => ({ ...h, midi: h.midi - 2, matchMidi: h.matchMidi - 2 }));
+    const kinds = (hs, p) => [...verdictsOf(hs, take, p, 'strings').values()].map((v) => v.kind);
+    expect(kinds(heads, own)).toEqual(kinds(asSounds, pairNotes(asSounds, take, pairingOptions('path+scraps'))));
+  });
+
   it('the review beside the page uses its names while it is there, and its own after', () => {
     const note = { midi: 60, name: 'C4', start: 1, end: 2 };
     const verdict = { kind: 'good', sound: note };

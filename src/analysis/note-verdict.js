@@ -530,7 +530,7 @@ export function scanVerdicts({
   const features = soundFeatures(played, readings, a4);
   const shift = Number.isFinite(octaveShift) ? octaveShift : 0;
   const sureName = (i) => trustedName(heads[i]) && !(byHead.get(i) ?? []).some((m) => m.estimated);
-  const lowPart = isLowPart(heads.filter((h, i) => sureName(i)).map((h) => h.midi), family);
+  const lowPart = isLowPart(heads.filter((h, i) => sureName(i)).map((h) => h.midi - (shift % 12 ? shift : 0)), family);
   const presses = heads.map((h, i) => {
     const all = byHead.get(i);
     const click = clicks?.[i];
