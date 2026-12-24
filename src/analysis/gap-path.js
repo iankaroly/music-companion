@@ -329,8 +329,48 @@ export function eventsOf(notes) {
     const next = events[e + 1];
     const longest = Math.max(...events[e].notes.map((i) => notes[i].durBeats || 0));
     events[e].ioi = next ? next.beat - events[e].beat : Math.max(longest, 0.25);
+    if (events[e].notes.some((i) => notes[i].open)) events[e].open = true;
   }
   return events;
+}
+
+// A REST NOBODY KNOWS THE LENGTH OF (`open` on the notes before it: measures of rest on a scanned page, which one player counts
+// and another skips). The heard notes say: between the two pins around it the notes take their beats at the pace of the
+// stretches nearest by, and what is left over was the rest (of several rests there, shared as the path has them). Before the
+// first pin and after the last there is nothing to measure between, and the path's own moments (`nominal`) say it alone. Never
+// less than nothing. The beats after it move by that much, so the line between pins, the expected lengths and the repeats all
+// go by the take. Without such a note nothing here runs.
+const OPEN_NEAR = 4; // stretches between pins on either side that give the pace
+export function openRests(events, pins, pinned, nominal = null) {
+  const pace = [];
+  for (let q = 1; q < pins.length; q++) {
+    const P = pins[q - 1]; const Q = pins[q];
+    const beats = events[Q].beat - events[P].beat; const sec = pinned[Q] - pinned[P];
+    pace.push({ P, Q, beats, sec, open: events.slice(P, Q).filter((e) => e.open).length });
+  }
+  const add = new Array(events.length).fill(0);
+  const good = (x) => !x.open && x.beats > 0 && x.sec > 0;
+  const middle = (list) => list.sort((a, b) => a - b)[list.length >> 1];
+  // with no such stretch, the path's own pace
+  const path = nominal ? middle(events.map((ev, e) => (nominal[e + 1] - nominal[e]) / ev.ioi).filter((x, e) => x > 0 && !events[e].open && Number.isFinite(x))) : undefined;
+  // the pace of the stretches nearest: those before `before` and those from `after` on
+  const paceAt = (before, after) => middle([...pace.slice(0, before).filter(good).slice(-OPEN_NEAR), ...pace.slice(after).filter(good).slice(0, OPEN_NEAR)].map((x) => x.sec / x.beats)) ?? path;
+  const seen = (e, sec) => (nominal && e + 1 < events.length ? Math.max(0, (nominal[e + 1] - nominal[e]) / sec - events[e].ioi) || 0 : 0);
+  const share = (from, to, sec, total = null) => {
+    const list = [];
+    for (let e = from; e < to; e++) if (events[e].open) list.push(e);
+    const by = list.map((e) => seen(e, sec)); const sum = by.reduce((a, b) => a + b, 0);
+    list.forEach((e, k) => { add[e] = total === null ? by[k] : sum > 0 ? (total * by[k]) / sum : total / list.length; });
+  };
+  pace.forEach(({ P, Q, beats, sec, open }, q) => {
+    const by = open && sec > 0 ? paceAt(q, q + 1) : 0;
+    if (by > 0) share(P, Q, by, Math.max(0, sec / by - beats));
+  });
+  const [head, tail] = [paceAt(0, 0), paceAt(pace.length, pace.length)];
+  if (head > 0) share(0, pins[0] ?? events.length, head);
+  if (tail > 0 && pins.length) share(pins[pins.length - 1], events.length, tail);
+  let moved = 0;
+  for (let e = 0; e < events.length; e++) { events[e].beat += moved; events[e].ioi += add[e]; moved += add[e]; }
 }
 
 // The rise of an event's evidence across frame f: the mean of the three frames from f on minus the mean of the three
@@ -594,6 +634,7 @@ export function hybridClicks({ samples, sampleRate, notes, baseline, options = {
   }
   const pins = [];
   for (let e = 0; e < events.length; e++) if (pinned[e] !== null) pins.push(e);
+  if (events.some((e) => e.open)) openRests(events, pins, pinned, o.nominal ?? null);
   const place = (first, count, starts) => {
     if (!starts) return;
     stats.solved++;

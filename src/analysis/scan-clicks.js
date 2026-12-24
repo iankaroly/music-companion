@@ -60,6 +60,83 @@ export function columnsOf(heads) {
   return at;
 }
 
+// THE COLUMNS AND THE TIME THE PAGE ITSELF SAYS (option `written`, for the path with jumps). The strip reader reads a staff as
+// a line of tokens: which notes are one chord, how long each lasts, where the rests are. strip-merge.js leaves that on each
+// head it named (`when`: its line, its column there, that column's place in time and the next one's, in crotchets), so on such
+// a page two things need no guess from where the ink stands:
+//   which heads are one moment. A head without a name is in the column of the heads it overlaps: nearer than a notehead's
+//   width (1.2 spaces) no engraver prints one note after another. Heads read as one chord are one column only where they stand
+//   within CHORD_WIDE spaces: a chord with seconds in it is two noteheads wide, and two notes further apart that the reader
+//   took for a chord are two notes. `x` is a share of the page's width and `space` of its height, so this needs the page's shape (`tall`, height by width); without it, as columnsOf.
+//   how long each column lasts. The path expects a note to last as long as its step says; with one step a column, a dotted
+//   quaver and the semiquaver after it were expected to last equally long.
+const NOTEHEAD = 1.2;
+const CHORD_WIDE = 3;
+export function writtenColumns(heads) {
+  const at = [];
+  let k = -1;
+  let first = null; // the column's first head, and the last one in it that the reader placed in time
+  let told = null;
+  for (const h of heads ?? []) {
+    const here = first && first.pass === h.pass && first.page === h.page && first.staff === h.staff;
+    const by = told ?? first;
+    const chord = () => h.when.line === told.when.line && h.when.column === told.when.column
+      && !(h.tall && Math.abs(first.x - h.x) > CHORD_WIDE * h.tall * (h.space ?? 0.01));
+    const wide = (h.space ?? 0.01) * (h.tall ? NOTEHEAD * h.tall : 0.45 * (h.aspect ?? 1));
+    const same = here && (h.when && told ? chord() : Math.abs(by.x - h.x) <= wide);
+    if (!same) { k += 1; first = h; told = null; }
+    if (h.when) told = h;
+    at.push(k);
+  }
+  return at;
+}
+
+// Per head, the place of its column in time, scaled so that the usual (median) step is 1: every rule counted in columns keeps
+// its meaning, and a line read a constant factor out (minims for crotchets) is the same line. A grace note is GRACE of a step
+// (it is short, that is all this says: the design pages print one); a column with no time read lasts as long as those around
+// it. Where fewer than half the columns have a time (a page the strip reader did not name, or one stored before it kept
+// them): the columns, one step each.
+const GRACE = 0.25;
+const mid = (xs) => [...xs].sort((a, b) => a - b)[xs.length >> 1];
+export function writtenSteps(heads, columns) {
+  const n = columns.length ? columns[columns.length - 1] + 1 : 0;
+  const when = new Array(n).fill(null);
+  heads.forEach((h, k) => { when[columns[k]] ??= h.when ?? null; });
+  const len = when.map((w, c) => {
+    if (!w) return null;
+    const next = when[c + 1];
+    if (next && next.line === w.line && next.at > w.at) return next.at - w.at;
+    return w.until - w.at + (next && next.line !== w.line ? next.at : 0); // a rest that opens the next line
+  });
+  const known = len.filter((x) => x > 0);
+  if (known.length < 2 || known.length * 2 < n) return columns;
+  const usual = mid(known);
+  const at = [0];
+  for (let c = 0; c < n; c += 1) {
+    const near = len.slice(Math.max(0, c - 4), c + 5).filter((x) => x > 0);
+    const step = len[c] > 0 ? len[c] : len[c] !== null ? GRACE * usual : near.length ? mid(near) : usual;
+    at.push(at[c] + step / usual);
+  }
+  return columns.map((c) => at[c]);
+}
+
+// Per column, whether a measure of rest stands after it: the page does not say how long that lasted (strip-tokens.js, `restAfter` and `restBefore`; a
+// column can have both).
+export function openAfter(heads, columns) {
+  const at = new Map(); // the first and the last column of each of the reader's (writtenColumns may have made two of one)
+  heads.forEach((h, k) => {
+    if (!h.when?.restBefore && !h.when?.restAfter) return;
+    const key = `${h.pass}|${h.page}|${h.when.line}|${h.when.column}`;
+    at.set(key, { from: at.get(key)?.from ?? columns[k], to: columns[k], when: h.when });
+  });
+  const open = [];
+  for (const { from, to, when } of at.values()) {
+    if (when.restAfter) open[to] = true;
+    if (when.restBefore && from > 0) open[from - 1] = true;
+  }
+  return open;
+}
+
 const SKIP_COLUMNS = 4;   // a gap shorter than this says nothing about pace: one late onset moves it
 const SKIP_PACE = 1 / 3;  // of the take's own seconds per column; three times the player's own speed is not playing
 
@@ -163,8 +240,9 @@ export function packClicks({ heads, bridge, pairing, options } = {}) {
     }))
     : null;
   return {
-    heads: (heads ?? []).map(({ page, staff, x, space, aspect, matchMidi, midi }) => ({
+    heads: (heads ?? []).map(({ page, staff, x, space, aspect, matchMidi, midi, tall, when }) => ({
       page, staff, x, space, aspect, matchMidi, ...(aligned ? { midi: Number.isFinite(midi) ? midi : null } : {}),
+      ...(aligned && options.written ? { tall, when } : {}),
     })),
     spans: bridge?.placed
       ? bridge.spans.map((s) => ({
@@ -947,8 +1025,7 @@ function unclashed(spans, rows, sounds, back) {
 // not go back from one to the next. Solid times and heads played more than once are never moved; where the solid
 // neighbours go back (the path jumped there) nothing is touched. Without it the path's guesses went back along a row 0-4
 // times a take (app reader; the review of 9afcd14).
-export function guessesInOrder(out, heads) {
-  const cols = columnsOf(heads);
+export function guessesInOrder(out, heads, cols = columnsOf(heads)) {
   const single = (i) => out[i] && !out[i].times;
   const sameStaff = (a, b) => heads[a].page === heads[b].page && heads[a].staff === heads[b].staff;
   let p = null; // the last solid single head on this staff
@@ -1022,8 +1099,17 @@ function jumpsOfPack(pack) {
   });
   const heard = options.heard ?? [];
   if (list.length < 2 || heard.length < 2) return fallback();
-  const columns = columnsOf(list.map(({ i }) => heads[i]));
+  const asked = list.map(({ i }) => heads[i]);
+  const columns = options.written ? writtenColumns(asked) : columnsOf(asked);
   let notes = notesOf(list, columns);
+  let estimate = estimateOf;
+  if (options.written) {
+    // the path alone goes by the written lengths; the estimate it starts from keeps the columns the pairing was made for
+    // (with the lengths there too: design plain 92.09 against 92.37)
+    const open = openAfter(asked, columns);
+    notes = notesOf(list, writtenSteps(asked, columns)).map((n, k) => ({ ...n, column: columns[k], ...(open[columns[k]] ? { open: true } : {}) }));
+    estimate = (h, part, pins) => estimateOf(h, part.map((n) => ({ ...n, onsetBeats: n.column })), pins);
+  }
   // a part written for another transposition (as the notation route does it): the path listens for what was played
   const { offset } = estimateOffset(heard, notes, { nearMiss: true });
   if (offset) notes = notes.map((n) => ({ ...n, midi: n.midi + offset, ...(n.alts ? { alts: n.alts.map((m) => m + offset) } : {}) }));
@@ -1033,12 +1119,12 @@ function jumpsOfPack(pack) {
   const old = placed ? clicksOfPack({ ...pack, options: null }) : null;
   const baseline = old
     ? list.map(({ i }) => (old[i] ? { start: old[i].start, estimated: old[i].estimated } : { start: null, estimated: true }))
-    : estimateOf(heard, notes).map(({ start, estimated }) => ({ start: Number.isFinite(start) ? start : null, estimated }));
+    : estimate(heard, notes).map(({ start, estimated }) => ({ start: Number.isFinite(start) ? start : null, estimated }));
   const pitches = [...new Set(notes.flatMap((n) => [n.midi, ...(n.alts ?? [])]))].sort((a, b) => a - b);
   const evidence = options.evidenceOf?.(pitches);
   const { clicks, stats } = jumpClicks({
     samples: options.audio.samples, sampleRate: options.audio.sampleRate, notes, heard,
-    baseline, baselineOf: estimateOf, options: options.jumps, ...(evidence ? { evidence } : {}),
+    baseline, baselineOf: estimate, options: options.jumps, ...(evidence ? { evidence } : {}),
   });
   options.onStats?.({ ...stats, offset });
   if (!clicks.some((c) => Number.isFinite(c.start))) return fallback();
@@ -1105,13 +1191,37 @@ function jumpsOfPack(pack) {
     beforeFirstFrame(one.map((c, i) => (c ? firstSpan(i) : null)), one);
     one.forEach((c, i) => { if (c) out[i] = c; });
   }
-  if (options.order !== false) guessesInOrder(out, heads);
+  const cols = options.written ? writtenColumns(heads) : columnsOf(heads);
+  if (options.order !== false) guessesInOrder(out, heads, cols);
+  if (options.written) chordTimes(out, heads, cols);
   if (placed && (options.keep ?? KEEP).split('+').includes('reach')) {
     const firstSpan = (i) => pack.spans.find((sp) => sp.headIndex === i && exact(sp, heads[i])) ?? null;
     reachingOwn(out.map((c, i) => (c?.estimated && !c.times ? firstSpan(i) : null)), out, null, options.reach);
     if ((options.keep ?? KEEP).split('+').includes('each')) reachingEach(out, pack.spans, heads, options.reach);
   }
   return out;
+}
+
+// A CHORD IS ONE MOMENT (option `written`). Two heads of a chord could have two answers: a head the reader found and could not
+// name is not asked of the audio (no pitch to listen for), so a press on it said 'not found in this take' beside a chord that
+// was; and where one note of the chord was heard, a mate that was not kept its place on the line of the ink's columns, between
+// that chord and the next note. Both get the times of the chord, from its heard note where there is one, as guesses. A head
+// without a name that stands alone keeps null (placing it between its neighbours was built and bought 3 heads in 15090).
+function chordTimes(out, heads, cols) {
+  const timed = new Map();
+  out.forEach((c, i) => { if (c && (!timed.has(cols[i]) || (timed.get(cols[i]).estimated && !c.estimated))) timed.set(cols[i], c); });
+  const each = (c) => c.times ?? [{ start: c.start, estimated: c.estimated }];
+  heads.forEach((h, i) => {
+    const c = timed.get(cols[i]);
+    const named = Number.isFinite(h.midi) || Number.isFinite(h.matchMidi);
+    if (!c || c === out[i] || (named && !out[i])) return;
+    const own = out[i] ? each(out[i]) : [];
+    const chord = each(c);
+    if (own.length && own.length !== chord.length) return;
+    // time by time: what was heard stays, a guess goes to what the chord was heard at
+    const times = chord.map((t, j) => (own[j] && (!own[j].estimated || t.estimated) ? own[j] : { start: t.start, estimated: true }));
+    out[i] = { ...(out[i] ?? {}), ...times[0], ...(times.length > 1 ? { times } : {}) };
+  });
 }
 
 // 'each' (with 'reach'; the path with jumps): THE REACH RULE ON EVERY TIME THROUGH OF A HEAD PLAYED MORE THAN ONCE. 'reach'

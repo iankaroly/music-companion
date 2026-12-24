@@ -159,6 +159,7 @@ export function headsOf(layout) {
         ...note,
         page,
         space,
+        ...(read.tall ? { tall: read.tall } : {}),
         midi: note.midi ?? null,
         matchMidi: note.midi ?? (pitchOf(note.step, note.clef, NO_KEY)?.midi ?? null),
       });

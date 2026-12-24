@@ -3801,6 +3801,7 @@ export function notesInOrder(page) {
       notes.push({
         staff: staffIndex, bar, x: head.x, y: head.y, step: head.step,
         beats: head.beats, beams: head.beams, via: head.via ?? 'shape',
+        ...(head.when ? { when: head.when } : {}),
         // Carried down from the stave, because a note's pitch is its position
         // AND the clef that names the lines it sits between — and by the time
         // anything downstream has a note it no longer has the stave.

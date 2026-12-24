@@ -464,12 +464,12 @@ export function unheard(path, run, o) {
 // How far the path's note lengths stray from the written ones: the spread (robust, natural log) of seconds per written beat
 // about its own local median, so that a tempo that changes is not called free rhythm. About 0.1-0.5 where the player keeps
 // the rhythm, 0.6-1.1 where not. null = too little to say.
-function strayOf(path, runs, events) {
+function strayOf(path, runs, events, ioi = (e) => events[e].ioi) {
   const dev = [];
   for (const run of runs) {
     const v = run.visits.filter((x) => x.how !== 5);
     const turns = (x) => path.cls[x.e] !== path.cls[x.e - 1] && path.cls[x.e] !== path.cls[x.e + 1]; // a repeated pitch starts nowhere the path can see
-    const r = v.slice(0, -1).map((x, k) => (v[k + 1].e === x.e + 1 && events[x.e].ioi > 0 && turns(x) ? Math.log((path.at(v[k + 1].from) - path.at(x.from)) / events[x.e].ioi) : null));
+    const r = v.slice(0, -1).map((x, k) => (v[k + 1].e === x.e + 1 && ioi(x.e) > 0 && turns(x) ? Math.log((path.at(v[k + 1].from) - path.at(x.from)) / ioi(x.e)) : null));
     r.forEach((x, k) => {
       if (x === null) return;
       const near = r.slice(Math.max(0, k - 8), k + 9).filter((y, j) => y !== null && j !== Math.min(8, k));
@@ -584,6 +584,13 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   // look free (--control wrong, loop bench: one believed run of chance matches that its pairing left without a time went
   // free with them, near anchors on, 19 of 19 notes given a time; wave 3 sync REPORT.md round 3). Wrong notes only redraw runs.
   const stray = strayOf(path, kept, events);
+  // TWO LINES, TWO QUESTIONS. The baseline's sure notes were judged on its own beat line. Where that is not the one given here
+  // (`column`: a scanned page whose baseline counts one step a column while the notes carry the written lengths, scan-clicks.js
+  // `written`), a take that keeps the written rhythm still strays from the baseline's line, and honest notes were called off it:
+  // how far it strays from THAT line decides whether a heard note near the path is an anchor. Without it a page in dotted
+  // rhythm had no anchor left and every head came back null (tests/scan-written.test.js).
+  const lineAt = (e) => notes[events[e]?.notes[0]]?.column;
+  const strayLine = notes.some((n) => Number.isFinite(n.column)) ? strayOf(path, kept, events, (e) => lineAt(e + 1) - lineAt(e)) : stray;
   let wrongRuns = 0;
   if (o.wrong != null) {
     const w = withWrong(first, kept, o);
@@ -592,10 +599,12 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
   runs.splice(0, runs.length, ...kept);
   const whole = runs.length === 1 && runs[0].first <= o.slack && runs[0].last >= events.length - 1 - o.slack;
   if (whole) { runs[0].first = 0; runs[0].last = events.length - 1; }
-  const free = stray === null ? 0 : Math.max(0, Math.min(1, (stray - o.strayLow) / (o.strayHigh - o.strayLow)));
+  const freeBy = (x) => (x === null ? 0 : Math.max(0, Math.min(1, (x - o.strayLow) / (o.strayHigh - o.strayLow))));
+  const free = freeBy(stray);
   const how = {
     ...o,
-    anchorNear: free > 0.5 ? o.strayNear : 0,
+    // (nor does any beat line hold across a rest nobody knows the length of: gap-path.js openRests)
+    anchorNear: freeBy(strayLine) > 0.5 || events.some((e) => e.open) ? o.strayNear : 0,
     // `gap: null` means the defaults (as it does to gap-path.js itself), not a crash
     gap: { ...(o.gap ?? {}), attack: o.gap?.attack ?? o.attack, repeats: o.gap?.repeats ?? o.repeats, trust: 1 - (1 - o.trustMin) * free },
   };
@@ -618,5 +627,5 @@ export function jumpClicks({ samples, sampleRate, notes, heard = [], baseline, b
     // `playings`: every time with whether it is a guess (a scanned page marks each one; scan-clicks.js)
     return { ...pick, times: list.map((c) => c.start), playings: list.map((c) => ({ start: c.start, estimated: !!c.estimated })) };
   });
-  return { clicks, stats: { runs: runs.map(({ visits, ...r }) => ({ ...r, events: visits.length })), stray, quality, score: path.score, wrongRuns } };
+  return { clicks, stats: { runs: runs.map(({ visits, ...r }) => ({ ...r, events: visits.length })), stray, strayLine, quality, score: path.score, wrongRuns } };
 }
