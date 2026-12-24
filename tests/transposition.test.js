@@ -40,7 +40,10 @@ describe('who is asked', () => {
     expect(winds.set).toBe(null);
     expect(winds.common.map((p) => p.name)).toEqual(['B flat', 'A', 'F', 'E flat']);
     expect(winds.strict).toEqual({ ...STRICT });
-    expect(transposeFor({ family: 'winds', set: 9 })).toEqual({ set: { id: 'eflat', name: 'E flat', by: [9, 21, -3] }, common: null });
+    const alto = transposeFor({ family: 'winds', set: 9 });
+    expect(alto.set).toEqual({ id: 'eflat', name: 'E flat', by: [9, 21, -3] });
+    expect([alto.common.map((p) => p.id), alto.strict]).toEqual([['bflat', 'a', 'f'], { ...STRICT }]);
+    expect(transposeFor({ family: 'strings', set: 9 }).common).toBe(null);
   });
 
   it("the tuner's own setting is read, and a broken or foreign one is none", () => {
@@ -75,10 +78,17 @@ describe('the pairing of a transposed part', () => {
     for (const by of [1, 4, 5, 6, 8, 10, 11, -1, -2, -4, -6, -7, -8]) {
       for (const who of [{ family: 'winds' }, { family: 'winds', set: 2 }]) expect([by, pairNotes(page(PIECE), play(written.map((m) => m - by)), asked(who)).placed]).toEqual([by, false]);
     }
-    expect(pairNotes(page(PIECE), play(written.map((m) => m - 7)), asked({ family: 'winds', set: 2 })).placed).toBe(false);
     for (const by of [0, 2, 3, 7, 9]) for (const who of [{ family: 'brass' }, { family: 'winds', set: 9 }]) {
       expect(pairNotes(page(PIECE), play(OTHER.map((s) => sound(s) - by)), asked(who)).placed).toBe(false);
     }
+  });
+
+  it('a doubler: another instrument of the family is still found with one set, and a family that has none of them is not asked', () => {
+    for (const [by, name] of [[7, 'F'], [9, 'E flat'], [3, 'A']]) {
+      const found = pairNotes(page(PIECE), play(written.map((m) => m - by)), asked({ family: 'winds', set: 2 }));
+      expect([by, found.placed, found.octaveShift, found.part?.name]).toEqual([by, true, by, name]);
+    }
+    expect(pairNotes(page(PIECE), play(written.map((m) => m - 7)), asked({ family: 'strings', set: 2 })).placed).toBe(false);
   });
 
   it('an octave of an instrument that has none there is not offered: no A clarinet sounds an octave lower still', () => {

@@ -1033,7 +1033,7 @@ function showPlayback(root, tile, note, name, allNotes, recording, extras, tileB
     if (note.chord) selected.append(' · chord');
   };
   paintBox();
-  refreshSelected = () => { paintBox(); root.querySelector('#zoom-label').textContent = `${shownNow()} up close`; refreshRefLabel(); };
+  refreshSelected = () => { paintBox(); root.querySelector('#zoom-label').textContent = `${shownNow()} up close`; refreshRefLabel(); refreshCompare(); };
 
   // Reused by retuneCursorDrones below, which rewrites this box on every move
   // of a dragged cursor and should not be parsing HTML to do it.
@@ -1235,11 +1235,12 @@ function showPlayback(root, tile, note, name, allNotes, recording, extras, tileB
   // takes of the same G3 sounding together makes the spread audible.
   const compareBtn = root.querySelector('#compare');
   const siblings = findSameNotes(allNotes, note);
+  const refreshCompare = () => { if (siblings.length) compareBtn.textContent = `Compare your other ${shownNow()} (${siblings.length})`; };
   stopCompareDrones();
   if (siblings.length) {
     const best = findComparisonNote(allNotes, note);
     compareBtn.hidden = false;
-    compareBtn.textContent = `Compare your other ${name} (${siblings.length})`;
+    refreshCompare();
     compareBtn.setAttribute('aria-haspopup', 'menu');
     compareBtn.onclick = () => {
       // the whole family lights up while the list is open, so the graph shows

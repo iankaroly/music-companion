@@ -66,7 +66,14 @@ for (const [w, h] of [[390, 844], [1280, 900]]) {
   check(`${w}: the tiles beside the page say the page's names`, got.tiles.length >= 30 && ids.written.every((n, i) => i === 7 || got.tiles[i] === n), `${got.tiles.slice(0, 6).join(' ')} | page ${ids.written.slice(0, 6).join(' ')} | sounds ${ids.sounding.slice(0, 6).join(' ')}`);
   await page.screenshot({ path: `${OUT}/part-${w}.png` });
   const paper = await reader(page); check(`${w}: the full-screen page judges the same rings`, paper.length === got.rings.filter((r) => r.tone).length, `${paper.length}`);
-  await show(page, ids); await look(page); await undo(page); got = await look(page);
+  await show(page, ids); await look(page);
+  // a note that comes back later in the take: "Compare your other <name>" names it as the page does, and as it sounds once undone
+  const at = ids.written.findIndex((n, i) => i !== 7 && ids.written.some((m, k) => k > i && k !== 7 && m === n));
+  const compare = () => page.evaluate(() => { const b = document.querySelector('#compare'); return b.hidden ? null : b.textContent; });
+  await page.evaluate((i) => document.querySelectorAll('.degree:not(#selected-note)')[i].click(), at); await settle(400); const other = await compare();
+  check(`${w}: "Compare your other" names the note as printed`, !!other && other.startsWith(`Compare your other ${ids.written[at]} (`), `${other} | page ${ids.written[at]}, sounds ${ids.sounding[at]}`);
+  await undo(page); got = await look(page); const after = await compare();
+  check(`${w}: …and as it sounds once undone`, !!after && after.startsWith(`Compare your other ${ids.sounding[at]} (`), after);
   check(`${w}: undone, the page is at the printed pitch: refused, with one line and the way back`, got.rings.length === 0 && got.part.length === 1 && got.part[0].startsWith('Read at the printed pitch: this take does not match it. Undo'), `${got.rings.length} rings, "${got.part.join('|')}"`);
   check(`${w}: …the tiles say the sounding names again`, ids.sounding.every((n, i) => got.tiles[i] === n), got.tiles.slice(0, 6).join(' '));
   await page.screenshot({ path: `${OUT}/undone-${w}.png` });
@@ -77,6 +84,10 @@ for (const [w, h] of [[390, 844], [1280, 900]]) {
     await open(page, {}); await show(page, ids); got = await look(page); check('stored take opened again: the same part', got.rings.length >= 30 && got.part.length === 1);
     await open(page, { instrument: 'strings' }); await show(page, ids); got = await look(page); console.log(`INFO  the family changed to strings since: ${got.rings.length} rings, "${got.part.join('|')}"`);
     await open(page, { tunerSettings: '["2","equal","0"]' }); await show(page, ids); got = await look(page); check('strings, but the tuner is set to B flat: read as that part', got.rings.length >= 30 && got.part[0]?.startsWith('Read as a part in B flat'));
+    const tune = async (set) => { await page.evaluate(async (v) => { localStorage.setItem('tunerSettings', JSON.stringify([v, 'equal', '0'])); await (await import('/src/ui/score.js')).renderScoreTab(); }, set); return look(page); };
+    got = await tune('0'); check('the tuner set back to C with the review open: paired again, refused', got.rings.length === 0 && got.part.length === 0, `${got.rings.length} rings`);
+    got = await tune('2'); check('…and to B flat again: the part again', got.rings.length >= 30 && got.part.length === 1, `${got.rings.length} rings`);
+    await open(page, { instrument: 'winds', tunerSettings: '["9","equal","0"]' }); await show(page, ids); got = await look(page); check('a doubler: the tuner says E flat, the part is in B flat: read as B flat', got.rings.length >= 30 && got.part[0]?.startsWith('Read as a part in B flat'), got.part.join('|'));
     await open(page, { instrument: 'winds', tunerSettings: '["0","equal","0"]', 'scan-transpose': 'off' }); await show(page, ids); got = await look(page); check('the option off: as before, refused and no word of a part', got.rings.length === 0 && got.part.length === 0, got.said.slice(0, 120));
   }
   await page.close();

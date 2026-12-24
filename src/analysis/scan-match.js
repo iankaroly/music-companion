@@ -317,7 +317,15 @@ export function matchTake(heads, played, options = {}) {
 // judged like any other take, against its own shuffles and against every other key (`keyTest`), so moving it buys no easier bar.
 // No octaves are searched on top: `by` names those an instrument really sounds in. Accepted: the answer of the moved take, its
 // `octave` the whole interval (the pairing's octaveShift: played + shift = printed) and `part` which one; else null.
-function matchMoved(heads, played, options, parts) {
+export function matchMoved(heads, played, options, parts) {
+  const best = bestMove(heads, played, options, parts);
+  if (!best) return null;
+  const moved = played.map((n) => (Number.isFinite(n?.midi) ? { ...n, midi: n.midi + best.by } : n));
+  const found = matchWhole(heads, moved, { ...options, octaves: false });
+  return found?.accepted ? { ...found, octave: best.by, part: { id: best.id, name: best.name } } : null;
+}
+/** The one interval of `parts` that fits the page as it was read better than the take as played does ({ id, name, by }), or null. */
+export function bestMove(heads, played, options, parts) {
   const o = { ...MATCH, ...options };
   const line = (played ?? []).filter((n) => Number.isFinite(n?.midi) && !n.chord).sort((x, y) => x.start - y.start);
   if ((heads ?? []).length < 2 || line.length < 4 || line.length * heads.length * (o.clefs.length + 2) > o.maxCells) return null;
@@ -326,10 +334,7 @@ function matchMoved(heads, played, options, parts) {
   const fit = (by) => bestPath(asRead, line.map((n) => Math.max(0, Math.min(255, Math.round(n.midi + by)))), { ...o, jump: o.proofJump }).bits;
   let best = null; let bits = fit(0);
   for (const { id, name, by: all } of parts) for (const by of all) { const got = fit(by); if (got > bits) { bits = got; best = { id, name, by }; } }
-  if (!best) return null;
-  const moved = played.map((n) => (Number.isFinite(n?.midi) ? { ...n, midi: n.midi + best.by } : n));
-  const found = matchWhole(heads, moved, { ...options, octaves: false });
-  return found?.accepted ? { ...found, octave: best.by, part: { id: best.id, name: best.name } } : null;
+  return best;
 }
 
 function matchAsPlayed(heads, played, options) {

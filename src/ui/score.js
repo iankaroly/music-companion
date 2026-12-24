@@ -12,7 +12,7 @@ import { clickOptionsFor, scanClickOptionsForPages } from '../analysis/aligner-o
 import { tuningFor } from '../analysis/tuning-option.js';
 import { MARK, clearPageVerdicts } from './page-verdicts.js';
 import { scanShortLines, partLine, CONCERT_LINE } from './scan-summary.js';
-import { partUndone, setReadAtConcert } from '../analysis/transposition.js';
+import { partUndone, setReadAtConcert, scanPairingFor } from '../analysis/transposition.js';
 import { parseScore } from '../analysis/musicxml.js';
 import { saying, why } from './why.js';
 import { readScoreFile } from '../analysis/mxl.js';
@@ -52,6 +52,7 @@ const SHARP_ENOUGH = 2000;
 
 let current = null;   // { id, name, xml, partIndex, notes }
 let view = null;      // the rendered page, if one is up
+let viewAsked = null; // …and what its pairing was asked (transposition.js scanPairingFor), for a scan
 let onPick = null;    // hand a chosen note back to the report
 // The bar layer over the scanned pages: tap one, hear that moment. Kept so it
 // can be taken down when the pages under it are replaced.
@@ -1848,6 +1849,10 @@ export async function renderScoreTab() {
 
 async function renderScoreTabOnce() {
   if (!current || !ready) return null;
+  // a scan paired before the tuner's instrument (or the family) was changed is paired again
+  const asked = ready.plain ? JSON.stringify(scanPairingFor(current.id)) : null;
+  if (view && ready.plain && asked !== viewAsked) { clearPageVerdicts(); view.destroy?.(); view = null; }
+  viewAsked = asked;
   if (view) return view; // already drawn for this take
   // A scan gets the photograph, with the same things live on it.
   //

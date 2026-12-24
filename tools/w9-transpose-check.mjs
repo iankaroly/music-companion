@@ -5,6 +5,8 @@
 //   wrong   every dev take on every page of ANOTHER work, in every mode: must be refused
 //   shift   a take on its own page with every printed pitch moved by 1..11 semitones either way: refused, unless that is a part of the mode
 //   --cut N  not the whole take but three stretches of N notes of it (at 1/4, 1/2, 3/4): a short take proves less
+//   all     `right` (concert pages), `wrong` or `shift` with every mode at once (w9-transpose-modes.mjs): `--every right|wrong|shift`; --proof asks the modes always
+//   --shard i/n  only every n-th page/take pair from the i-th, for jobs side by side
 // Modes: none | strings | winds | brass (only the family is known) | set2 set3 set7 set9 (the tuner says so; the family is the take's own).
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -14,6 +16,7 @@ import { join } from 'node:path';
 import { headsOf, pairNotes } from '../src/ui/scan-view.js';
 import { pairingOptions, DEFAULT_PAIRING } from '../src/analysis/aligner-option.js';
 import { transposeFor } from '../src/analysis/transposition.js';
+import { everyMode } from './w9-transpose-modes.mjs';
 
 const argv = process.argv.slice(2); const CMD = argv[0]; const has = (n) => argv.includes(`--${n}`); const flag = (n, d) => (has(n) ? argv[argv.indexOf(`--${n}`) + 1] : d);
 const DATA = flag('data', join(homedir(), 'data/sync-bench/wave9/generalise/data')); const OUT = flag('out', '/tmp/w9-transpose');
@@ -35,7 +38,26 @@ const parts = (mode, family) => { const t = optionsOf(mode, family).transpose; r
 const sign = (p) => (p.placed ? `${p.octaveShift}|${p.marks.map((m) => `${m.index}:${m.headIndex}:${m.pass ?? 0}`).join(',')}` : 'refused');
 const row = (p, extra) => ({ ...extra, placed: !!p.placed, by: p.octaveShift ?? 0, part: p.part?.id ?? null, bits: Math.round(p.bits ?? 0), need: Math.round(p.need ?? 0), rival: Math.round(p.rival ?? 0) });
 
+const [SHARD, SHARDS] = flag('shard', '0/1').split('/').map(Number); const EVERY = flag('every', null);
+// one row a case: as played (base) and every part of every mode
+function every(it) {
+  const eng = Object.keys(it.engravings); const o = optionsOf('none'); const rows = []; let k = 0;
+  const ask = (heads, notes, extra) => { if (k++ % SHARDS !== SHARD) return; const t = process.cpuUsage(); const p = pairNotes(heads, notes, o); const e = everyMode(heads, notes, o, { always: has('proof') }); const u = process.cpuUsage(t); rows.push({ ...extra, n: notes.length, heads: heads.length, base: !!p.placed, baseBy: p.octaveShift ?? 0, ...e, cpu: (u.user + u.system) / 1e6 }); };
+  const first = eng.includes('verovio') ? 'verovio' : eng.find((e) => e !== 'mscore-part');
+  if (EVERY === 'right') for (const e of eng) { if (e !== 'mscore-part') for (const cond of ['vector', 'raster', 'photo-soft', 'photo']) ask(headsAt(`${it.score}-${e}-${cond}`), notesOf(it), { page: `${it.score}-${e}-${cond}`, take: it.id }); }
+  if (EVERY === 'wrong') for (const [e, cond] of [[first, 'vector'], ...(eng.includes('mscore-part') ? [['mscore-part', 'vector'], ['mscore-part', 'photo']] : [])]) {
+    const heads = headsAt(`${it.score}-${e}-${cond}`);
+    for (const other of ITEMS) if (other.work !== it.work) takesOf(other).forEach((notes, w) => ask(heads, notes, { page: `${it.score}-${e}-${cond}`, take: other.id, w }));
+  }
+  if (EVERY === 'shift') {
+    const heads = headsAt(`${it.score}-${first}-vector`); const far = Number(flag('far', 23));
+    for (let by = -far; by <= far; by += 1) if (by % 12) ask(heads.map((h) => ({ ...h, midi: Number.isFinite(h.midi) ? h.midi + by : h.midi, matchMidi: Number.isFinite(h.matchMidi) ? h.matchMidi + by : h.matchMidi })), notesOf(it), { page: `${it.score}-${first}-vector`, take: it.id, moved: by });
+  }
+  return rows;
+}
+
 function one(it) {
+  if (EVERY) return every(it);
   const rows = []; const eng = Object.keys(it.engravings);
   if (CMD === 'right') {
     for (const notes of takesOf(it)) for (const e of eng) for (const cond of e === 'mscore-part' ? ['vector', 'photo'] : ['vector', 'raster', 'photo-soft', 'photo']) {
@@ -61,14 +83,20 @@ function one(it) {
   return rows;
 }
 
-if (has('id')) { const rows = one(ITEMS.find((x) => x.id === flag('id'))); mkdirSync(join(OUT, CMD), { recursive: true }); writeFileSync(join(OUT, CMD, `${flag('id')}.json`), JSON.stringify(rows)); process.exit(0); }
+if (has('id')) { const rows = one(ITEMS.find((x) => x.id === flag('id'))); mkdirSync(join(OUT, CMD), { recursive: true }); writeFileSync(join(OUT, CMD, `${flag('id')}${SHARDS > 1 ? `-${SHARD}` : ''}.json`), JSON.stringify(rows)); process.exit(0); }
 if (!has('table')) {
   const seen = new Set(); // two takes of one score are the same pages: `wrong` asks them once
-  const list = ITEMS.filter((it) => (!has('only') || flag('only').split(',').some((x) => it.id.includes(x))) && (CMD === 'right' || !seen.has(it.score)) && seen.add(it.score) && (!has('part-only') || it.engravings['mscore-part'])); let k = 0;
+  const list = ITEMS.filter((it) => (!has('only') || flag('only').split(',').some((x) => it.id.includes(x))) && (CMD === 'right' || EVERY === 'right' || !seen.has(it.score)) && seen.add(it.score) && (!has('part-only') || it.engravings['mscore-part'])); let k = 0;
   await Promise.all(Array.from({ length: Number(flag('jobs', 4)) }, async () => { while (k < list.length) { const it = list[k++]; await new Promise((ok) => { spawn(process.execPath, [fileURLToPath(import.meta.url), ...argv, '--id', it.id], { stdio: 'inherit' }).on('exit', (c) => { if (c) console.log(`FAILED ${it.id}`); ok(); }); }); } }));
 }
 const rows = readdirSync(join(OUT, CMD)).flatMap((f) => JSON.parse(readFileSync(join(OUT, CMD, f), 'utf8'))); console.log(`${CMD}: ${rows.length} rows, ${new Set(rows.map((r) => r.page)).size} pages, ${new Set(rows.map((r) => r.take)).size} takes`); const count = (l, f) => `${l.filter(f).length}/${l.length}`;
-for (const mode of MODES) {
+if (EVERY) {
+  const as = rows.filter((r) => r.base); const part = rows.filter((r) => r.modes.length); const own = part.filter((r) => EVERY === 'shift' && r.modes.every((m) => Number(m.split(':')[1]) === r.moved));
+  console.log(`${EVERY}: as played accepted ${as.length}/${rows.length}; as a part in any mode ${part.length}/${rows.length}${EVERY === 'shift' ? ` (the true interval of a part offered: ${own.length})` : ''}; a part won at the usual bar ${rows.filter((r) => r.won.length).length}; ${Math.round(rows.reduce((a, r) => a + r.cpu, 0))} s of cpu`);
+  for (const r of part.filter((x) => !own.includes(x))) console.log(`    PART ${r.take}${r.w ?? ''} on ${r.page}${r.moved ? ` moved ${r.moved}` : ''}: ${JSON.stringify(r.won)} ${r.modes.join(' ')}`);
+  if (EVERY !== 'right') for (const r of as) console.log(`    BASE ${r.take}${r.w ?? ''} on ${r.page}${r.moved ? ` moved ${r.moved}` : ''} by ${r.baseBy}`);
+}
+for (const mode of EVERY ? [] : MODES) {
   const r = rows.filter((x) => x.mode === mode); if (!r.length) continue;
   if (CMD === 'right') {
     const part = r.filter((x) => x.e === 'mscore-part'); const con = r.filter((x) => x.e !== 'mscore-part'); const own = mode.startsWith('set') ? part.filter((x) => x.want === Number(mode.slice(3))) : part.filter((x) => mode === 'none' || mode === x.family);

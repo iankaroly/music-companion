@@ -9,8 +9,9 @@
 //
 // Two ways in:
 //   the player SET their instrument on the tuner: it is asked first, concert pitch second;
-//   only the family is known (winds, brass): the four common ones are asked after concert pitch and its octaves were refused,
-//   and have to win by more (STRICT). Strings, voice and keys with nothing set: not asked at all.
+//   the family is winds or brass: the common ones (all four, or the three that are not set) are asked after that was refused, and
+//   have to win by more (STRICT). With one set too: a doubler takes up the A clarinet and the tuner still says B flat.
+// Strings, voice and keys with nothing set: not asked at all.
 import { instrument } from './instruments.js';
 import { loadPairing, pairingOptions } from './aligner-option.js';
 
@@ -49,8 +50,9 @@ export function transposeFor({ family = null, set = 0 } = {}) {
   const own = PARTS.find((p) => p.semis === set);
   const wind = family === 'winds' || family === 'brass';
   const asked = (part, by) => ({ id: part.id, name: part.name, by: [...by] });
-  if (own) return { set: asked(own, wind ? own[family] : every(own)), common: null };
-  return wind ? { set: null, common: PARTS.map((p) => asked(p, p[family])), strict: { ...STRICT } } : null;
+  if (!own && !wind) return null;
+  const first = own ? asked(own, wind ? own[family] : every(own)) : null;
+  return wind ? { set: first, common: PARTS.filter((p) => p !== own).map((p) => asked(p, p[family])), strict: { ...STRICT } } : { set: first, common: null };
 }
 
 export const playersTranspose = (storage = globalThis.localStorage) =>
