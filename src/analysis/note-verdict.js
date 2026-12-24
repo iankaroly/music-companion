@@ -34,6 +34,7 @@
 // Pure: no DOM, no store. Used by ui/score-view.js and ui/scan-view.js; tests/note-verdict.test.js.
 
 import { midiToName } from './note-utils.js';
+import { soundingAttempt } from './align-score.js';
 import { noteCents } from './note-pitch.js';
 
 export const GATE = Object.freeze({
@@ -348,7 +349,7 @@ export function notationVerdicts({
   tuning = null,
 } = {}) {
   const rows = (attempts ?? []).filter((a) => a?.score && (a.pass ?? 0) === 0 && Number.isFinite(a.score.onsetBeats))
-    .map((a, k) => ({ a, k })).sort((x, y) => x.a.score.onsetBeats - y.a.score.onsetBeats || x.k - y.k).map((x) => x.a);
+    .map((a, k) => ({ a, k })).sort((x, y) => x.a.score.onsetBeats - y.a.score.onsetBeats || x.k - y.k).map((x) => soundingAttempt(x.a));
   // `features` may be handed in (a bench that has them already); the app measures them from the readings
   const features = given ?? soundFeatures(heard, readings, a4);
   const lowPart = isLowPart(rows.map((a) => a.score.midi), family);
@@ -369,7 +370,14 @@ export function notationVerdicts({
       measure: press?.sound ? centsMeasure(tuning, { sound: press.sound, midi: a.score.midi, nextStart: nextStartOf(k, beats, presses), a4, whole: false }) : null,
     }));
   });
+  for (const a of rows) if (Number.isFinite(a.written)) namedAsPrinted(out.get(a.scoreNoteId), a.written, a.written - a.score.midi);
   return out;
+}
+
+// The names of a verdict on a part printed at another pitch than it sounds (align-score.js alignPart): the page's.
+function namedAsPrinted(v, written, by) {
+  v.printed = midiToName(written);
+  if (v.sound) v.played = midiToName(v.sound.midi + by);
 }
 
 // What stretchOf is handed for a note: only a sound the press goes to, sure, and a clean match only at the printed pitch.

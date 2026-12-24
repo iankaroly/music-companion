@@ -13,6 +13,7 @@
 
 import { intonationHue } from './chart-utils.js';
 import { sayVerdict } from '../analysis/note-verdict.js';
+import { midiToName } from '../analysis/note-utils.js';
 
 export const JUDGED = Object.freeze(new Set(['good', 'sharp', 'flat']));
 
@@ -21,6 +22,7 @@ export const JUDGED = Object.freeze(new Set(['good', 'sharp', 'flat']));
 export const MARK = Object.freeze({ wrong: '✕', octave: '8ve', near: '?' });
 
 let byStart = null;
+let partBy = 0;   // written minus sounding where the page is the player's own transposed part (transposition.js), else 0
 const watchers = new Set();
 const keyOf = (t) => Math.round(t * 1000);
 
@@ -28,7 +30,7 @@ const keyOf = (t) => Math.round(t * 1000);
  * Hand the page's verdicts to the review: a Map (or any iterable) of note-verdict.js judgeNote answers. Nothing, or a
  * page with no verdict on any sound, is "no page": the review goes back to colouring as it did.
  */
-export function publishPageVerdicts(verdicts) {
+export function publishPageVerdicts(verdicts, { written = 0 } = {}) {
   const list = verdicts ? [...(typeof verdicts.values === 'function' ? verdicts.values() : verdicts)] : [];
   let next = null;
   for (const v of list) {
@@ -41,6 +43,7 @@ export function publishPageVerdicts(verdicts) {
     if (!next.get(k).some((e) => e.sound === s || e.midi === s.midi)) next.get(k).push({ sound: s, midi: s.midi, verdict: v });
   }
   byStart = next;
+  partBy = next && Number.isFinite(written) ? written : 0;
   for (const fn of [...watchers]) {
     try { fn(); } catch { /* a watcher that throws does not stop the others */ }
   }
@@ -50,6 +53,13 @@ export function clearPageVerdicts() {
   if (byStart === null) return;
   publishPageVerdicts(null);
 }
+
+// THE NAMES BESIDE A TRANSPOSED PART ARE THE PAGE'S. A clarinet's C4 is printed D4: the ring says D4, so the tile, the graph and the
+// close-up of the same sound say it too. With no such page both are the names they always were.
+/** The name of a heard MIDI pitch, as the page beside it would print it. */
+export const writtenName = (midi) => midiToName(midi + partBy);
+/** The name of a heard note: its own (`name`) unless the page prints it at another pitch. */
+export const shownName = (note, name = note?.name) => (partBy && Number.isFinite(note?.midi) ? writtenName(note.midi) : name);
 
 /** Called after every publish. Returns the unsubscribe. */
 export function watchPageVerdicts(fn) {

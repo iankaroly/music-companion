@@ -1,6 +1,5 @@
-import { midiToName } from '../analysis/note-utils.js';
 import { findNoteAt, intonationHue, cursorReading, axisNames } from './chart-utils.js';
-import { momentHue, noteHue, noteMark, notAnotherNote } from './page-verdicts.js';
+import { momentHue, noteHue, noteMark, notAnotherNote, writtenName as midiToName } from './page-verdicts.js';
 import { palette, onThemeChange } from './theme.js';
 
 // Two synced views: the session overview (pitch contour, notes tinted by

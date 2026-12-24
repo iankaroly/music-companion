@@ -15,7 +15,7 @@ import { scanShortLines } from './scan-summary.js';
 import { parseScore } from '../analysis/musicxml.js';
 import { saying, why } from './why.js';
 import { readScoreFile } from '../analysis/mxl.js';
-import { alignScore } from '../analysis/align-score.js';
+import { alignPart } from '../analysis/align-score.js';
 import { scoreTiming } from '../analysis/score-timing.js';
 import { noteLanding } from '../analysis/landing.js';
 import { rhythmReport } from '../analysis/rhythm.js';
@@ -1212,7 +1212,7 @@ export async function annotateTake(notes, { readings = null, a4 = 440, recording
   // is lined up against what is on the page, not against the file.
   const shift = current.id != null ? transpositionOf(current.id) : 0;
   const expected = shift ? current.notes.map((n) => ({ ...n, midi: n.midi + shift })) : current.notes;
-  const aligned = alignScore(notes, expected, { nearMiss: current.readFromPages === true });
+  const aligned = alignPart(notes, expected, { nearMiss: current.readFromPages === true });
   const timing = scoreTiming(aligned.attempts, { targetBpm });
 
   // How each note SPOKE, not just where it ended up. Needs the raw readings,

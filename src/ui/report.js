@@ -6,9 +6,9 @@ import { renderOverviewChart, renderNoteChart } from './pitch-chart.js';
 import { intonationStatus, intonationHue, findNoteAt, cursorReading } from './chart-utils.js';
 import {
   noteHue, momentHue, noteMark, closeUpWords, watchPageVerdicts, clearPageVerdicts, notAnotherNote,
+  shownName, writtenName as midiToName,
 } from './page-verdicts.js';
 import { tuningOffset, sayTuningOffset, centreHz } from '../analysis/tuning-offset.js';
-import { midiToName } from '../analysis/note-utils.js';
 import { toggleMenu } from './controls.js';
 import { renderLanding, hideLanding } from './landing.js';
 import { initPassages, hidePassages, offerNote } from './passages.js';
@@ -1016,7 +1016,7 @@ function showPlayback(root, tile, note, name, allNotes, recording, extras, tileB
   // pitch the panel underneath was drawing correctly as B3. Falling back to the
   // MIDI number's own name is not a guess — it is the same arithmetic the
   // cursor readout two lines below already does.
-  const shown = name ?? midiToName(note.midi) ?? '—';
+  const shownNow = () => shownName(note, name) ?? midiToName(note.midi) ?? '—';
 
   // The selected note as a box: name, cents, chord marker, status color.
   const selected = root.querySelector('#selected-note');
@@ -1027,12 +1027,12 @@ function showPlayback(root, tile, note, name, allNotes, recording, extras, tileB
   const paintBox = () => {
     selected.dataset.state = noteHue(note);
     const words = closeUpWords(note);
-    selected.innerHTML = `<b>${note.chord ? '+' : ''}${shown}</b>`;
+    selected.innerHTML = `<b>${note.chord ? '+' : ''}${shownNow()}</b>`;
     selected.append(words ? ` · ${words}` : centsLabel(note.cents));
     if (note.chord) selected.append(' · chord');
   };
   paintBox();
-  refreshSelected = paintBox;
+  refreshSelected = () => { paintBox(); root.querySelector('#zoom-label').textContent = `${shownNow()} up close`; };
 
   // Reused by retuneCursorDrones below, which rewrites this box on every move
   // of a dragged cursor and should not be parsing HTML to do it.
@@ -1138,7 +1138,7 @@ function showPlayback(root, tile, note, name, allNotes, recording, extras, tileB
   if (extras.readings?.length) {
     zoomLoopToken++; // any loop still pending belongs to the note we just left
     root.querySelector('#note-zoom').hidden = false;
-    root.querySelector('#zoom-label').textContent = `${shown} up close`;
+    root.querySelector('#zoom-label').textContent = `${shownNow()} up close`;
     zoom = {
       recording,
       t0: 0,
@@ -1425,7 +1425,7 @@ function buildHeldList(root, standing, tileByNote, selectNote) {
     button.type = 'button';
     button.className = 'held-jump';
     button.dataset.state = noteHue(note);
-    const name = tileByNote.get(note)?.name ?? midiToName(note.midi) ?? '—';
+    const name = shownName(note, tileByNote.get(note)?.name) ?? midiToName(note.midi) ?? '—';
     const at = note.start;
     const held = note.end - note.start;
     const b = document.createElement('b');
@@ -1521,7 +1521,7 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
       : `${Math.abs(cents)} cents ${cents > 0 ? 'sharp' : 'flat'}`;
     // The tile is coloured in tune / sharp / flat, so that is what it says.
     const tier = { good: 'in tune', sharp: 'sharp', flat: 'flat' }[degreeState(d)] ?? closeUpWords(d.played) ?? 'not judged';
-    return `${d.name}, ${how}, ${tier}${d.played.chord ? ', chord note' : ''}`;
+    return `${shownName(d.played, d.name)}, ${how}, ${tier}${d.played.chord ? ', chord note' : ''}`;
   };
 
   grid.replaceChildren();
@@ -1536,7 +1536,7 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
     tile.dataset.state = degreeState(d);
     // the page's mark in place of the cents where the sound was not the printed note
     const label = d.played ? (noteMark(d.played) ?? centsLabel(d.played.cents)) : 'missed';
-    tile.innerHTML = `<b>${d.played?.chord ? '+' : ''}${d.name}</b>${label}`;
+    tile.innerHTML = `<b>${d.played?.chord ? '+' : ''}${shownName(d.played, d.name)}</b>${label}`;
     tile.setAttribute('aria-label', playable ? `${spoken(d)}. Play it back.` : spoken(d));
     if (playable) {
       tileByNote.set(d.played, { tile, name: d.name });
@@ -1633,7 +1633,7 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
       if (!tile || !d.played) continue;
       tile.dataset.state = degreeState(d);
       const label = noteMark(d.played) ?? centsLabel(d.played.cents);
-      tile.innerHTML = `<b>${d.played.chord ? '+' : ''}${d.name}</b>${label}`;
+      tile.innerHTML = `<b>${d.played.chord ? '+' : ''}${shownName(d.played, d.name)}</b>${label}`;
       const playable = tile.tagName === 'BUTTON';
       tile.setAttribute('aria-label', playable ? `${spoken(d)}. Play it back.` : spoken(d));
     }

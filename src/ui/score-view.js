@@ -485,7 +485,9 @@ export function paint(view, {
   // …and handed to the review beside the page (report.js, pitch-chart.js), so the graph and the close-up colour each
   // sound as the page does. Only the review's own page publishes (it is the one with a picker); the reader paints the
   // same take without one.
-  if (onPickNote && !comparison) publishPageVerdicts(verdicts);
+  // the review's names are the page's (page-verdicts.js writtenName), where the whole part is printed the one interval off
+  const off = new Set((aligned?.attempts ?? []).filter((a) => a?.played).map((a) => -(a.score?.transpose ?? 0)));
+  if (onPickNote && !comparison) publishPageVerdicts(verdicts, { written: off.size === 1 ? [...off][0] : 0 });
   // The played note nearest an estimated moment: the report keys its close-up
   // on a played note, and the moment itself rides alongside as `atTime`.
   const playedNotes = jumpsHeard?.heard ?? (aligned?.attempts ?? []).map((a) => a.played).filter(Boolean);
@@ -648,7 +650,7 @@ export function paint(view, {
       marks.push({
         className: 'score-mark wrong',
         text: MARK.octave,
-        title: `written ${verdict.printed}, played ${verdict.played}, an octave ${verdict.sound.midi > attempt.score.midi ? 'up' : 'down'}`,
+        title: `written ${verdict.printed}, played ${verdict.played}, an octave ${verdict.sound.midi > attempt.score.midi + (attempt.score.transpose ?? 0) ? 'up' : 'down'}`,
       });
     }
 
