@@ -513,3 +513,24 @@ export function alignScore(playedNotes, scoreNotes, { nearMiss = false, estimate
   for (const a of result.attempts) if (a?.score) a.score = mine.get(a.score) ?? a.score;
   return { ...result, offset };
 }
+
+// A PART WHOSE FILE SAYS IT SOUNDS AT ANOTHER PITCH THAN IT IS PRINTED (`transpose` on its notes, musicxml.js <transpose>). The
+// microphone hears a clarinet's printed D as C, so the take used to be told every note of a page played right was a wrong
+// note. It is lined up with the pitches that SOUND, and the notes handed back are the caller's own, printed pitch and
+// `transpose` both. A file may say it and be played at the printed pitch all the same (a flute reading a clarinet part): where
+// that explains more of the take, the part is as printed, and the notes handed back say no `transpose`. A part with none:
+// alignScore, to the byte.
+export function alignPart(playedNotes, scoreNotes, options = {}) {
+  if (!(scoreNotes ?? []).some((n) => n.transpose)) return alignScore(playedNotes, scoreNotes, options);
+  const printed = alignScore(playedNotes, scoreNotes.map(({ transpose, ...n }) => n), options);
+  const copies = scoreNotes.map((n) => ({ ...n, midi: Number.isFinite(n.midi) ? n.midi + (n.transpose ?? 0) : n.midi }));
+  const sounds = alignScore(playedNotes, copies, options);
+  if (exactMatches(printed) > exactMatches(sounds)) return printed;
+  const mine = new Map(copies.map((c, i) => [c, scoreNotes[i]]));
+  for (const a of sounds.attempts) if (a?.score) a.score = mine.get(a.score) ?? a.score;
+  return sounds;
+}
+
+/** An attempt with its score note at the pitch it SOUNDS (`midi`), for whatever listens to the recording; `written` the printed one. */
+export const soundingAttempt = (a) => (a?.score?.transpose
+  ? { ...a, written: a.score.midi, score: { ...a.score, midi: a.score.midi + a.score.transpose } } : a);

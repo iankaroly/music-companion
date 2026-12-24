@@ -34,6 +34,7 @@
 // Pure: no DOM, no store. Used by ui/score-view.js and ui/scan-view.js; tests/note-verdict.test.js.
 
 import { midiToName } from './note-utils.js';
+import { soundingAttempt } from './align-score.js';
 import { noteCents } from './note-pitch.js';
 import { clarityOf, readSound, estimateFeatures, estimateOf, canEstimate, sayEstimate } from './cents-estimate.js';
 
@@ -333,7 +334,10 @@ export function judgeNote({
   const printedName = Number.isFinite(printed) ? midiToName(printed) : null;
   if (!press?.sound || !Number.isFinite(press.sound.midi)) return { kind: 'none', tone: null, cents: null, printed: printedName, played: null, why: null };
   const { sound, sure } = press;
-  const played = midiToName(sound.midi);
+  // A part that is not printed at the pitch it sounds (transposition.js): the played note is named as the page would print it, and
+  // from here on what is asked is asked of the pitch that sounded. An octave is no such part: it keeps the names it had.
+  const part = Number.isFinite(printed) && (printed - intended) % 12 !== 0 ? printed - intended : 0;
+  const played = midiToName(sound.midi + part);
   const grey = (why, cents = null) => ({ kind: 'grey', tone: 'grey', cents, printed: printedName, played, why, sound });
   if (!Number.isFinite(printed) || !nameSure) return grey('the name on the page is a guess');
   const d = sound.midi - intended;
@@ -342,6 +346,7 @@ export function judgeNote({
     return { kind, tone: 'grey', cents: null, printed: printedName, played, why: null, sound };
   }
   const cents = centsFrom(sound, intended);
+  if (part) printed = intended;
   if (!sure) return grey('its place in the recording is a guess', cents);
   if (family === 'brass' && printed < GATE.lowBelow) return grey(LOW_BRASS, cents);
   const ms = 1000 * (sound.end - sound.start);
@@ -402,7 +407,7 @@ export function notationVerdicts({
   tuning = null,
 } = {}) {
   const rows = (attempts ?? []).filter((a) => a?.score && (a.pass ?? 0) === 0 && Number.isFinite(a.score.onsetBeats))
-    .map((a, k) => ({ a, k })).sort((x, y) => x.a.score.onsetBeats - y.a.score.onsetBeats || x.k - y.k).map((x) => x.a);
+    .map((a, k) => ({ a, k })).sort((x, y) => x.a.score.onsetBeats - y.a.score.onsetBeats || x.k - y.k).map((x) => soundingAttempt(x.a));
   // `features` may be handed in (a bench that has them already); the app measures them from the readings
   const features = given ?? soundFeatures(heard, readings, a4);
   const lowPart = isLowPart(rows.map((a) => a.score.midi), family);
@@ -427,7 +432,14 @@ export function notationVerdicts({
       measure: press?.sound ? centsMeasure(tuning, { sound: press.sound, midi: a.score.midi, nextStart: nextStartOf(k, beats, presses), a4, whole: false }) : null,
     })));
   });
+  for (const a of rows) if (Number.isFinite(a.written)) namedAsPrinted(out.get(a.scoreNoteId), a.written, a.written - a.score.midi);
   return out;
+}
+
+// The names of a verdict on a part printed at another pitch than it sounds (align-score.js alignPart): the page's.
+function namedAsPrinted(v, written, by) {
+  v.printed = midiToName(written);
+  if (v.sound) v.played = midiToName(v.sound.midi + by);
 }
 
 // What stretchOf is handed for a note: only a sound the press goes to, sure, and a clean match only at the printed pitch.
@@ -576,7 +588,7 @@ export function scanVerdicts({
   const features = soundFeatures(played, readings, a4);
   const shift = Number.isFinite(octaveShift) ? octaveShift : 0;
   const sureName = (i) => trustedName(heads[i]) && !(byHead.get(i) ?? []).some((m) => m.estimated);
-  const lowPart = isLowPart(heads.filter((h, i) => sureName(i)).map((h) => h.midi), family);
+  const lowPart = isLowPart(heads.filter((h, i) => sureName(i)).map((h) => h.midi - (shift % 12 ? shift : 0)), family);
   const presses = heads.map((h, i) => {
     const all = byHead.get(i);
     const click = clicks?.[i];

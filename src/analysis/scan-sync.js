@@ -54,7 +54,7 @@
 // repeats are expanded is not the day to change every caller.
 import { hybridClicks } from './gap-path.js';
 import { jumpClicks } from './jump-path.js';
-import { alignScore, estimateOffset } from './align-score.js';
+import { alignScore, estimateOffset, soundingAttempt } from './align-score.js';
 
 const NEVER = Object.freeze([]);
 
@@ -857,7 +857,7 @@ export function clicksFromAlignment(attempts, options) {
   // note counts as heard at its pin, pitch-exact, and is never demoted, so the alignment is re-solved around it.
   const pins = options?.pins instanceof Map ? options.pins : null;
   const pinOf = (a) => (pins && Number.isFinite(pins.get(a?.scoreNoteId)) ? pins.get(a.scoreNoteId) : null);
-  const rows = (attempts ?? []).filter((a) => a?.score && (a.pass ?? 0) === 0 && Number.isFinite(a.score.onsetBeats));
+  const rows = (attempts ?? []).filter((a) => a?.score && (a.pass ?? 0) === 0 && Number.isFinite(a.score.onsetBeats)).map(soundingAttempt);
   const timeOf = (a) => pinOf(a) ?? (Number.isFinite(a?.played?.start) ? a.played.start : null);
   const heard = (a) => timeOf(a) !== null;
   const first = rows.findIndex(heard);

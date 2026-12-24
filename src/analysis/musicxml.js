@@ -147,6 +147,20 @@ function partsOf(root) {
   });
 }
 
+// A PART PRINTED AT ANOTHER PITCH THAN IT SOUNDS (<transpose>, a clarinet's or a horn's part; a guitar's or a double bass's is an octave).
+// Sounding minus written, in semitones, at the start of each measure in the order they are PRINTED: a player who changes from
+// a B flat to an A clarinet half way has two, and a repeat goes back to the one that stood there.
+function transpositionOf(attributes, was) {
+  const said = attributes.child('transpose');
+  if (!said) return was;
+  const by = said.numberOf('chromatic', 0) + 12 * said.numberOf('octave-change', 0);
+  return Number.isInteger(by) ? by : was;
+}
+function transpositions(measures) {
+  let by = 0;
+  return measures.map((measure) => { const here = by; for (const a of measure.all('attributes')) by = transpositionOf(a, by); return here; });
+}
+
 // --- the walk ----------------------------------------------------------
 
 export function parseScore(xml, { partIndex = 0, steadyBars = false } = {}) {
@@ -166,6 +180,8 @@ export function parseScore(xml, { partIndex = 0, steadyBars = false } = {}) {
   const measures = chosen.body.all('measure');
 
   const notes = [];
+  const standing = transpositions(measures);
+  let transpose = 0;
   let divisions = 1;
   let firstDivisions = null;
   let timeSignature = null;
@@ -182,11 +198,13 @@ export function parseScore(xml, { partIndex = 0, steadyBars = false } = {}) {
     const idOf = (el) => `${chosen.id}-m${index}-n${notated.indexOf(el)}`;
 
     let cursor = 0; // in divisions, from the start of this measure
+    transpose = standing[index];
     let longest = 0;
 
     for (const el of measure.children) {
       if (el.name === 'attributes') {
         divisions = el.numberOf('divisions', divisions);
+        transpose = transpositionOf(el, transpose);
         if (firstDivisions === null) firstDivisions = divisions;
         const time = el.child('time');
         if (time) {
@@ -249,7 +267,8 @@ export function parseScore(xml, { partIndex = 0, steadyBars = false } = {}) {
 
       const note = {
         id: idOf(el),
-        midi,
+        midi,   // as printed; it sounds at midi + transpose (align-score.js alignPart)
+        ...(transpose ? { transpose } : {}),
         onsetBeats: measureStart + cursor / divisions,
         durBeats,
         measure: Number(measure.attrs.number ?? index + 1),

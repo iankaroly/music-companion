@@ -8,7 +8,7 @@
 import { landingReport } from '../analysis/landing.js';
 import { intonationTolerance } from './chart-utils.js';
 import { instrument } from '../analysis/instruments.js';
-import { notAnotherNote } from './page-verdicts.js';
+import { notAnotherNote, shownName } from './page-verdicts.js';
 
 function clock(seconds) {
   return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
@@ -112,7 +112,7 @@ export function renderLanding(root, notes, readings, a4, { onPickNote } = {}) {
       const onset = Math.round(row.onsetCents);
       // The same note is usually flubbed the same way more than once in a take,
       // so the clock time is what tells two otherwise identical chips apart.
-      chip.textContent = `${row.name} ${clock(row.start)} · in ${onset >= 0 ? '+' : ''}${onset}¢`;
+      chip.textContent = `${shownName(row.note, row.name)} ${clock(row.start)} · in ${onset >= 0 ? '+' : ''}${onset}¢`;
       chip.addEventListener('click', () => onPickNote?.(row.note));
       chips.append(chip);
     }

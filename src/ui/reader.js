@@ -34,7 +34,7 @@ import { openPaper, keepSpare, dropSpares } from './paper.js';
 import { bandsOfPage } from './bands.js';
 import { headsOf, pairSoon } from './scan-view.js';
 import { retryAhead, stopAhead } from './pair-soon.js';
-import { pairingOptions } from '../analysis/aligner-option.js';
+import { scanPairingFor } from '../analysis/transposition.js';
 import { parseScore } from '../analysis/musicxml.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { syncTake } from '../analysis/scan-sync.js';
@@ -7656,7 +7656,7 @@ function buildScanPairing(raw) {
     return noPairing('Nothing in that take could be given a pitch, so there is nothing'
       + ' to mark onto the page.', heads, played);
   }
-  const { pairing, soon, failed } = pairSoon(heads, played, pairingOptions(), 'reader');
+  const { pairing, soon, failed } = pairSoon(heads, played, scanPairingFor(score?.id), 'reader');
   if (soon) {
     // No rings yet, and a press says the notes are being found: it is answered when they are.
     const state = { ...noPairing(pairing.why, heads, played), clicksAsked: true };
