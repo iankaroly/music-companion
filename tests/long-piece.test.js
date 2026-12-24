@@ -129,6 +129,17 @@ describe('a heavy pairing is made in a worker (ui/pair-soon.js)', () => {
     }
   });
 
+  it('is asked in the worker from 10 million cells on, as the app pairs by default', async () => {
+    const { pairingOptions } = await import('../src/analysis/aligner-option.js');
+    stub(null);
+    const notes = (n) => play(Array.from({ length: n }, (_, i) => 50 + (i % 12)));
+    const many = page(line(1500, 7));
+    expect(pairSoon(page(line(300, 7)), notes(300), pairingOptions()).soon).toBe(null);
+    expect(workers).toHaveLength(0);
+    expect(pairSoon(many, notes(1200), pairingOptions())).toMatchObject({ over: false, pairing: { placed: false } });
+    expect(workers).toHaveLength(1);
+  });
+
   it('asks no worker for a small one, or one too long without the option', () => {
     stub(work);
     for (const o of [{ match: 'path', long: true }, { match: 'path', ahead: 1e9 }, { match: 'path', maxCells: 5e4 }, { match: 'path', maxCells: 5e4, ahead: 1e4 }, { match: 'old', ahead: 1 }]) {

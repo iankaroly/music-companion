@@ -11,8 +11,11 @@
 // question nobody waits for is stopped.
 import { sizeOfMatch } from '../analysis/scan-match.js';
 
-// From this many cells on a worker is asked (`ahead` in the pairing's options says otherwise). OFF: only over `maxCells`.
-export const AHEAD = Infinity;
+// From this many cells on a worker is asked (`ahead` in the pairing's options says otherwise; Infinity: only over `maxCells`).
+// ON since wave 9. MEASURED: 5,024 dev pairs under `maxCells` asked this way, all the same to the byte as the code before; the
+// longest main-thread task on BWV 1003 mov 2 13.3 s -> 0.23 s, its rings after 13.8 -> 3.5 s (laptop, shared); 10e6 is some
+// 0.7 s of work there (~/data/sync-bench/wave9/longpiece/REPORT.md, round 2).
+export const AHEAD = 10e6;
 const KEEP = 2; // answers kept that nobody holds
 const BEGIN_MS = 15000; // a worker that has not said it began by then is not going to
 const longest = (cells) => 60000 + cells * 2e-3; // ... nor to answer: over ten times what a laptop takes
