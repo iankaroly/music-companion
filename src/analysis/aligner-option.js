@@ -123,6 +123,9 @@ export const PAIRINGS = Object.freeze({
   // fragmentJump 25 since wave 6 (wave 5 tempo's option, flipped by the slow track as part of the rule above; alone it was
   // +0.83 on the slow pool, no row worse, refusal unchanged: ~/data/sync-bench/wave5/tempo/REPORT.md)
   'path+scraps': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25 }),
+  // ... and a take times a page of any size a phone can hold, not only what is traced in one table (scan-match.js `long`; asked
+  // in a worker, ui/pair-soon.js). A piece under that size is paired exactly as by 'path+scraps'.
+  'path+scraps+long': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25, long: true }),
 });
 const pairingKnown = (id) => (Object.hasOwn(PAIRINGS, id) ? id : DEFAULT_PAIRING);
 

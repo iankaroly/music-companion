@@ -32,7 +32,7 @@ import { saying } from './why.js';
 import { followPlayback, playTakeFrom, takeIsPlaying, toggleTakePlayback } from './report.js';
 import { openPaper, keepSpare, dropSpares } from './paper.js';
 import { bandsOfPage } from './bands.js';
-import { headsOf, pairNotes } from './scan-view.js';
+import { headsOf, pairSoon } from './scan-view.js';
 import { pairingOptions } from '../analysis/aligner-option.js';
 import { parseScore } from '../analysis/musicxml.js';
 import { midiToName } from '../analysis/note-utils.js';
@@ -7653,7 +7653,21 @@ function buildScanPairing(raw) {
     return noPairing('Nothing in that take could be given a pitch, so there is nothing'
       + ' to mark onto the page.', heads, played);
   }
-  const pairing = pairNotes(heads, played, pairingOptions());
+  const { pairing, soon } = pairSoon(heads, played, pairingOptions());
+  if (soon) {
+    // No rings yet, and a press says the notes are being found: it is answered when they are.
+    const state = { ...noPairing(pairing.why, heads, played), clicksAsked: true };
+    soon.then(() => {
+      if (scanPair !== state) return;
+      scanPair = null;
+      const found = scanPairing();
+      found.wanted = state.wanted ?? null;
+      if (Number.isInteger(found.wanted)) clicksSoonOf(found);
+      dropDryInk();
+      redraw();
+    });
+    return state;
+  }
   const bridge = syncTake({ heads, played, pairing });
   // RULE 3. pairNotes refuses when findStart cannot say where the take begins,
   // and the refusal is CARRIED rather than repaired: falling back to counting

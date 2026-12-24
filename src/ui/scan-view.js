@@ -36,6 +36,7 @@ import { syncTake } from '../analysis/scan-sync.js';
 import { matchTake } from '../analysis/scan-match.js';
 import { pairingOptions } from '../analysis/aligner-option.js';
 import { clicksSoon } from './scan-times.js';
+import { matchAhead } from './pair-soon.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { stopWrittenPitch } from '../audio/written-pitch.js';
 import { warmAudio } from '../audio/context.js';
@@ -706,7 +707,8 @@ export function pairNotes(heads, played, options) {
 //
 // `options.repeats === false` traces the path without its jumps: one way through the page, as printed.
 function pairByPath(heads, played, options) {
-  const found = matchTake(heads, played, { ...options, loops: options?.match === 'path+loops' });
+  // `found`: the same answer, already given by a worker (pairSoon)
+  const found = options.found !== undefined ? options.found : matchTake(heads, played, { ...options, loops: options?.match === 'path+loops' });
   if (!found) return null;
   const common = {
     heads: heads.length,
@@ -752,6 +754,20 @@ function pairByPath(heads, played, options) {
     spare: Math.max(0, heads.length - touched.size),
     placed: true,
     aligned: true,
+  };
+}
+
+// `pairNotes`, or, for a take and a page so long that a worker is asked (pair-soon.js; only with the option `long`), a pairing
+// that places nothing yet and `soon`: ask again when it settles, and the answer is there.
+export function pairSoon(heads, played, options) {
+  const { options: known, soon } = matchAhead(heads, played, options);
+  if (!soon) return { pairing: pairNotes(heads, played, known), soon: null };
+  return {
+    soon,
+    pairing: {
+      marks: [], passes: [], heads: heads.length, played: played.length, unmarked: played.length, spare: heads.length,
+      placed: false, readPitch: true, aligned: false, octaveShift: 0, why: 'a long piece: your notes are still being found on it',
+    },
   };
 }
 
@@ -936,7 +952,7 @@ export async function showScanScore(container, {
 } = {}) {
   const played = notes ?? [];
   const heads = headsOf(layout);
-  const pairing = pairNotes(heads, played, pairingOptions());
+  const { pairing, soon } = pairSoon(heads, played, pairingOptions());
   // Which notehead sounded when, in recording seconds — see scan-sync.js. It
   // does not align anything: it joins the pairing that has just been made to
   // the seconds the segmenter measured, and it answers null wherever there is
@@ -1452,6 +1468,8 @@ export async function showScanScore(container, {
   return {
     pages: nodes,
     pairing,
+    // a long piece's pairing is not in yet: draw this again when it settles (pairSoon). Else null.
+    soon,
     bridge,
     heads,
     // Where a press on each head goes, or null: what the page will do, asked

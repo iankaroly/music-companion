@@ -1364,6 +1364,24 @@ async function renderScanTab() {
     status(saying('could not lay the pages out', err), 'bad');
     return null;
   }
+  // A LONG PIECE is paired in a worker (pair-soon.js): the page is here to look at meanwhile, and is drawn again with its rings
+  // when the answer is in, unless another take or another score is on the screen by then.
+  if (view.soon) {
+    const take = ready;
+    const waiting = document.createElement('p');
+    waiting.className = 'score-scan-gap';
+    waiting.textContent = 'Finding the notes you played. A long piece takes a while…';
+    stage.prepend(waiting);
+    const drawn = view;
+    view.soon.then(async () => {
+      await rendering?.catch(() => {}); // this drawing may still be finishing
+      if (ready !== take || view !== drawn) return;
+      drawn.destroy();
+      view = null;
+      if (scoreTabIsShowing()) renderScoreTab();
+    });
+    return null;
+  }
   // THE BARS GO ON WHATEVER THE PAIRING DID.
   //
   // Tapping a bar to hear that moment does not go through a single notehead —
