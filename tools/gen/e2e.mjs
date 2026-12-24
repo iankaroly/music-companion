@@ -6,6 +6,8 @@
 //   --only a,b   items by id, work or score (substring)      --eng verovio,mscore,lilypond,mscore-part     --cond vector,raster,photo-soft,photo
 //   --store '{"page-reader":"shapes"}'   what a viewer has stored (localStorage) in the page and in the options; default: nothing, so the app's defaults
 //   --extra '{"press":{..},"pairing":{..},"tuning":{..}}'   options laid over the app's own (scanClicks, pairNotes, tuning): a change that no stored key turns on
+//   --player set|family   what the app knows of the player (wave 9 transpose): `set` the tuner's transposing instrument as the page is printed (concert
+//                pages: as the player's own part is) and their family, `family` the family alone; without it nothing, as before
 //   --worth      also press on the same page with every pitch right, and on a perfect page (what is left is the aligner's own)
 //   --look <dir> pictures of the pages as the app read them, each sure head ringed by what became of it
 //   --set mutopia     the old bench instead (2217-2222, Mutopia pages, 5 page kinds): the check that this harness is the old one
@@ -263,7 +265,10 @@ async function appCode() {
   const [sv, ao, sy, sc, nv, to, rec] = await Promise.all(['ui/scan-view.js', 'analysis/aligner-option.js', 'analysis/scan-sync.js', 'analysis/scan-clicks.js', 'analysis/note-verdict.js', 'analysis/tuning-option.js', 'audio/recording.js'].map(src));
   return { ...sv, ...ao, ...sy, ...sc, ...nv, ...to, ...rec };
 }
-const pairingFor = (A) => deep(A.pairingOptions(A.loadPairing(storage)), EXTRA.pairing);
+const PLAYER = flag('player', null);
+const partOf = (it) => (it.engravings['mscore-part'] ? JSON.parse(readFileSync(join(DATA, 'pages', `${it.engravings['mscore-part']}.json`), 'utf8')).partShift : 0);
+async function playerOptions(it) { if (!PLAYER) return {}; const { transposeFor } = await src('analysis/transposition.js'); const transpose = transposeFor({ family: it.family, set: PLAYER === 'set' ? partOf(it) : 0 }); return transpose ? { transpose } : {}; }
+const pairingFor = (A) => ({ ...deep(A.pairingOptions(A.loadPairing(storage)), EXTRA.pairing), ...A.player });
 function press(A, { heads, played, audio, layout }) {
   const pairing = A.pairNotes(heads, played, pairingFor(A)); const bridge = A.syncTake({ heads, played, pairing });
   const rec = new A.Recorder(audio.sampleRate); rec.push(audio.samples);
@@ -272,7 +277,7 @@ function press(A, { heads, played, audio, layout }) {
   return { pairing, clicks, choice: opts ? (opts.arbiter ? `${opts.aligner}+${opts.arbiter.aligner}` : opts.aligner) : 'old', tuning: { ...deep(A.tuningFor(rec, A.loadTuning(storage)), EXTRA.tuning), lazy: false, queue: undefined } };
 }
 async function scoreOne(it) {
-  const A = await appCode(); const { played, readings } = heardOf(it); const { samples, sr } = readWav(it.wav); const audio = { samples, sampleRate: sr }; const REF = referenceOf(it); const slack = SLACK[it.set]; const out = [];
+  const A = { ...await appCode(), player: await playerOptions(it) }; const { played, readings } = heardOf(it); const { samples, sr } = readWav(it.wav); const audio = { samples, sampleRate: sr }; const REF = referenceOf(it); const slack = SLACK[it.set]; const out = [];
   for (const eng of engsOf(it)) for (const cond of condsOf(it, eng)) {
     const P = pageOf(it, eng, cond); if (!existsSync(readFile(P.key))) { log(`  no reading of ${P.key}`); continue; }
     const read = JSON.parse(readFileSync(readFile(P.key), 'utf8')); const heads = A.headsOf(read.layout); const T = P.heads; const { t2d, d2t } = match(T, read.placed, heads);
@@ -305,7 +310,7 @@ async function scoreOne(it) {
 }
 // THE REFUSAL CHECK: takes of OTHER works on this item's pages (ten a page, the same instrument first, then in sha order) must not be placed
 async function refuseOne(it) {
-  const A = await appCode(); const out = []; const h = (s) => createHash('sha256').update(s).digest('hex'); const all = items();
+  const A = { ...await appCode(), player: await playerOptions(it) }; const out = []; const h = (s) => createHash('sha256').update(s).digest('hex'); const all = items();
   const others = all.filter((o) => o.work !== it.work && existsSync(heardFile(o))).sort((a, b) => (b.instrument === it.instrument) - (a.instrument === it.instrument) || (h(it.id + a.id) < h(it.id + b.id) ? -1 : 1)).slice(0, Number(flag('foreign', 10)));
   for (const eng of engsOf(it)) for (const cond of condsOf(it, eng).filter((c) => has('cond') || c === 'vector' || c === 'photo')) {
     const P = pageOf(it, eng, cond); if (!existsSync(readFile(P.key))) continue; const heads = A.headsOf(JSON.parse(readFileSync(readFile(P.key), 'utf8')).layout);
