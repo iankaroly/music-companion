@@ -37,6 +37,9 @@ page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 // THE SCAN ALIGNER (aligner-option.js `scan-aligner`): `SCAN_ALIGNER=hybrid node tools/scan-review-check.mjs` runs the
 // whole check with the option on. The take is a tone made from its own notes (it was silence, which an aligner that listens
 // cannot be checked on) and the review is handed the recording, as main.js hands it. Unset: the app's default.
+// ESTIMATES=on: the whole check with the estimates beside the grey notes (analysis/tuning-option.js), which may change none of it but
+// a grey ring's words (the estimate, then the same reason).
+if (process.env.ESTIMATES) await page.evaluateOnNewDocument((v) => localStorage.setItem('tuning-estimates', v), process.env.ESTIMATES);
 if (process.env.SCAN_ALIGNER) await page.evaluateOnNewDocument((v) => localStorage.setItem('scan-aligner', v), process.env.SCAN_ALIGNER);
 // …and every question the press times are asked (ui/scan-times.js, a worker per take) is written down: which aligner it
 // asked and whether the audio went with it. The last check below holds every take with a pairing to the option.
@@ -476,10 +479,10 @@ check('a note picked out of the middle of the take shows its own printed name',
   random.rows.every((r) => r.title.startsWith(`${r.wantName} ·`)),
   random.rows.map((r) => `${r.i}→"${r.title}" (want ${r.wantName})`).join(' | '));
 check('…and says it is not judged, and why, in grey',
-  random.rows.every((r) => r.tone === 'grey' && /not judged: too short to read/.test(r.title)),
+  random.rows.every((r) => r.tone === 'grey' && (process.env.ESTIMATES === 'on' ? /an estimate: too short to read/ : /not judged: too short to read/).test(r.title)),
   random.rows.map((r) => `${r.i}→${r.tone || '""'}`).join(' | '));
 check('and the ring says it out loud for a screen reader',
-  random.rows.every((r) => r.label.includes(r.wantName) && /not judged/.test(r.label)),
+  random.rows.every((r) => r.label.includes(r.wantName) && (process.env.ESTIMATES === 'on' ? /an estimate/ : /not judged/).test(r.label)),
   random.rows.map((r) => `"${r.label}"`).join(' | '));
 
 // --- a take across the page break, and one longer than the part -------------

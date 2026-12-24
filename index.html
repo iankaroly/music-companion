@@ -1451,6 +1451,15 @@
     .scan-note[data-tone="good"] { color: var(--good); }
     .scan-note[data-tone="sharp"] { color: var(--sharp); }
     .scan-note[data-tone="flat"] { color: var(--flat); }
+    /* An estimate (cents-estimate.js, off by default): the ring stays the grey of
+       "not judged" and a thin dashed ring in the colour of the way it probably
+       lies goes round it. Never the solid colour, which is a verdict; and not
+       the single grey dashed ring, which is "not played in this take". The
+       paper is white in either theme, so the colours are the light theme's. */
+    .scan-note[data-about] { outline: 1.5px dashed; outline-offset: 1.5px; }
+    .scan-note[data-about="sharp"] { outline-color: #d92d2a; }
+    .scan-note[data-about="flat"] { outline-color: #1f6fe0; }
+    .scan-note[data-about="good"] { outline-color: #0f8f5e; }
     /* Not the printed note: grey like any note with no cents verdict, and one
        small mark beside it, the SAME mark notation hangs over its notehead
        (score-view.js, page-verdicts.js MARK): ✕ another note, 8ve an octave out
@@ -3819,6 +3828,14 @@
     }
     .score-mark.unsure { border: 1.5px dotted var(--muted); background: transparent; }
     .score-mark.set { background: var(--primary); }
+    /* An estimate, round a notehead that stays grey: dashed, thin, never solid. */
+    .score-mark.about {
+      box-sizing: border-box; padding: 0; font-size: 0; border-radius: 50%;
+      transform: translate(-50%, -50%); border: 1.5px dashed currentColor; background: none; pointer-events: none;
+    }
+    .score-mark.about.sharp { color: var(--sharp); }
+    .score-mark.about.flat { color: var(--flat); }
+    .score-mark.about.good { color: var(--good); }
     #click-fix {
       /* above the floating tab bar, which the panels already leave 6.5rem for */
       position: sticky; bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px)); z-index: 5;

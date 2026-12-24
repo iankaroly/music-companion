@@ -19,6 +19,7 @@ import { midiToName } from '../analysis/note-utils.js';
 import { reconcile } from '../analysis/score-map.js';
 import { clicksFromAlignment, lookFor, pressesOf } from '../analysis/scan-sync.js';
 import { notationVerdicts } from '../analysis/note-verdict.js';
+import { estimateTone, sayEstimate } from '../analysis/cents-estimate.js';
 import { instrument } from '../analysis/instruments.js';
 import { pillWords, sayAt } from './note-press.js';
 import { MARK, publishPageVerdicts } from './page-verdicts.js';
@@ -109,6 +110,8 @@ function describe(verdict, attempt, timing) {
   const bar = `bar ${attempt.score?.measure ?? '?'}`;
   const written = attempt.score?.midi != null ? `${midiToName(attempt.score.midi)}, ` : '';
   if (!verdict || verdict.kind === 'none') {
+    // a guessed press that plays into its own sound (note-verdict.js REACH_S): only with the estimates on
+    if (verdict?.estimate) return `${bar}: ${written}${sayEstimate(verdict.estimate, { spoken: true })}, an estimate, its place in the recording is a guess`;
     if (attempt.verdict === 'missed') return `${bar}: ${written}not played`;
     if (attempt.verdict === 'not-taken') return `${bar}: repeat not taken`;
     if (attempt.verdict === 'not-reached') return `${bar}: outside this take`;
@@ -119,7 +122,7 @@ function describe(verdict, attempt, timing) {
     case 'octave': what = `played ${verdict.played}, an octave out`; break;
     case 'wrong': what = `played ${verdict.played}, a different note`; break;
     case 'near': what = `played ${verdict.played}, a semitone from what the page says`; break;
-    case 'grey': what = `not judged, ${verdict.why}`; break;
+    case 'grey': what = verdict.estimate ? `${sayEstimate(verdict.estimate, { spoken: true })}, an estimate, ${verdict.why}` : `not judged, ${verdict.why}`; break;
     case 'good': what = 'in tune'; break;
     default: what = `${Math.abs(Math.round(verdict.cents))} cents ${verdict.kind}`;
   }
@@ -351,7 +354,7 @@ export function indexNoteheads(view, aligned) {
 // notes, said 'not played' and played its sound); its place is a guess and the pill says that instead.
 export function pressWords(verdict, attempt, { heard = false } = {}) {
   const name = attempt?.score?.midi != null ? midiToName(attempt.score.midi) : null;
-  return verdict && verdict.kind !== 'none' ? pillWords(verdict)
+  return verdict && (verdict.kind !== 'none' || verdict.estimate) ? pillWords(verdict)
     : heard ? pillWords(verdict, { name, estimated: true })
       : name ? `${name}${attempt.verdict === 'missed' ? ' · not played' : ''}` : null;
 }
@@ -498,6 +501,7 @@ export function paint(view, {
     return best;
   };
 
+  const abouts = [];
   for (const [scoreNoteId, engravedNote] of map) {
     const attempts = aligned.byNote.get(scoreNoteId) ?? [];
     // A repeated notehead is drawn once and played more than once. It wears
@@ -696,6 +700,14 @@ export function paint(view, {
       dot.style.top = `${box.bottom - hostBox.top + 2}px`;
       overlay.append(dot);
     }
+    // AN ESTIMATE (cents-estimate.js, off by default): the notehead stays grey, and a thin dashed ring round it says which way it
+    // probably lies. Never the solid colour, which is a verdict.
+    const about = estimateTone(verdict?.estimate);
+    if (about) {
+      // this note's OWN head: in a chord the group's first head is the lowest note's
+      const head = gnote.getNoteheadSVGs?.()?.[gnote.vfnote?.[1] ?? 0] ?? element.querySelector('.vf-notehead') ?? element;
+      abouts.push({ host, overlay, head, about });
+    }
     let offset = 0;
     for (const mark of comparison ? [] : marks) {
       const el = document.createElement('span');
@@ -707,5 +719,32 @@ export function paint(view, {
       overlay.append(el);
       offset += 12;
     }
+  }
+  ringAbouts(abouts);
+}
+
+// The estimates' rings, measured last. They only exist on the repaint after the slices (tuning-refine.js), when the reader has
+// hidden every page but one, and a hidden page has no box: its rings would pile up in its corner. So a hidden page is shown for
+// the length of the measuring, which nobody sees (no frame is painted in between).
+function ringAbouts(abouts) {
+  for (const host of new Set(abouts.map((a) => a.host))) {
+    const mine = abouts.filter((a) => a.host === host);
+    const was = host.style.display;
+    const hidden = host.hidden;
+    if (!host.getClientRects().length) { host.hidden = false; host.style.display = 'block'; }
+    const hostBox = host.getBoundingClientRect();
+    const boxes = mine.map((a) => a.head.getBoundingClientRect());
+    host.style.display = was; host.hidden = hidden;
+    mine.forEach(({ overlay, about }, i) => {
+      if (!boxes[i].width) return;
+      const ring = document.createElement('span');
+      ring.className = `score-mark about ${about}`;
+      ring.setAttribute('aria-hidden', 'true');
+      ring.style.left = `${boxes[i].left - hostBox.left + boxes[i].width / 2}px`;
+      ring.style.top = `${boxes[i].top - hostBox.top + boxes[i].height / 2}px`;
+      ring.style.width = `${boxes[i].width + 7}px`;
+      ring.style.height = `${boxes[i].height + 7}px`;
+      overlay.append(ring);
+    });
   }
 }

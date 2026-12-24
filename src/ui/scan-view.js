@@ -28,6 +28,7 @@ import { pitchOf } from '../analysis/scan-notes.js';
 import { NO_KEY } from '../analysis/scan-key.js';
 import { intonationBounds } from './chart-utils.js';
 import { scanVerdicts, sayVerdict } from '../analysis/note-verdict.js';
+import { estimateTone } from '../analysis/cents-estimate.js';
 import { MARK, publishPageVerdicts } from './page-verdicts.js';
 import { instrument } from '../analysis/instruments.js';
 import { findStart } from '../analysis/scan-align.js';
@@ -1392,8 +1393,10 @@ export async function showScanScore(container, {
     });
     for (const dot of nodes) {
       const v = verdicts.get(Number(dot.dataset.at));
-      if (!v || v.kind === 'none') { delete dot.dataset.tone; continue; }
-      dot.dataset.tone = v.kind;
+      const about = estimateTone(v?.estimate);
+      if (about) dot.dataset.about = about; else delete dot.dataset.about;
+      if (!v || v.kind === 'none') delete dot.dataset.tone; else dot.dataset.tone = v.kind;
+      if (!v || (v.kind === 'none' && !v.estimate)) continue;
       const said = sayVerdict(v);
       dot.title = ['good', 'sharp', 'flat'].includes(v.kind) ? `${said} (A4 = ${reference} Hz)` : said;
       const plays = Number(dot.dataset.plays);
@@ -1417,6 +1420,7 @@ export async function showScanScore(container, {
     if (kinds.has('octave')) parts.push(`${MARK.octave} an octave out`);
     if (kinds.has('near')) parts.push(`${MARK.near} a semitone from the page: the page or the playing may be wrong`);
     if ([...nodes, ...quietNodes].some((n) => n.dataset.estimated)) parts.push('○ place is a guess');
+    if (nodes.some((n) => n.dataset.about)) parts.push('dashed colour round a grey ring: about, an estimate');
     if (quietNodes.length) parts.push('dashed: not played');
     marksLine.textContent = parts.join(' · ');
     marksLine.hidden = parts.length === 0;

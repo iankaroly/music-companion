@@ -53,14 +53,34 @@ export function saveTuning(id, storage = globalThis.localStorage) {
   return value;
 }
 
+// THE ESTIMATES (cents-estimate.js, wave 9 tuning): beside a grey note, what its tuning probably was with a calibrated +-, in a look
+// of its own (never the solid colour). A choice of its own, kept apart from the rules above, because it changes none of them.
+// OFF: whether to show it is the owner's call (~/data/sync-bench/wave9/tuning/REPORT.md, before/after picture beside it).
+export const DEFAULT_ESTIMATES = false;
+const ESTIMATES_KEY = 'tuning-estimates';
+export function loadEstimates(storage = globalThis.localStorage) {
+  try {
+    const kept = storage?.getItem(ESTIMATES_KEY);
+    return kept === 'on' ? true : kept === 'off' ? false : DEFAULT_ESTIMATES;
+  } catch {
+    return DEFAULT_ESTIMATES;
+  }
+}
+export function saveEstimates(on, storage = globalThis.localStorage) {
+  try {
+    storage?.setItem(ESTIMATES_KEY, on ? 'on' : 'off');
+  } catch { /* survivable */ }
+  return !!on;
+}
+
 // What the verdicts take as `tuning`: { a2, cents, audio, lazy, queue }, or null where the choice is 'today'. Where notes are
 // measured again, `audio` holds the RECORDING, not a copy of it: each note reads only its own window (note-verdict.js readNote),
 // and `lazy` + `queue` leave the first paint on today's verdicts while ui/tuning-refine.js measures the rest.
-export function tuningFor(recording, id = loadTuning()) {
+export function tuningFor(recording, id = loadTuning(), estimates = loadEstimates()) {
   const t = TUNINGS[known(id)];
-  if (!t.a2 && !t.cents && !t.near) return null;
+  if (!t.a2 && !t.cents && !t.near && !estimates) return null;
   const near = Number.isFinite(t.near) ? { near: t.near, ...(t.nearSecond === false ? { nearSecond: false } : {}) } : {};
-  const readable = t.cents && typeof recording?.extract === 'function' && recording.duration > 0;
-  if (!t.cents) return { a2: t.a2, cents: false, audio: null, ...near };
-  return { a2: t.a2, cents: !!readable, audio: readable ? { recording, sampleRate: recording.sampleRate } : null, lazy: true, queue: [], ...near };
+  const readable = (t.cents || estimates) && typeof recording?.extract === 'function' && recording.duration > 0;
+  if (!t.cents && !(estimates && readable)) return { a2: t.a2, cents: false, audio: null, ...near };
+  return { a2: t.a2, cents: !!readable && t.cents, ...(estimates && readable ? { estimate: true } : {}), audio: readable ? { recording, sampleRate: recording.sampleRate } : null, lazy: true, queue: [], ...near };
 }

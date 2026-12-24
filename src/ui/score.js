@@ -10,6 +10,8 @@
 
 import { clickOptionsFor, scanClickOptionsForPages } from '../analysis/aligner-option.js';
 import { tuningFor } from '../analysis/tuning-option.js';
+import { CALIBRATED } from '../analysis/cents-estimate.js';
+import { instrument } from '../analysis/instruments.js';
 import { MARK, clearPageVerdicts } from './page-verdicts.js';
 import { scanShortLines } from './scan-summary.js';
 import { parseScore } from '../analysis/musicxml.js';
@@ -974,6 +976,7 @@ function legend(sheet, anyGuess = false, a4 = 440, kinds = new Set()) {
     // the same on notation, a scanned page, the reader and the review)
     ...(kinds.has('octave') ? [`<span><b style="color:var(--bad)">${MARK.octave}</b> an octave out</span>`] : []),
     ...(kinds.has('near') ? [`<span><b style="color:var(--ink)">${MARK.near}</b> a semitone from the page: the page or the playing may be wrong</span>`] : []),
+    ...(kinds.has('about') ? ['<span><b style="color:var(--muted)">◌</b> a grey note in a dashed colour: about, an estimate</span>'] : []),
     '<span><b style="color:var(--bad)">›</b> late in</span>',
     '<span><b style="color:var(--off)">‹</b> early in</span>',
     '<span><b style="color:var(--primary)">↗</b> arrived flat, corrected</span>',
@@ -1877,7 +1880,8 @@ async function renderScoreTabOnce() {
     nearMiss: current.readFromPages === true,
   });
   legend(stage, [...(view.clicks?.values() ?? [])].some((c) => c.uncertain), pending?.a4 ?? 440,
-    new Set([...(view.verdicts?.values() ?? [])].map((v) => v.kind)));
+    // the estimates are measured after the first paint, so their line is there whenever they are asked for
+    new Set([...[...(view.verdicts?.values() ?? [])].map((v) => v.kind), ...(view.last?.tuning?.estimate && CALIBRATED.includes(view.last.family ?? instrument()?.id) ? ['about'] : [])]));
   follow(view.noteheadFor);
   syncDockVisibility();
   return view;

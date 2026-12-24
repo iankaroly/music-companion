@@ -13,6 +13,7 @@
 
 import { intonationHue } from './chart-utils.js';
 import { sayVerdict } from '../analysis/note-verdict.js';
+import { sayEstimate } from '../analysis/cents-estimate.js';
 
 export const JUDGED = Object.freeze(new Set(['good', 'sharp', 'flat']));
 
@@ -105,6 +106,9 @@ export function noteSays(note) {
   return sayVerdict(v);
 }
 
+/** The page's estimate of this sound's tuning (cents-estimate.js, off by default), or null. */
+export const pageEstimateOf = (note) => pageVerdictOf(note)?.estimate ?? null;
+
 /**
  * The close-up's words for a sound the page did NOT colour (report.js, the box over the note inset): '✕ written A4',
  * '8ve written A4', '? the page says A4', 'not judged: too short to read', 'not on the page'. null where there is no
@@ -116,7 +120,7 @@ export function closeUpWords(note) {
   if (!v || v.kind === 'none') return 'not on the page, not judged';
   if (v.kind === 'wrong' || v.kind === 'octave') return `${MARK[v.kind]} written ${v.printed}`;
   if (v.kind === 'near') return `${MARK.near} the page says ${v.printed}`;
-  return `not judged: ${v.why}`;
+  return v.estimate ? sayEstimate(v.estimate) : `not judged: ${v.why}`;
 }
 
 /**
