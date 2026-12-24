@@ -19,6 +19,7 @@ import { midiToName } from '../analysis/note-utils.js';
 import { reconcile } from '../analysis/score-map.js';
 import { clicksFromAlignment, lookFor, pressesOf } from '../analysis/scan-sync.js';
 import { notationVerdicts } from '../analysis/note-verdict.js';
+import { estimateTone, sayEstimate } from '../analysis/cents-estimate.js';
 import { instrument } from '../analysis/instruments.js';
 import { pillWords, sayAt } from './note-press.js';
 import { MARK, publishPageVerdicts } from './page-verdicts.js';
@@ -119,7 +120,7 @@ function describe(verdict, attempt, timing) {
     case 'octave': what = `played ${verdict.played}, an octave out`; break;
     case 'wrong': what = `played ${verdict.played}, a different note`; break;
     case 'near': what = `played ${verdict.played}, a semitone from what the page says`; break;
-    case 'grey': what = `not judged, ${verdict.why}`; break;
+    case 'grey': what = verdict.estimate ? `${sayEstimate(verdict.estimate, { spoken: true })}, an estimate, ${verdict.why}` : `not judged, ${verdict.why}`; break;
     case 'good': what = 'in tune'; break;
     default: what = `${Math.abs(Math.round(verdict.cents))} cents ${verdict.kind}`;
   }
@@ -695,6 +696,20 @@ export function paint(view, {
       dot.style.left = `${x}px`;
       dot.style.top = `${box.bottom - hostBox.top + 2}px`;
       overlay.append(dot);
+    }
+    // AN ESTIMATE (cents-estimate.js, off by default): the notehead stays grey, and a thin dashed ring round it says which way it
+    // probably lies. Never the solid colour, which is a verdict.
+    const about = estimateTone(verdict?.kind === 'grey' ? verdict.estimate : null);
+    if (about) {
+      const head = (element.querySelector('.vf-notehead') ?? element).getBoundingClientRect();
+      const ring = document.createElement('span');
+      ring.className = `score-mark about ${about}`;
+      ring.setAttribute('aria-hidden', 'true');
+      ring.style.left = `${head.left - hostBox.left + head.width / 2}px`;
+      ring.style.top = `${head.top - hostBox.top + head.height / 2}px`;
+      ring.style.width = `${head.width + 7}px`;
+      ring.style.height = `${head.height + 7}px`;
+      overlay.append(ring);
     }
     let offset = 0;
     for (const mark of comparison ? [] : marks) {

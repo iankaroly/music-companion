@@ -35,6 +35,7 @@
 
 import { midiToName } from './note-utils.js';
 import { noteCents } from './note-pitch.js';
+import { clarityOf, readSound, estimateFeatures, estimateOf, sayEstimate } from './cents-estimate.js';
 
 export const GATE = Object.freeze({
   iqrBelow: 40,         // cents, readings of the note
@@ -65,14 +66,14 @@ const remeasured = new WeakMap();   // samples (or the recording) -> Map of read
 const MARGIN = 0.1;                 // seconds of audio read either side of the span a note is measured on
 // The audio a reading is taken from. `audio.samples` (a bench: the whole take, absolute times) or `audio.recording` (the app:
 // an audio/recording.js Recorder, read back ONLY for the window of the note, never the whole take: ~115 MB for 600 s at 48 kHz).
-function readNote(audio, sound, midi, nextStart, a4, whole = true) {
+function readNote(audio, sound, midi, nextStart, a4, whole = true, read = noteCents) {
   const base = { midi, a4, engineCents: centsFrom(sound, midi), whole };
-  if (audio.samples?.length) return noteCents(audio.samples, audio.sampleRate, { start: sound.start, end: sound.end, nextStart, ...base }) ?? null;
+  if (audio.samples?.length) return read(audio.samples, audio.sampleRate, { start: sound.start, end: sound.end, nextStart, ...base }) ?? null;
   const span = Number.isFinite(nextStart) && nextStart > sound.start + 0.02 ? Math.min(nextStart, sound.start + 4) : sound.end;
   const from = Math.max(0, sound.start - MARGIN);
   const window = audio.recording.extract(from, Math.max(sound.end, span) + MARGIN);
   if (!window?.length) return null;
-  return noteCents(window, audio.sampleRate, { start: sound.start - from, end: sound.end - from, nextStart: Number.isFinite(nextStart) ? nextStart - from : null, ...base }) ?? null;
+  return read(window, audio.sampleRate, { start: sound.start - from, end: sound.end - from, nextStart: Number.isFinite(nextStart) ? nextStart - from : null, ...base }) ?? null;
 }
 // `tuning.lazy` (the app's first paint): a note not measured yet is NOT measured now. It is handed to `tuning.queue` and stays grey
 // as today; analysis/tuning-refine.js measures the queue in small slices and paints again (5.1 ms a note, measured: a long take with
@@ -99,6 +100,57 @@ function centsMeasure(tuning, { sound, midi, nextStart, a4, whole = true }) {
   };
 }
 
+// THE ESTIMATE'S READING OF A GREY NOTE (tuning.estimate, cents-estimate.js): the same measurement, never bound to the +- limit
+// and always with the two whole-span readings, kept beside the second opinion's and measured as lazily as it. Answers
+// { reading } or null while it is still in the queue.
+function estimateReading(tuning, sound, midi, nextStart, a4) {
+  const audio = tuning?.audio;
+  const source = audio?.samples?.length ? audio.samples : typeof audio?.recording?.extract === 'function' ? audio.recording : null;
+  if (!source || !Number.isFinite(midi)) return null;
+  let memo = remeasured.get(source);
+  if (!memo) { memo = new Map(); remeasured.set(source, memo); }
+  const key = `estimate|${sound.start}|${sound.end}|${nextStart}|${midi}|${a4}`;
+  if (!memo.has(key)) {
+    const run = () => { if (!memo.has(key)) memo.set(key, readNote(audio, sound, midi, nextStart, a4, true, readSound)); };
+    if (tuning.lazy && Array.isArray(tuning.queue)) { tuning.queue.push({ key, run }); return null; }
+    run();
+  }
+  return { reading: memo.get(key) ?? null };
+}
+
+// A GUESSED PRESS JUST BEFORE ITS OWN SOUND (estimate only). A guess up to REACH_S before the start of the sound of the printed pitch
+// the pairing gave the note plays into that sound, though pressSound calls it a press on no sound (kind 'none', and it stays
+// that). On the design scans it is the largest single cause of a grey head (wave 8 stage 0: 23 %, half of them within 0.1 s);
+// there the press is on the right note for 90-100 % of heads (wave 9 tuning REPORT).
+export const REACH_S = 0.1;
+const reaching = (press, click, paired, printed) => (!press && paired && paired.midi === printed && Number.isFinite(click?.start)
+  && paired.start > click.start && paired.start - click.start <= REACH_S ? { sound: paired, sure: false } : null);
+
+// One estimator for a whole page. `presses` = each note's press as judged, `printed` its expected pitch, `reached(k)` the sound a
+// press on nothing plays into. Answers a function of (k, the strict verdict): that verdict, untouched but for an `estimate` beside
+// a grey one.
+function estimatorOf(tuning, { presses, printed, reached, heard, readings, features, stretch, nextStart, a4, family }) {
+  if (!tuning?.estimate) return (k, v) => v;
+  const clarity = clarityOf(heard, readings);
+  // each note's own reading by the engine, for `around`: what the notes either side of this one read
+  const own = presses.map((p, k) => (p?.sound && Number.isFinite(printed[k]) && p.sound.midi === printed[k] ? centsFrom(p.sound, printed[k]) : null));
+  return (k, v) => {
+    if (!Number.isFinite(printed[k]) || (v.kind !== 'grey' && v.kind !== 'none')) return v;
+    const press = v.kind === 'none' ? reached(k) : own[k] !== null ? presses[k] : null;
+    if (!press) return v;
+    const got = estimateReading(tuning, press.sound, printed[k], nextStart(k, press), a4);
+    if (!got) return v;
+    const f = estimateFeatures({
+      reading: got.reading, own, k, press, cents: centsFrom(press.sound, printed[k]), feature: features.get(press.sound), clarity: clarity.get(press.sound),
+      stretch: stretch[k], midi: printed[k], family,
+    });
+    const e = estimateOf(f);
+    // 'features' (benches): what the model saw, also where it said nothing
+    if (tuning.estimate === 'features') return { ...v, estimate: { ...(e ?? { cents: null, plusMinus: null, way: null }), features: f } };
+    return e ? { ...v, estimate: e } : v;
+  };
+}
+
 // THE SECOND OPINION OUTVOTED (wave 4 scanfix). noteCents also reads the note's whole span at once, by its period
 // (`wholeCents`, per:whole) and by its partials (`partialsCents`, harm:whole). A note-cents colour is not shown where BOTH
 // whole-span readings agree with each other (within CENTS.limit), are more than CENTS.limit from the frames' reading, and give
@@ -115,8 +167,8 @@ export function outvoted(m, zone) {
 }
 
 // The heard start of the next printed onset's sound (any sound, as the bench's ioi span): where this note's own sound ends.
-function nextStartOf(k, beats, presses) {
-  const at = presses[k]?.sound?.start;
+function nextStartOf(k, beats, presses, own = presses[k]) {
+  const at = own?.sound?.start;
   if (!Number.isFinite(at)) return null;
   for (let j = k + 1; j < beats.length; j++) {
     const s = presses[j]?.sound?.start;
@@ -330,8 +382,9 @@ export function sayVerdict(v, { withA4 = null } = {}) {
     case 'wrong': return `${name} · played ${v.played}`;
     case 'octave': return `${name} · played ${v.played}, an octave out`;
     case 'near': return `${name} · played ${v.played}: page or playing?`;
-    case 'grey': return `${name} · not judged: ${v.why}`;
-    default: return name;
+    case 'grey': return v.estimate ? `${name} · ${sayEstimate(v.estimate)} (an estimate: ${v.why})` : `${name} · not judged: ${v.why}`;
+    // a press on no sound says nothing, unless it plays into the note's own sound and was estimated there
+    default: return v.estimate ? `${name} · ${sayEstimate(v.estimate)} (an estimate: its place in the recording is a guess)` : name;
   }
 }
 
@@ -359,15 +412,19 @@ export function notationVerdicts({
       : presses;
   const stretch = stretchOf(rows.map((a, k) => ({ beats: a.score.onsetBeats, pair: pairOf(presses[k], a.score.midi), own: pairOf(judged[k], a.score.midi) })));
   const beats = rows.map((a) => a.score.onsetBeats);
+  const estimated = estimatorOf(tuning, {
+    presses: judged, printed: rows.map((a) => a.score.midi), reached: (k) => reaching(judged[k], clicks?.get?.(rows[k].scoreNoteId), rows[k].played, rows[k].score.midi),
+    heard, readings, features, stretch, nextStart: (k, own) => nextStartOf(k, beats, presses, own), a4, family,
+  });
   const out = new Map();
   rows.forEach((a, k) => {
     const press = judged[k];
-    out.set(a.scoreNoteId, judgeNote({
+    out.set(a.scoreNoteId, estimated(k, judgeNote({
       printed: a.score.midi, press, feature: press ? features.get(press.sound) : null, stretch: stretch[k],
       a4, family, lowPart, nearMiss, goodWithin,
       // whole: false on notation: the outvote rule (outvoted) is scan-only; on urmp notation it removed 5 colours, all right
       measure: press?.sound ? centsMeasure(tuning, { sound: press.sound, midi: a.score.midi, nextStart: nextStartOf(k, beats, presses), a4, whole: false }) : null,
-    }));
+    })));
   });
   return out;
 }
@@ -569,17 +626,22 @@ export function scanVerdicts({
       : null;
     laterNext.set(i, index.next(i, h.sound.start)?.press.sound.start ?? null);
   }
+  const estimated = estimatorOf(tuning, {
+    presses: judged, printed: heads.map((h, i) => (sureName(i) ? h.midi - shift : null)),
+    reached: (i) => reaching(judged[i], clicks?.[i], byHead.get(i)?.[0]?.note, heads[i].midi - shift),
+    heard: played, readings, features, stretch, nextStart: (i, own) => (laterNext.has(i) ? laterNext.get(i) : nextStartOf(i, cols, presses, own)), a4, family,
+  });
   const out = new Map();
   for (const i of byHead.keys()) {
     const h = heads[i];
     const printed = Number.isFinite(h?.midi) ? h.midi : null;
     const press = judged[i];
     const intended = printed === null ? null : printed - shift;
-    out.set(i, judgeNote({
+    out.set(i, estimated(i, judgeNote({
       printed, intended, nameSure: sureName(i), press,
       feature: press ? features.get(press.sound) : null, stretch: stretch[i], a4, family, lowPart, nearMiss: true, goodWithin,
       measure: press?.sound && sureName(i) ? centsMeasure(tuning, { sound: press.sound, midi: intended, nextStart: laterNext.has(i) ? laterNext.get(i) : nextStart(i), a4 }) : null,
-    }));
+    })));
   }
   return out;
 }

@@ -50,6 +50,7 @@ import { pageTurn } from './pedal.js';
 import { intonationBounds } from './chart-utils.js';
 import { instrument } from '../analysis/instruments.js';
 import { scanVerdicts } from '../analysis/note-verdict.js';
+import { estimateTone } from '../analysis/cents-estimate.js';
 import { MARK } from './page-verdicts.js';
 import { actionMenu, closeAnyPop } from './controls.js';
 import { aidsElement, showAids, hideAids, aidsShowing, stopAids } from './score-aids.js';
@@ -7844,7 +7845,7 @@ function drawScanMarks(ctx) {
     const place = pageToScreen(head.page, head.x, head.y, head);
     if (place) {
       const verdict = state.verdicts?.get(head.headIndex);
-      drawOneMark(ctx, { ...head, tone: verdict?.tone ?? null, mark: MARK[verdict?.kind] ?? null }, place, style, colours, i === soundingMark);
+      drawOneMark(ctx, { ...head, tone: verdict?.tone ?? null, about: estimateTone(verdict?.kind === 'grey' ? verdict.estimate : null), mark: MARK[verdict?.kind] ?? null }, place, style, colours, i === soundingMark);
     }
   }
   drawGuesses(ctx, state, style);
@@ -8089,6 +8090,17 @@ function drawOneMark(ctx, head, place, style, colours, lit = false) {
     ctx.beginPath();
     ctx.ellipse(x, y, r * 1.25, r * 0.95, 0, 0, Math.PI * 2);
     ctx.stroke();
+    // AN ESTIMATE (cents-estimate.js, off by default): the ring stays grey and a thin dashed one goes round it, as on the review.
+    if (head.about) {
+      ctx.save();
+      ctx.strokeStyle = style.getPropertyValue(colours[head.about]).trim() || '#888';
+      ctx.lineWidth = Math.max(1, r * 0.2);
+      ctx.setLineDash([Math.max(2, r * 0.5), Math.max(1.5, r * 0.35)]);
+      ctx.beginPath();
+      ctx.ellipse(x, y, r * 1.25 + Math.max(2.5, r * 0.45), r * 0.95 + Math.max(2.5, r * 0.45), 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
     // NOT THE PRINTED NOTE: the same small mark the review's rings and notation carry (page-verdicts.js MARK), above
     // and right of the ring. ✕ another note, 8ve an octave out, ? a semitone the page may have wrong.
     if (head.mark) {

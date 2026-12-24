@@ -823,6 +823,9 @@ try {
         if (has('gdump') && route === 'app' && v.raw) {
           const vapp = scanVerdicts({ heads: v.heads, marks: v.pairing.marks, clicks: v.raw, played: finitePlayed, readings, a4: 440, family: 'strings', octaveShift: v.pairing.octaveShift ?? 0, goodWithin: 8, tuning: APPSTAT.tuning });
           const diag = scanDiag({ heads: v.heads, marks: v.pairing.marks, clicks: v.raw, played: finitePlayed, readings, a4: 440, family: 'strings', octaveShift: v.pairing.octaveShift ?? 0, tuning: APPSTAT.tuning, samples: audio.samples, sr: audio.sampleRate, goodWithin: 8 });
+          // wave 9 tuning (--estimate on|features): the same verdicts asked for the estimate too; `strict` = every field but the estimate equal
+          const vest = has('estimate') ? scanVerdicts({ heads: v.heads, marks: v.pairing.marks, clicks: v.raw, played: finitePlayed, readings, a4: 440, family: 'strings', octaveShift: v.pairing.octaveShift ?? 0, goodWithin: 8, tuning: { ...APPSTAT.tuning, estimate: flag('estimate') === 'features' ? 'features' : true } }) : null;
+          const strictOf = (x) => { if (!x) return null; const { estimate, sound, ...rest } = x; return JSON.stringify([rest, sound ? [sound.start, sound.end, sound.midi, sound.cents] : null]); };
           const REF0 = refCentsOf(rec, true);
           const truth0 = S0.heads.filter((h) => pages.includes(h.page));
           const outH = sureIdx.map((ti) => {
@@ -834,6 +837,7 @@ try {
               refs: occ0.map((o) => { const r = REF0(o.t, o.next, T.midi); return Number.isFinite(r) ? Math.round(r * 10) / 10 : null; }),
               ok: lr?.ok ? 1 : 0, pp: lr?.pp?.map((x) => [x.ok ? 1 : 0, x.off === null ? null : Math.round(x.off * 1000)]) ?? null,
               app: app0 ? { kind: app0.kind, why: app0.why ?? null, cents: finite(app0.cents) ? Math.round(app0.cents * 10) / 10 : null, src: app0.source ?? null } : null,
+              ...(vest && di !== undefined ? { est: vest.get(di)?.estimate ?? null, strict: strictOf(vest.get(di)) === strictOf(app0) ? 1 : 0 } : {}),
               same: (app0?.kind ?? 'unringed') === (d?.kind ?? 'unringed') && (app0?.why ?? null) === (d?.why ?? null) ? 1 : 0, d };
           });
           mkdirSync(flag('gdump'), { recursive: true });

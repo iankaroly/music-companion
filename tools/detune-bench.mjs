@@ -126,14 +126,15 @@ export function hear(samples, sr, a4) {
 
 // --- the routes ---------------------------------------------------------------------------------------------------------
 // tuning-option.js choice (--tuning, default the app's DEFAULT_TUNING), read whole (no lazy queue)
-const tuningOf = (audio, id = DEFAULT_TUNING) => ({ ...TUNINGS[id], audio: TUNINGS[id].cents ? audio : null });
+// `estimate` (--estimate on|features, wave 9 tuning): the grey notes' estimate too (cents-estimate.js), stored after the cell.
+const tuningOf = (audio, id = DEFAULT_TUNING, estimate = null) => ({ ...TUNINGS[id], audio: TUNINGS[id].cents ? audio : null, ...(estimate ? { estimate: estimate === 'features' ? 'features' : true } : {}) });
 // `jumpsA4` (--jumps-a4, a DIAGNOSTIC, not the app): the path with jumps also told the take's A4. The app hands it none
 // (aligner-option.js clickOptionsFor), so it listens at its default 440 whatever A4 the player set.
 // `gap` (--gap '<json>', a DIAGNOSTIC for fitting, not the app): merged into the path's gap options (gap-path.js GAP_DEFAULTS:
 // the frame evidence the path listens with); "a4": "take" = the take's own A4.
 // `listen` (--listen a440|a4): where the path's evidence listens (aligner-option.js PATH_LISTEN, listenAt: the app's own helper,
 // handed the take's A4 as score.js hands it the player's).
-export function notationRoute(id, { notes, readings }, score, audio, family, a4, { jumpsA4 = false, gap = null, listen = PATH_LISTEN, tuning = DEFAULT_TUNING } = {}) {
+export function notationRoute(id, { notes, readings }, score, audio, family, a4, { jumpsA4 = false, gap = null, listen = PATH_LISTEN, tuning = DEFAULT_TUNING, estimate = null } = {}) {
   const aligned = alignScore(notes, score, { nearMiss: false });
   const chosen = ALIGNERS[id];
   const gapHere = gap ? { ...gap, ...(gap.a4 === 'take' ? { a4 } : {}) } : null;
@@ -141,10 +142,10 @@ export function notationRoute(id, { notes, readings }, score, audio, family, a4,
   const everySound = [...new Set([...(aligned?.attempts ?? []).map((a) => a?.played), ...(aligned?.extras ?? [])])]
     .filter((n) => Number.isFinite(n?.start)).sort((a, b) => a.start - b.start);
   const clicks = clicksFromAlignment(aligned.attempts, options ? { ...options, ...(options.aligner === 'jumps' ? { heard: everySound } : {}) } : undefined);
-  const vm = notationVerdicts({ attempts: aligned.attempts, clicks, heard: everySound, readings, a4, nearMiss: false, family, goodWithin: GOOD, tuning: tuningOf(audio, tuning) });
+  const vm = notationVerdicts({ attempts: aligned.attempts, clicks, heard: everySound, readings, a4, nearMiss: false, family, goodWithin: GOOD, tuning: tuningOf(audio, tuning, estimate) });
   return { vm, clickOf: (id) => clicks.get(id) ?? null };
 }
-export function scanRoute(route, { notes, readings }, layout, audio, family, a4) {
+export function scanRoute(route, { notes, readings }, layout, audio, family, a4, { estimate = null } = {}) {
   const { choice, keep = null, playing = null } = SCAN[route];
   const heads = headsOf(layout);
   const played = notes;
@@ -153,7 +154,7 @@ export function scanRoute(route, { notes, readings }, layout, audio, family, a4)
   const recording = { duration: audio.samples.length / audio.sampleRate, sampleRate: audio.sampleRate, extract: () => audio.samples };
   const options = scanClickOptionsFor(recording, choice, 'path+scraps');
   const clicks = scanClicks({ heads, bridge, pairing, options: { ...options, heard: played, ...(keep ? { keep } : {}) } });
-  const vm = scanVerdicts({ heads, marks: pairing.marks, clicks, played, readings, a4, family, octaveShift: pairing.octaveShift ?? 0, goodWithin: GOOD, tuning: tuningOf(audio), ...(playing ? { playing } : {}) });
+  const vm = scanVerdicts({ heads, marks: pairing.marks, clicks, played, readings, a4, family, octaveShift: pairing.octaveShift ?? 0, goodWithin: GOOD, tuning: tuningOf(audio, DEFAULT_TUNING, estimate), ...(playing ? { playing } : {}) });
   return { vm, clickOf: (i) => clicks?.[i] ?? null };
 }
 
@@ -180,7 +181,7 @@ const ms = (t) => (Number.isFinite(t) ? Math.round(t * 1000) : null);
 export function cellOf(v, click) {
   if (v === undefined) return null;
   return [v?.kind ?? 'none', Number.isFinite(v?.cents) ? Math.round(v.cents * 100) / 100 : null, reasonOf(v ?? { kind: 'none' }, click),
-    ms(v?.sound?.start), ms(click?.start), click ? (click.estimated ? 1 : 0) : null, Number.isFinite(v?.sound?.midi) ? v.sound.midi : null];
+    ms(v?.sound?.start), ms(click?.start), click ? (click.estimated ? 1 : 0) : null, Number.isFinite(v?.sound?.midi) ? v.sound.midi : null, ...(v?.estimate ? [v.estimate] : [])];
 }
 
 // which detected head each printed head is: nearest within TAP staff spaces, one to one (tools/e2e-gaps.mjs `match`)
@@ -310,12 +311,12 @@ function runItem(job) {
     const heard = hear(take, sr, a4);
     for (const route of routes) {
       if (NOTATION[route]) {
-        const { vm, clickOf } = notationRoute(NOTATION[route], heard, score, audio, profile, a4, { jumpsA4: job.jumpsA4, gap: job.gap, listen: job.listen, tuning: job.tuning });
+        const { vm, clickOf } = notationRoute(NOTATION[route], heard, score, audio, profile, a4, { jumpsA4: job.jumpsA4, gap: job.gap, listen: job.listen, tuning: job.tuning, estimate: job.estimate });
         got[route].push(clean.map((r) => (vm.has(r.id) ? cellOf(vm.get(r.id), clickOf(r.id)) : null)));
       } else {
         mapsBy.forEach((m, k) => {
           const scan = m.routes;
-          const { vm, clickOf } = scanRoute(route, heard, scan[route].layout, audio, profile, a4);
+          const { vm, clickOf } = scanRoute(route, heard, scan[route].layout, audio, profile, a4, { estimate: job.estimate });
           got[keyOf(route, k)].push(clean.map((r, i) => { const di = scan[route].di[i]; return di === null || !vm.has(di) ? null : cellOf(vm.get(di), clickOf(di)); }));
         });
       }
@@ -521,7 +522,7 @@ function jobsOf() {
   const jobs = [];
   const base = {
     routes: flag('routes', DEFAULT_ROUTES.join(',')).split(','), rounds: Number(flag('rounds', 3)),
-    shifts: flag('shifts', '-30,-20,-12,-6,6,12,20,30').split(',').map(Number), cond: flag('cond', 'vector'), ramp: Number(flag('ramp', 0.01)), null: !has('no-null'), jumpsA4: has('jumps-a4'), window: flag('window', 'label'), gap: has('gap') ? JSON.parse(flag('gap')) : null, listen: flag('listen', PATH_LISTEN), tuning: flag('tuning', DEFAULT_TUNING),
+    shifts: flag('shifts', '-30,-20,-12,-6,6,12,20,30').split(',').map(Number), cond: flag('cond', 'vector'), ramp: Number(flag('ramp', 0.01)), null: !has('no-null'), jumpsA4: has('jumps-a4'), window: flag('window', 'label'), gap: has('gap') ? JSON.parse(flag('gap')) : null, listen: flag('listen', PATH_LISTEN), tuning: flag('tuning', DEFAULT_TUNING), estimate: flag('estimate', null),
   };
   if (!['label', 'slot'].includes(base.window)) throw new Error('--window: label or slot');
   for (const r of base.routes) if (!ALL_ROUTES.includes(r)) throw new Error(`--routes: one of ${ALL_ROUTES.join(', ')}`);

@@ -12,6 +12,7 @@
 
 import { midiToName } from '../analysis/note-utils.js';
 import { sayVerdict } from '../analysis/note-verdict.js';
+import { sayEstimate } from '../analysis/cents-estimate.js';
 
 const FINGER = 22;   // half of the 44 px target; a notehead on a phone is two millimetres across
 const MOUSE = 12;    // a pointer is exact, and the space between two notes should not be a third one
@@ -86,6 +87,9 @@ export function pillWords(verdict, { name = null, estimated = false } = {}) {
       if (!called) return `${NAME_UNREAD} · ${estimated ? PLACE_GUESS : 'not judged'}`;
       return `${called}? · ${estimated ? BOTH_GUESS : NAME_GUESS}`;
     }
+    // an estimate (cents-estimate.js, off by default) says its number and its +- in place of the reason; the reason stays in
+    // the ring's title and label
+    if (called && verdict.estimate) return `${lead} · ${sayEstimate(verdict.estimate, { short: true })}`;
     if (verdict.why === 'its place in the recording is a guess') return `${lead} · ${PLACE_GUESS}`;
     const why = called ? SHORT_WHY[verdict.why] ?? null : null;   // an unnamed note's reason would not fit the pill
     return `${lead} · not judged${why ? `, ${why}` : ''}`;
