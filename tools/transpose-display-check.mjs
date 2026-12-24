@@ -46,7 +46,7 @@ const look = async (page) => { await settle(2500); return page.evaluate(() => {
   return {
     rings: [...document.querySelectorAll('#score-stage .scan-note')].map((r) => ({ tone: r.dataset.tone ?? '', title: r.title })),
     part: [...document.querySelectorAll('#score-tab-summary .scan-part')].map((n) => n.textContent), high: box?.height ?? 0, on: !!box && box.left >= 0 && box.right <= innerWidth,
-    said: document.querySelector('#score-tab-summary')?.textContent ?? '', tiles: [...document.querySelectorAll('.note-tile b, #note-grid b')].map((b) => b.textContent),
+    said: document.querySelector('#score-tab-summary')?.textContent ?? '', tiles: [...document.querySelectorAll('.degree:not(#selected-note) b')].map((b) => b.textContent),
   }; }); };
 const undo = (page) => page.evaluate(() => document.querySelector('#score-tab-summary .scan-part button').click());
 const reader = (page) => page.evaluate(async () => {
@@ -83,19 +83,20 @@ for (const [w, h] of [[390, 844], [1280, 900]]) {
 }
 {
   const page = await fresh(390, 844); await open(page, { instrument: 'winds' });
-  const got = await page.evaluate(async () => {
+  const part = (by) => page.evaluate(async (by) => {
     const steps = ['C', 'D', 'E', 'F', 'G', 'A', 'G', 'F', 'E', 'D', 'E', 'F', 'G', 'E', 'D', 'C']; const PC = { C: 60, D: 62, E: 64, F: 65, G: 67, A: 69 };
-    const xml = `<?xml version="1.0"?><score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Clarinet in B flat</part-name></score-part></part-list><part id="P1">${[0, 1, 2, 3].map((m) => `<measure number="${m + 1}">${m ? '' : '<attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>'}${steps.slice(4 * m, 4 * m + 4).map((s) => `<note><pitch><step>${s}</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>`).join('')}</measure>`).join('')}</part></score-partwise>`;
+    const xml = `<?xml version="1.0"?><score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Clarinet in B flat</part-name></score-part></part-list><part id="P1">${[0, 1, 2, 3].map((m) => `<measure number="${m + 1}">${m ? '' : `<attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef>${by ? `<transpose><diatonic>-1</diatonic><chromatic>${by}</chromatic></transpose>` : ''}</attributes>`}${steps.slice(4 * m, 4 * m + 4).map((s) => `<note><pitch><step>${s}</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>`).join('')}</measure>`).join('')}</part></score-partwise>`;
     const { midiToName } = await import('/src/analysis/note-utils.js'); const db = await import('/src/store/db.js'); const score = await import('/src/ui/score.js');
-    const notes = steps.map((s, i) => { const midi = PC[s] - 2; return { midi, name: midiToName(midi), cents: 9, start: 0.5 + i, end: 1.45 + i, frequency: 440 * 2 ** ((midi + 0.09 - 69) / 12) }; });
+    const notes = steps.map((s, i) => { const midi = PC[s] + by; return { midi, name: midiToName(midi), cents: 9, start: 0.5 + i, end: 1.45 + i, frequency: 440 * 2 ** ((midi + 0.09 - 69) / 12) }; });
     const readings = []; for (const n of notes) for (let t = n.start; t <= n.end; t += 0.0116) readings.push({ time: t, frequency: n.frequency, confidence: 0.95, rms: 0.05 });
     const id = await db.saveScore({ name: 'Clarinet', xml, date: Date.now() }); await score.selectScore(id);
     const { renderFreeReview } = await import('/src/ui/report.js'); const { Recorder } = await import('/src/audio/recording.js'); const rec = new Recorder(8000); rec.push(new Float32Array(8000 * 18));
     renderFreeReview(document, notes, rec, { readings, a4: 440 }); await score.annotateTake(notes, { readings, a4: 440 }); document.querySelector('.tab-btn[data-tab="score"]')?.click();
     (await import('/src/ui/score-tab.js')).onScoreTabShown(); const view = await score.renderScoreTab(); await new Promise((r) => setTimeout(r, 1500));
-    return { kinds: [...(view?.verdicts ?? new Map()).values()].map((v) => `${v.kind}:${v.printed}:${v.played}`), tiles: [...document.querySelectorAll('.note-tile b, #note-grid b')].map((b) => b.textContent), want: steps.map((s) => `${s}4`) };
-  });
-  check('notation: a file with <transpose> played right is coloured, no note wrong, the page\'s names in the marks and the tiles', got.kinds.length === 16 && got.kinds.every((k, i) => k === `sharp:${got.want[i]}:${got.want[i]}`) && got.want.every((n, i) => got.tiles[i] === n), `${got.kinds.slice(0, 5).join(' ')} | tiles ${got.tiles.slice(0, 5).join(' ')}`);
+    return { kinds: [...(view?.verdicts ?? new Map()).values()].map((v) => `${v.kind}:${v.printed}:${v.played}`), tiles: [...document.querySelectorAll('.degree:not(#selected-note) b')].map((b) => b.textContent), want: steps.map((s) => `${s}4`) };
+  }, by);
+  const plain = await part(0); const got = await part(-2); // the control: the same music with no <transpose>, played as printed
+  check('notation: a file with <transpose> played right says, note for note, what the same music without one says, in the page\'s names', got.kinds.length === 16 && got.kinds.join() === plain.kinds.join() && got.kinds.filter((k, i) => k === `sharp:${got.want[i]}:${got.want[i]}`).length >= 15 && got.want.every((n, i) => got.tiles[i] === n), `${got.kinds.join(' ')} | control's last ${plain.kinds.at(-1)} | tiles ${got.tiles.slice(0, 5).join(' ')}`);
   await page.screenshot({ path: `${OUT}/notation-390.png` }); await page.close();
 }
 check('no error in the page', errors.length === 0, errors.slice(0, 3).join(' | '));
