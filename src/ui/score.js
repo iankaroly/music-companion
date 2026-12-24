@@ -11,7 +11,8 @@
 import { clickOptionsFor, scanClickOptionsForPages } from '../analysis/aligner-option.js';
 import { tuningFor } from '../analysis/tuning-option.js';
 import { MARK, clearPageVerdicts } from './page-verdicts.js';
-import { scanShortLines } from './scan-summary.js';
+import { scanShortLines, partLine, CONCERT_LINE } from './scan-summary.js';
+import { partUndone, setReadAtConcert } from '../analysis/transposition.js';
 import { parseScore } from '../analysis/musicxml.js';
 import { saying, why } from './why.js';
 import { readScoreFile } from '../analysis/mxl.js';
@@ -1357,6 +1358,7 @@ async function renderScanTab() {
       // reader that read these pages); null = the old estimate
       clickOptions: scanClickOptionsForPages(pending?.recording, payload.layout),
       tuning: tuningFor(pending?.recording),
+      scoreId: current.id,   // a part the player had read at the printed pitch stays so (transposition.js)
     });
   } catch (err) {
     view = null;
@@ -1463,6 +1465,8 @@ async function renderScanTab() {
     const drawn = page.querySelector('.scan-page canvas');
     if (drawn && !unread) {
       view = null;
+      // refused because the player said this is not their own part: said, with the way back
+      if (partUndone(current.id)) sayPart(CONCERT_LINE, 'Undo', false);
       return null;
     }
     const say = note ?? scanUnreadNote(payload);
@@ -1488,7 +1492,7 @@ async function renderScanTab() {
   // and the pitch reader hearing an instrument's second harmonic rather than
   // its first, which is ordinary on a flute. Nothing here can tell those apart,
   // so it says what happened and not whose fault it was.
-  if (pairing.octaveShift) {
+  if (pairing.octaveShift && !pairing.part) {
     const line = el('score-tab-summary');
     if (line) {
       const said = document.createElement('small');
@@ -1714,7 +1718,7 @@ async function renderScanTab() {
     const line = el('score-tab-summary');
     if (line) {
       const short = scanShortLines({
-        played: pairing.played, unmarked: pairing.unmarked, octaveShift: pairing.octaveShift, quiet: view.quiet, rhythm,
+        played: pairing.played, unmarked: pairing.unmarked, octaveShift: pairing.part ? 0 : pairing.octaveShift, quiet: view.quiet, rhythm,
       });
       const more = line.querySelector(':scope > details.scan-more');
       for (const text of short) {
@@ -1725,6 +1729,7 @@ async function renderScanTab() {
         else line.append(p);
       }
     }
+    if (pairing.part) sayPart(partLine(pairing.part), 'Undo', true);
   }
 
   follow(view.noteheadFor);
@@ -1733,6 +1738,33 @@ async function renderScanTab() {
   // came up with every note clickable and nothing to play them with.
   syncDockVisibility();
   return view;
+}
+
+// A PAGE READ AS THE PLAYER'S OWN PART (B flat, A, F, E flat: analysis/transposition.js) says so, with an Undo beside it: the take is
+// then paired at the printed pitch, for this score, until that is undone in turn.
+function sayPart(text, label, concert) {
+  const line = el('score-tab-summary');
+  if (!line) return;
+  const id = current.id;
+  const p = document.createElement('small');
+  p.className = 'scan-short scan-part';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'linkish';
+  button.textContent = label;
+  button.setAttribute('aria-label', concert ? `${label}: read this page at the pitch it is printed at` : `${label}: read this page as your own part`);
+  button.addEventListener('click', () => {
+    if (current?.id !== id) return;
+    setReadAtConcert(id, concert);
+    clearPageVerdicts();
+    view?.destroy?.();
+    view = null;
+    renderScoreTab();
+  });
+  p.append(`${text} `, button);
+  const more = line.querySelector(':scope > details.scan-more');
+  if (more) line.insertBefore(p, more);
+  else line.append(p);
 }
 
 // The details behind a scanned page's short lines: one disclosure, made on first use, at the end of the summary row.

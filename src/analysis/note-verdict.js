@@ -281,7 +281,10 @@ export function judgeNote({
   const printedName = Number.isFinite(printed) ? midiToName(printed) : null;
   if (!press?.sound || !Number.isFinite(press.sound.midi)) return { kind: 'none', tone: null, cents: null, printed: printedName, played: null, why: null };
   const { sound, sure } = press;
-  const played = midiToName(sound.midi);
+  // A part that is not printed at the pitch it sounds (transposition.js): the played note is named as the page would print it, and
+  // from here on what is asked is asked of the pitch that sounded. An octave is no such part: it keeps the names it had.
+  const part = Number.isFinite(printed) && (printed - intended) % 12 !== 0 ? printed - intended : 0;
+  const played = midiToName(sound.midi + part);
   const grey = (why, cents = null) => ({ kind: 'grey', tone: 'grey', cents, printed: printedName, played, why, sound });
   if (!Number.isFinite(printed) || !nameSure) return grey('the name on the page is a guess');
   const d = sound.midi - intended;
@@ -290,6 +293,7 @@ export function judgeNote({
     return { kind, tone: 'grey', cents: null, printed: printedName, played, why: null, sound };
   }
   const cents = centsFrom(sound, intended);
+  if (part) printed = intended;
   if (!sure) return grey('its place in the recording is a guess', cents);
   if (family === 'brass' && printed < GATE.lowBelow) return grey('low brass cannot be read to the cent', cents);
   const ms = 1000 * (sound.end - sound.start);

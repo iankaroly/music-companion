@@ -34,7 +34,7 @@ import { findStart } from '../analysis/scan-align.js';
 import { alignScore } from '../analysis/align-score.js';
 import { syncTake } from '../analysis/scan-sync.js';
 import { matchTake } from '../analysis/scan-match.js';
-import { pairingOptions } from '../analysis/aligner-option.js';
+import { scanPairingFor } from '../analysis/transposition.js';
 import { clicksSoon } from './scan-times.js';
 import { midiToName } from '../analysis/note-utils.js';
 import { stopWrittenPitch } from '../audio/written-pitch.js';
@@ -716,6 +716,7 @@ function pairByPath(heads, played, options) {
     rival: found.rival,
     need: found.need,
     octaveShift: found.octave,
+    ...(found.part ? { part: found.part } : {}), // the page is the player's own transposed part (scan-match.js matchMoved)
   };
   if (!found.accepted) {
     return {
@@ -933,10 +934,11 @@ function silentMarkers(layer, heads, indices) {
 // the page is a picture with rings on it, as it was.
 export async function showScanScore(container, {
   payload, layout, notes, play = null, readings = null, a4 = 440, family = null, clickOptions = null, tuning = null,
+  scoreId = null,
 } = {}) {
   const played = notes ?? [];
   const heads = headsOf(layout);
-  const pairing = pairNotes(heads, played, pairingOptions());
+  const pairing = pairNotes(heads, played, scanPairingFor(scoreId));
   // Which notehead sounded when, in recording seconds — see scan-sync.js. It
   // does not align anything: it joins the pairing that has just been made to
   // the seconds the segmenter measured, and it answers null wherever there is
@@ -1404,7 +1406,7 @@ export async function showScanScore(container, {
     if (tuning?.lazy) refineTuning(tuning, () => judgeRings(found), { alive: () => !gone });
     // …and the same verdicts to the review beside the page (report.js, pitch-chart.js), so its graph and close-up
     // colour each sound as the rings do. Only the review's page publishes: it is the one with a take to play.
-    if (play && verdicts.size) publishPageVerdicts(verdicts);
+    if (play && verdicts.size) publishPageVerdicts(verdicts, { written: pairing.part ? pairing.octaveShift : 0 });
   }
 
   // The line under the page that names the marks beside a ring: the page's own marks, the dashed ring, and the small

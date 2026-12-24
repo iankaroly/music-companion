@@ -25,3 +25,8 @@ export function scanShortLines({ played = 0, unmarked = 0, octaveShift = 0, quie
   }
   return lines;
 }
+
+/** The words over a page read as the player's own transposed part (analysis/transposition.js; the Undo stands beside them). */
+export const partLine = (part) => `Read as a part in ${part.name}.`;
+/** …and over the same page once that was undone. */
+export const CONCERT_LINE = 'Read at the printed pitch: this take does not match it.';
