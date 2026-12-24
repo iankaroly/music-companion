@@ -94,11 +94,27 @@ async function show({ width, height, dark, on }) {
       await page.screenshot({ path: file.replace('-on.png', '-press.png') });
     }
   }
+  if (on) {
+    // the full-screen reader: the same estimates, and none of a hidden page's rings left in its corner
+    const opened = await page.evaluate(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === '⤢'); b?.click(); return !!b; });
+    await wait(3000);
+    await page.evaluate(async () => {
+      document.querySelector('#reader-menu-btn')?.click(); await new Promise((r) => setTimeout(r, 500));
+      [...document.querySelectorAll('#reader-menu .reader-menu-row')].find((n) => /Show what you played/.test(n.textContent))?.click(); await new Promise((r) => setTimeout(r, 300));
+      const menu = document.querySelector('#reader-menu'); if (menu && !menu.hidden) document.querySelector('#reader-menu-btn')?.click();
+    });
+    await wait(8000);
+    const seen = await page.evaluate(() => [...document.querySelectorAll('#reader .osmd-page')].map((h) => ({ shown: h.getClientRects().length > 0, rings: [...h.querySelectorAll('.score-mark.about')].map((r) => [parseFloat(r.style.left), parseFloat(r.style.top)]) })));
+    await page.screenshot({ path: file.replace('-on.png', '-reader.png') });
+    const all = seen.flatMap((h) => h.rings);
+    if (xml) check(`${name} ${width} ${dark ? 'dark' : 'light'}: the reader's pages carry the review's rings, none in a corner`, opened && all.length === got.abouts && seen.length >= Number(flag('pages', '1')) && !all.some(([x, y]) => x < 12 && y < 12), `${JSON.stringify(seen.map((h) => [h.shown, h.rings.length]))} against ${got.abouts}`);
+  }
   await context.close();
   return got;
 }
 const count = (rows, key) => rows.reduce((o, r) => { const k = r[key] || '-'; o[k] = (o[k] ?? 0) + 1; return o; }, {});
-for (const [width, height] of [[390, 844], [1280, 900]]) for (const dark of [false, true]) {
+const sizes = flag('size') ? [flag('size').split('x').map(Number)] : [[390, 844], [1280, 900]];
+for (const [width, height] of sizes) for (const dark of flag('light') ? [false] : [false, true]) {
   const off = await show({ width, height, dark, on: false }); const on = await show({ width, height, dark, on: true });
   const at = `${name} ${width} ${dark ? 'dark' : 'light'}`;
   const strict = (g) => JSON.stringify(g.rows.map((r) => [r.tone, r.cents ?? null, r.at ?? null, r.border]));
