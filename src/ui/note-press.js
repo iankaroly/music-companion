@@ -303,7 +303,7 @@ export function sayAt(host, text, x, y, { width = host.clientWidth, clear = null
 }
 
 // the longest a "working" pill stays with no answer
-const BUSY_HOLD_MS = 20000;
+export const BUSY_HOLD_MS = 20000;
 
 /**
  * The answer has come (or failed): a pill still saying it is working goes now, so a press that then has nothing to say

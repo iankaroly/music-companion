@@ -123,6 +123,9 @@ export const PAIRINGS = Object.freeze({
   // fragmentJump 25 since wave 6 (wave 5 tempo's option, flipped by the slow track as part of the rule above; alone it was
   // +0.83 on the slow pool, no row worse, refusal unchanged: ~/data/sync-bench/wave5/tempo/REPORT.md)
   'path+scraps': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25 }),
+  // ... and a take times a page of any size a phone can hold, not only what is traced in one table (scan-match.js `long`; asked
+  // in a worker, ui/pair-soon.js). A piece under that size is paired exactly as by 'path+scraps'.
+  'path+scraps+long': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25, long: true }),
 });
 const pairingKnown = (id) => (Object.hasOwn(PAIRINGS, id) ? id : DEFAULT_PAIRING);
 
@@ -285,10 +288,11 @@ export function saveScanAligner(id, storage = globalThis.localStorage) {
 // the recording cannot be read back. The caller adds `heard` (the take's notes: the path with jumps listens with them).
 // One read of the recording per take and choice, so the review and the reader ask the one question (ui/scan-times.js
 // knows a take by its samples).
-// THE SLOW-TAKE CHOICE ALSO GIVES THE AUDIO PATH ITS ROOM (tempo track): with the pairing 'path+scraps' the gaps between
+// THE SLOW-TAKE CHOICE ALSO GIVES THE AUDIO PATH ITS ROOM (tempo track): with the pairing 'path+scraps' (or '+long') the gaps between
 // a take's sure notes may move as far as `bandBeats` of the take's own beats, not only a flat 3 s (gap-path.js), in the
 // hybrid and in the path with jumps alike. Any other pairing: the options exactly as before.
-export const SCAN_GAP_BY_PAIRING = Object.freeze({ 'path+scraps': Object.freeze({ bandBeats: 8 }) }); // 8 over 4: x0.5 photo hybrid 69.8 vs 68.4, plain within 0.3
+const SLOW_GAP = Object.freeze({ bandBeats: 8 }); // 8 over 4: x0.5 photo hybrid 69.8 vs 68.4, plain within 0.3
+export const SCAN_GAP_BY_PAIRING = Object.freeze({ 'path+scraps': SLOW_GAP, 'path+scraps+long': SLOW_GAP });
 function withGap(chosen, gap) {
   if (!gap) return { ...chosen };
   const out = chosen.aligner === 'jumps'

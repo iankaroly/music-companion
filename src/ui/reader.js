@@ -32,7 +32,8 @@ import { saying } from './why.js';
 import { followPlayback, playTakeFrom, takeIsPlaying, toggleTakePlayback } from './report.js';
 import { openPaper, keepSpare, dropSpares } from './paper.js';
 import { bandsOfPage } from './bands.js';
-import { headsOf, pairNotes } from './scan-view.js';
+import { headsOf, pairSoon } from './scan-view.js';
+import { retryAhead, stopAhead } from './pair-soon.js';
 import { pairingOptions } from '../analysis/aligner-option.js';
 import { parseScore } from '../analysis/musicxml.js';
 import { midiToName } from '../analysis/note-utils.js';
@@ -40,7 +41,7 @@ import { syncTake } from '../analysis/scan-sync.js';
 import { clicksSoon } from './scan-times.js';
 import { warmAudio } from '../audio/context.js';
 import {
-  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, oncePerHead, sayAt, settleSay,
+  BUSY_HOLD_MS, FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, oncePerHead, sayAt, settleSay,
 } from './note-press.js';
 import {
   headPressed, ownsX, ringStamp, sameScreen, saysSo, sliceShowing, takesTheTap, turnFor,
@@ -5628,6 +5629,7 @@ function showTake(state) {
   button.classList.toggle('recording', !!state.recording);
   // Read before the button is placed: which bar it belongs in depends on it.
   takingNow = !!state.recording;
+  if (scanPair?.stopped && !state.recording && !state.busy) { scanPair = null; dropDryInk(); redraw(); }
   // A VIEW, AND NOTHING ELSE. This used to pin the chrome open for the length
   // of a take (`root.classList.toggle('taking', …)` and `setChrome(true)`), and
   // it ran on every publish of the take clock — four times a second — so
@@ -7654,7 +7656,27 @@ function buildScanPairing(raw) {
     return noPairing('Nothing in that take could be given a pitch, so there is nothing'
       + ' to mark onto the page.', heads, played);
   }
-  const pairing = pairNotes(heads, played, pairingOptions());
+  const { pairing, soon, failed } = pairSoon(heads, played, pairingOptions(), 'reader');
+  if (soon) {
+    // No rings yet, and a press says the notes are being found: it is answered when they are.
+    const state = { ...noPairing(pairing.why, heads, played), clicksAsked: true };
+    soon.then((how) => {
+      if (scanPair !== state) return;
+      // a take is being recorded, from here or anywhere: not asked again until that is over (showTake) or a press wants it
+      if (how === 'stopped') { state.stopped = true; return; }
+      scanPair = null;
+      const found = scanPairing();
+      // a press is answered while its 'Finding the notes…' is still up, not out of the blue minutes later
+      found.wanted = performance.now() - (state.wantedAt ?? 0) < BUSY_HOLD_MS ? state.wanted ?? null : null;
+      if (Number.isInteger(found.wanted)) {
+        if (found.failed) findingFailed(found); else clicksSoonOf(found);
+      }
+      dropDryInk();
+      redraw();
+    });
+    return state;
+  }
+  if (failed) return { ...noPairing('Your notes could not be found on these pages.', heads, played), clicksAsked: true, failed: true };
   const bridge = syncTake({ heads, played, pairing });
   // RULE 3. pairNotes refuses when findStart cannot say where the take begins,
   // and the refusal is CARRIED rather than repaired: falling back to counting
@@ -7910,11 +7932,16 @@ function clicksSoonOf(state) {
     state.clicksAsked = false;
     if (scanPair === state || !scanPair) settleSay(root);
     if (scanPair !== state) return;
-    const head = Number.isInteger(state.wanted) ? state.heads[state.wanted] : null;
-    const place = head ? pageToScreen(head.page, head.x, head.y, head) : null;
-    if (place) sayAt(root, FIND_FAILED, place.x, place.y, { clear: paperClear(state, head, place) });
-    state.wanted = null;
+    findingFailed(state);
   });
+}
+
+// The press that was waiting is told so.
+function findingFailed(state) {
+  const head = Number.isInteger(state.wanted) ? state.heads[state.wanted] : null;
+  const place = head ? pageToScreen(head.page, head.x, head.y, head) : null;
+  if (place) sayAt(root, FIND_FAILED, place.x, place.y, { clear: paperClear(state, head, place) });
+  state.wanted = null;
 }
 
 // --- pressing a note on a scanned page -----------------------------------------
@@ -7951,7 +7978,8 @@ function noteUnder(e) {
 }
 
 function pressHead(at) {
-  const state = scanPairing();
+  let state = scanPairing();
+  if (state.failed || state.stopped) { retryAhead(); scanPair = null; state = scanPairing(); } // a press asks again
   const head = state.heads[at];
   const place = head ? pageToScreen(head.page, head.x, head.y, head) : null;
   if (!place) return;
@@ -7959,6 +7987,7 @@ function pressHead(at) {
     // The sound has to be unlocked by the finger, and the finger is here now.
     warmAudio();
     state.wanted = at;
+    state.wantedAt = performance.now();
     clicksSoonOf(state);
     sayAt(root, FINDING, place.x, place.y, { clear: paperClear(state, head, place), busy: true });
     return;
@@ -8270,6 +8299,7 @@ export async function openReader(row, {
   strokes = (await loadAnnotations(row.id).catch(() => []))
     .map((stroke) => ({ ...stroke, points: stroke.points.map(onPaperNow) }));
   dropDryInk();     // a different piece, with different marks on it
+  stopAhead('reader');
   scanPair = null;
   scanPairFrom = null;
   history = [];
@@ -8473,6 +8503,7 @@ export function close(opts = null) {
   wantedPage = 0;
   turnWay = 1;
   turning = 0;
+  stopAhead('reader');
   scanPair = null;
   scanPairFrom = null;
   dry = null;

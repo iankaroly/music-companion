@@ -41,7 +41,10 @@ export const MATCH = Object.freeze({
   apart: true,                                        // the take's pieces shuffled so that no two follow each other as played
   keyTest: true,                                      // refused where the take moved (not by octaves) fits the page as read better
   whole: 0.6,                                         // the share of the most any page could say, that is believed as it stands
-  maxCells: 80e6,                                    // above this the path is not traced: the caller keeps its old answer
+  maxCells: 80e6,                                    // above this the path is not traced in one table: refused by the caller's old
+                                                      // answer or, with `long`, traced a stretch of the take at a time (bestPath)
+  long: false,                                        // OFF. A take times a page over `maxCells` is judged and placed like any other ...
+  longCells: 3e9, longBytes: 120e6,                   // ... up to this many cells, and this much memory for the path
   fragment: null,                                     // OFF. A share (0.5): a sound shorter than this share of the take's own
                                                       // note length (`ownLength`) costs that much less to leave out (tempo track)
   fragmentPick: false,                                // true / 'passes': the path with `fragment` is a second opinion, taken only
@@ -68,7 +71,7 @@ const KEY_TRIES = 4;
 const LOW = -1e9;
 
 // What each head could be: as the page read it, then in each clef.
-function readings(heads, clefs) {
+export function readings(heads, clefs) {
   const size = heads.length;
   const alts = [Int16Array.from(heads, (h) => h.midi ?? h.matchMidi ?? NONE)];
   for (const clef of clefs) {
@@ -81,9 +84,28 @@ function readings(heads, clefs) {
 // traceback codes
 const STEP = 1; const SWITCH = 2; const INSERT = 3; const SKIP = 4; const JUMP = 5; const BEGIN = 6; const FOUND = 7; const BACK = 8;
 
+// A LONG PIECE. The table the path is read back from is a byte a cell: 80 MB at `maxCells`, a gigabyte for a long movement
+// against a whole book. Over `maxCells` it is not kept. The take is walked once keeping only the rows at every `block`th note,
+// and the path is read back from the end one block at a time, each walked again from its rows with a table that size: the same
+// path to the last note, for one more walk (there are some 14 to 30 in all) and memory that grows as the root of the take.
+function longPlan(n, S, C) {
+  const rows = (S + 1) * (8 * (C + 2) + 1); const wide = S * (C + 1);
+  const block = Math.min(n, Math.max(1, Math.ceil(Math.sqrt((n * rows) / wide))));
+  return { block, bytes: Math.ceil(n / block) * rows + block * wide };
+}
+
+// Is a take of `notes` sounds against `heads` heads over what is traced in one table (`matchTake` then takes long: ask it off
+// the main thread, ui/pair-soon.js), and can it be asked at all?
+export function sizeOfMatch(heads, notes, options = {}) {
+  const o = { ...MATCH, ...options }; const cells = notes * heads * (o.clefs.length + 2); const over = cells > o.maxCells;
+  return { cells, over, asked: !over || (!!o.long && cells <= o.longCells && longPlan(notes, heads, o.clefs.length + 1).bytes <= o.longBytes) };
+}
+
 // The best path of pitches `P` through `page` (from `readings`). Returns { bits } or, traced, { bits, segs }: the
 // stretches between jumps in the order played, each a list of { j: played, i: head, c: clef state, d: semitones off }.
-function bestPath({ size: S, alts, fresh }, P, o, trace = false, weight = null) {
+export function bestPath(page, P, o, trace = false, weight = null) {
+  if (!trace) return { bits: pathBits(page, P, o, weight, page.room ?? undefined) };
+  const { size: S, alts, fresh } = page;
   const C = alts.length; const n = P.length; const wide = S * (C + 1);
   const count = new Float64Array(256);
   for (const p of P) count[p] += 1;
@@ -95,15 +117,16 @@ function bestPath({ size: S, alts, fresh }, P, o, trace = false, weight = null) 
   let topLane = new Uint8Array(S + 1); let topLaneNow = new Uint8Array(S + 1);
   let gap = new Float64Array(S + 1).fill(LOW); let gapNow = new Float64Array(S + 1).fill(LOW);
   let away = 0; // the best that can be had by this note with no head held
-  const codes = trace ? new Uint8Array(n * wide) : null; // code | lane << 4
+  const block = n * wide > o.maxCells ? longPlan(n, S, C).block : n; // the notes the table holds at once: all of them, but for a long piece
+  let codes = null; let base = 0; // code | lane << 4, of the notes from `base` on
   // GOING BACK A LITTLE: a player practising a phrase goes back to its start, again and again. That is a smaller step than a
   // jump anywhere on the page: at most `backWithin` heads back, for `back` bits on top of choosing which of them.
   const back = Number.isFinite(o.back) ? o.back + Math.log2(o.backWithin) : null;
   const behind = back === null ? null : new Float64Array(S + 1); const behindAt = back === null ? null : new Int32Array(S + 1);
   const queue = back === null ? null : new Int32Array(S + 1);
-  const from = trace && back !== null ? new Map() : null; // where a step back came from, by cell
-  const left = trace ? new Int32Array(n + 1).fill(-1) : null; // where `away` was last improved
-  for (let j = 0; j < n; j++) {
+  const from = back !== null ? new Map() : null; // where a step back came from, by cell
+  const left = new Int32Array(n + 1).fill(-1); // where `away` was last improved
+  const walk = (first, end) => { for (let j = first; j < end; j++) {
     const p = P[j]; const f = often(p);
     const exact = Math.log2(o.exact / f); const near = Math.max(other, Math.log2(o.near / f)); const octave = Math.max(other, Math.log2(o.octave / f));
     const enter = Math.max(away - jump, 0); const enterCode = away - jump >= 0 ? JUMP : BEGIN;
@@ -138,8 +161,8 @@ function bestPath({ size: S, alts, fresh }, P, o, trace = false, weight = null) 
         if (v > topNow[i]) { topNow[i] = v; topLaneNow[i] = c; }
         if (v > best) { best = v; bestAt = (i - 1) * (C + 1) + c; }
         if (codes) {
-          codes[j * wide + (i - 1) * (C + 1) + c] = code | (lane << 4);
-          if (code === BACK) from.set(j * wide + (i - 1) * (C + 1) + c, (behindAt[i] - 1) * (C + 1) + topLane[behindAt[i]]);
+          codes[(j - base) * wide + (i - 1) * (C + 1) + c] = code | (lane << 4);
+          if (code === BACK) from.set((j - base) * wide + (i - 1) * (C + 1) + c, (behindAt[i] - 1) * (C + 1) + topLane[behindAt[i]]);
         }
       }
     }
@@ -149,12 +172,27 @@ function bestPath({ size: S, alts, fresh }, P, o, trace = false, weight = null) 
       const stay = gap[i] - o.gapNote; if (stay > v) { v = stay; code = INSERT; }
       const on = gapNow[i - 1] - o.gapHead; if (on > v) { v = on; code = SKIP; }
       gapNow[i] = v;
-      if (codes) codes[j * wide + (i - 1) * (C + 1) + C] = code | (topLaneNow[i] << 4);
+      if (codes) codes[(j - base) * wide + (i - 1) * (C + 1) + C] = code | (topLaneNow[i] << 4);
     }
-    if (best > away) { away = best; if (left) left[j + 1] = bestAt; }
+    if (best > away) { away = best; left[j + 1] = bestAt; }
     [was, now] = [now, was]; [top, topNow] = [topNow, top]; [topLane, topLaneNow] = [topLaneNow, topLane]; [gap, gapNow] = [gapNow, gap];
+  } };
+  const kept = []; // the rows before every block's first note
+  if (block >= n) { codes = new Uint8Array(n * wide); walk(0, n); } else {
+    for (let first = 0; first < n; first += block) {
+      kept.push({ was: was.map((a) => a.slice()), top: top.slice(), topLane: topLane.slice(), gap: gap.slice(), away });
+      walk(first, Math.min(n, first + block));
+    }
+    codes = new Uint8Array(block * wide); base = n; // no block in the table yet
   }
-  if (!trace) return { bits: away };
+  const bits = away;
+  const hold = (note) => { // the table of the block `note` is in
+    if (note >= base) return;
+    base = Math.floor(note / block) * block; from?.clear();
+    const rows = kept[base / block]; kept.length = base / block; // the path only goes back: the later rows are done with
+    ({ was, top, topLane, gap, away } = rows);
+    walk(base, Math.min(n, base + block));
+  };
   const segs = []; let seg = null; let free = true; let at = -1; let j = n;
   while (j > 0) {
     if (free) {
@@ -162,8 +200,9 @@ function bestPath({ size: S, alts, fresh }, P, o, trace = false, weight = null) 
       at = left[j]; free = false; seg = []; segs.push(seg);
       continue;
     }
+    hold(j - 1);
     const i = Math.floor(at / (C + 1)); const c = at % (C + 1);
-    const cell = (j - 1) * wide + at; const packed = codes[cell]; const code = packed & 15; const lane = packed >> 4;
+    const cell = (j - 1 - base) * wide + at; const packed = codes[cell]; const code = packed & 15; const lane = packed >> 4;
     if (c === C) { // the lost thread
       if (code === STEP) at = i * (C + 1) + lane; else if (code === INSERT) j -= 1; else at -= C + 1;
       continue;
@@ -177,7 +216,104 @@ function bestPath({ size: S, alts, fresh }, P, o, trace = false, weight = null) 
     if (code === BACK) { at = from.get(cell); seg = []; segs.push(seg); continue; }
     at = (i - 1) * (C + 1) + (code === FOUND ? C : lane);
   }
-  return { bits: away, segs: segs.reverse().map((s) => s.reverse()) };
+  return { bits, segs: segs.reverse().map((s) => s.reverse()) };
+}
+
+// WHAT `bestPath` SAYS, WITHOUT THE PATH: its bits and nothing else, which is what the refusal asks some 14 to 30 times a take.
+// The same model and, to the last bit, the same number (test: 'the bits alone are the bits of the path'), about three times as
+// fast: no codes; what a head's lanes share (the thread, the step back, a jump) is worked out once a head and not once a lane;
+// the best of several sums with one addend is the sum of the best, which rounding cannot change (rounding keeps order); a
+// played pitch's price is looked up; and a lane is walked only where its clef gives the head another pitch.
+const windowOf = (o) => (Number.isFinite(o.back) ? Math.max(1, Math.floor(o.backWithin)) : 0);
+const NEVER = -1e12; // added to what a head may not do: far under LOW, and added as 0 elsewhere, so no loop has to ask
+// The rows a walk needs, for walks of the same page to share (some thirty of them), and the page as the loops read it: each
+// lane's pitches as places in a price list (0: no pitch), and NEVER where a lane has none
+function roomFor({ size: S, alts }, o) {
+  let low = Infinity; let high = -Infinity;
+  for (const a of alts) for (const h of a) if (h !== NONE) { if (h < low) low = h; if (h > high) high = h; }
+  const W = windowOf(o); const rows = (k, more = 0) => Array.from({ length: k }, () => new Float64Array(S + 1 + more));
+  return {
+    low, wide: Math.max(1, high - low + 2), was: rows(alts.length), now: rows(alts.length), rows: [...rows(7), ...rows(2, 2 * W)],
+    want: alts.map((a) => Uint16Array.from({ length: S + 1 }, (_, i) => (i === 0 || a[i - 1] === NONE ? 0 : a[i - 1] - low + 1))),
+    unread: Float64Array.from({ length: S + 1 }, (_, i) => (i > 0 && alts[0][i - 1] === NONE ? NEVER : 0)),
+    // the page as read has every head, priced or not; another clef only those it can price
+    pass: alts.map((a, c) => Float64Array.from({ length: S + 1 }, (_, i) => (c && i > 0 && a[i - 1] === NONE ? -NEVER : o.skip))),
+  };
+}
+export function pathBits({ size: S, alts, fresh }, P, o, weight = null, room = roomFor({ size: S, alts }, o)) {
+  const C = alts.length; const n = P.length;
+  const count = new Float64Array(256);
+  for (const p of P) count[p] += 1;
+  const jump = Math.log2(S) + o.jump; const other = Math.log2(o.other);
+  const { low, wide, rows, want, unread, pass } = room; let { was, now } = room;
+  const prices = new Map(); // of a played pitch, by the printed one's place
+  const priceOf = (p) => {
+    let t = prices.get(p);
+    if (!t) {
+      const f = (count[p] + 0.5) / (n + 20);
+      const exact = Math.log2(o.exact / f); const near = Math.max(other, Math.log2(o.near / f)); const octave = Math.max(other, Math.log2(o.octave / f));
+      t = new Float64Array(wide); t[0] = NEVER;
+      for (let k = 1; k < wide; k++) { const d = Math.abs(p - low - k + 1); t[k] = d === 0 ? exact : d === 1 ? near : d === 12 ? octave : other; }
+      t = [Float64Array.from(t, (x, k) => (k ? x : o.blind)), t]; // a head without a pitch: in the page as read, in another clef
+      prices.set(p, t);
+    }
+    return t;
+  };
+  for (const a of [...was, ...now, ...rows]) a.fill(LOW);
+  let [top, topNow, gap, gapNow] = rows; const [, , , , turned, open, openRead, begins, ends] = rows;
+  const turn = Float64Array.from(fresh, (f) => (f ? o.clefNew : o.clefIn));
+  const back = Number.isFinite(o.back) ? o.back + Math.log2(o.backWithin) : null; const W = windowOf(o);
+  let away = 0;
+  for (let j = 0; j < n; j++) {
+    const share = weight ? weight[j] : 1; const again = o.again * share; const insert = o.insert * share;
+    comeBack(S, W, back, top, begins, ends, open);
+    comeTo(S, Math.max(away - jump, 0), top, gap, turn, unread, turned, open, openRead);
+    topNow.fill(LOW);
+    const price = priceOf(P[j]); const at = P[j] >= low ? P[j] - low + 1 : -1;
+    for (let c = 0; c < C; c++) laneOver(S, was[c], now[c], want[c], pass[c], LOW, price[c ? 1 : 0], at, turned, c ? open : openRead, topNow, c ? o.clefNew : 0, again, insert);
+    const best = threadLost(S, topNow, gap, gapNow, o.gapOpen, o.gapNote, o.gapHead);
+    if (best > away) away = best;
+    [was, now] = [now, was]; [top, topNow] = [topNow, top]; [gap, gapNow] = [gapNow, gap];
+  }
+  return away;
+}
+// Its loops, each a function of its own so that the browser compiles them as such.
+// open[i]: a step back to head i from the best of the next W heads. The heads cut into pieces W long, any such window is the
+// end of one piece (`ends`) and the beginning of the next (`begins`)
+function comeBack(S, W, back, top, begins, ends, open) {
+  if (back === null) { open.fill(LOW); return; }
+  let m = LOW;
+  for (let i = 1, k = 0; i <= S; i++) { m = k === 0 ? top[i] : Math.max(m, top[i]); begins[i] = m; k = k === W - 1 ? 0 : k + 1; }
+  const last = Math.ceil(S / W) * W; for (let i = S + 1; i <= S + W; i++) begins[i] = i <= last ? m : LOW; // no heads past the last
+  m = LOW;
+  for (let i = S, k = S % W; i >= 1; i--) { m = k === 0 ? top[i] : Math.max(m, top[i]); ends[i] = m; k = k === 0 ? W - 1 : k - 1; }
+  for (let i = 1; i <= S; i++) open[i] = Math.max(ends[i + 1], begins[i + W]) - back;
+}
+// ... or a jump there (`enter`), or the thread found again: all of `open`; `openRead` the same for the page as read, where a
+// head nobody could price may only be come to by the thread. `turned`: from another lane at the head before.
+function comeTo(S, enter, top, gap, turn, unread, turned, open, openRead) {
+  for (let i = 1; i <= S; i++) {
+    const g = gap[i - 1]; const f = Math.max(enter, open[i]);
+    turned[i] = top[i - 1] - turn[i - 1]; open[i] = Math.max(f, g); openRead[i] = Math.max(f + unread[i], g);
+  }
+}
+// `price` and `pass` (what leaving head i out costs) shut a head this clef does not have; its value is then `floor`
+function laneOver(S, a, b, want, pass, floor, price, at, turned, open, topNow, clef, again, insert) {
+  let v = b[0]; let before = a[0];
+  for (let i = 1; i <= S; i++) {
+    const h = want[i]; const s = price[h]; const here = a[i];
+    const come = Math.max(Math.max(Math.max(before, turned[i]) + s, open[i] + s - clef), here - (h === at ? again : insert));
+    v = Math.max(Math.max(come, floor), v - pass[i]);
+    before = here; b[i] = v; topNow[i] = Math.max(topNow[i], v);
+  }
+}
+function threadLost(S, topNow, gap, gapNow, gapOpen, gapNote, gapHead) { // returns the best of the row
+  let v = LOW; let best = LOW;
+  for (let i = 1; i <= S; i++) {
+    const t = topNow[i]; best = Math.max(best, t);
+    v = Math.max(Math.max(t - gapOpen, gap[i] - gapNote), v - gapHead); gapNow[i] = v;
+  }
+  return best;
 }
 
 // Takes made of these notes that are not this music. The shuffles are the same every time.
@@ -324,8 +460,8 @@ function matchWhole(heads, played, options) {
   if (all.length < 2 || line.length < 4) return null;
   const page = readings(all, o.clefs);
   if (page.alts.every((a) => a.every((m) => m === NONE))) return null;
-  if (line.length * all.length * (o.clefs.length + 2) > o.maxCells) return null;
-  const proof = { ...o, jump: o.proofJump };
+  if (!sizeOfMatch(all.length, line.length, o).asked) return null;
+  const proof = { ...o, jump: o.proofJump }; page.room = roomFor(page, proof);
   const clamp = (m) => Math.max(0, Math.min(255, Math.round(m)));
   const P0 = line.map(({ note }) => clamp(note.midi));
   const W = fragmentWeights(line.map(({ note }) => note), o.fragment);
@@ -359,7 +495,7 @@ function matchWhole(heads, played, options) {
   // The moves asked are those up to three octaves either way, not a whole number of octaves, that bring the most of the
   // take's pitches onto pitches the page prints (counted as two lists of pitches, without order): the best KEY_TRIES.
   if (o.keyTest) {
-    const asRead = { ...page, alts: page.alts.slice(0, 1) };
+    const asRead = { ...page, alts: page.alts.slice(0, 1), room: null }; asRead.room = roomFor(asRead, proof);
     const printed = new Float64Array(256); for (const m of page.alts[0]) if (m !== NONE) printed[m] += 1;
     const tries = [];
     for (let by = -36; by <= 36; by++) {
@@ -380,6 +516,7 @@ function matchWhole(heads, played, options) {
   // few heads long where a figure comes round again (2220 raster: right note 59.7 -> 50.7), and a phrase practised
   // over and over earns a jump anyway once it is believed.
   const placed = { ...o, back: o.backPlaced && o.repeats !== false ? o.back : null };
+  page.room = null; // the path wants the memory
   const { segs } = bestPath(page, P, o.repeats === false ? { ...placed, jump: 1e9 } : placed, true, W);
   // A TAKE IN ANOTHER KEY IS THE SAME MUSIC READ IN ANOTHER CLEF: a fifth up from a bass stave is that stave in tenor
   // clef. So the path may correct the reader here and there and may not overrule it on most of the page. Where the page

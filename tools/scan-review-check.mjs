@@ -41,6 +41,8 @@ page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 // a grey ring's words (the estimate, then the same reason).
 if (process.env.ESTIMATES) await page.evaluateOnNewDocument((v) => localStorage.setItem('tuning-estimates', v), process.env.ESTIMATES);
 if (process.env.SCAN_ALIGNER) await page.evaluateOnNewDocument((v) => localStorage.setItem('scan-aligner', v), process.env.SCAN_ALIGNER);
+// PAIRING=path+scraps+long: the same check with another stored pairing.
+if (process.env.PAIRING) await page.evaluateOnNewDocument((v) => localStorage.setItem('pairing', v), process.env.PAIRING);
 // …and every question the press times are asked (ui/scan-times.js, a worker per take) is written down: which aligner it
 // asked and whether the audio went with it. The last check below holds every take with a pairing to the option.
 await page.evaluateOnNewDocument(() => {
