@@ -9,7 +9,7 @@ set -euo pipefail
 W=$(cd "$1" && pwd); NAME=$2; STORE=${3:-}; STORE=${STORE:-"{}"}; EXTRA=${4:-}; HERE=$(cd "$(dirname "$0")" && pwd); G=$HOME/data/sync-bench/wave9/generalise; J=${JOBS:-4}
 [ -d "$W/node_modules" ] || { echo "$W has no node_modules (link the one w5-main uses)"; exit 2; }
 if [ "${DEV:-}" = 1 ]; then S=(--split dev); OUT=$G/out/$NAME; else S=(--split check --unseal); OUT=$G/check/$NAME; fi
-mkdir -p "$OUT" "$G/check"
+mkdir -p "$OUT" "$G/check"; python3 -I "$HERE/split.py" --verify
 echo "$(date '+%F %T') $NAME ${S[*]} ${ONLY:-all} $W $(git -C "$W" rev-parse --short HEAD)$(git -C "$W" diff --quiet HEAD -- src public || echo +dirty) store $STORE extra ${EXTRA:-none}" >> "$G/check/RUNS.log"
 python3 "$HOME/.local/share/usage-guard/heavy.py" "$J" -- node "$HERE/e2e.mjs" all --root "$W" "${S[@]}" --store "$STORE" ${EXTRA:+--extra "$EXTRA"} --jobs "$J" --tabs "${TABS:-3}" --port "${PORT:-5310}" --out "$OUT" ${ONLY:+--only "$ONLY"} > "$OUT/run.log" 2>&1 || { tail -20 "$OUT/run.log"; exit 1; }
 cat "$OUT/TABLE.md"

@@ -1,8 +1,19 @@
 # THE SPLIT, made once and before any page was read: works of each set in the order of sha256(work), alternately dev and check, dev first.
 #   python3 -I tools/gen/split.py       writes DATA/split.json and DATA/../SPLIT.md; refuses to run a second time (--again to redo by hand)
+#   ... --seal | --verify               the hash of everything the check half is made of
 import json, os, sys, hashlib, datetime
 from collections import Counter
 DATA = os.environ.get('GEN_DATA', os.path.expanduser('~/data/sync-bench/wave9/generalise/data')); F = f'{DATA}/split.json'
+def digest():
+    # what the check half is made of: the split, the takes, and every page file and label file a check take is judged by
+    h = hashlib.sha256(); J = json.load(open(F)); I = [i for i in json.load(open(f'{DATA}/items.json'))['items'] if J['works'][i['work']] == 'check']
+    fs = sorted({f'{DATA}/pages/{e}{x}' for i in I for e in i['engravings'].values() for x in ('.json', '.pdf', '-raster.pdf')} | {i['bench'] for i in I})
+    h.update(json.dumps([J['works'], I], sort_keys=True).encode())
+    for f in fs:
+        if os.path.exists(f): h.update(os.path.basename(f).encode()); h.update(open(f, 'rb').read())
+    return f'{h.hexdigest()} {len(I)} takes {len(fs)} files'
+if '--seal' in sys.argv: d = digest(); open(f'{DATA}/SEAL', 'w').write(d + '\n'); open(f'{DATA}/../SPLIT.md', 'a').write(f'\nSEAL of the check half (tools/gen/split.py --seal; run-check.sh verifies it): `{d}`\n'); print(d); sys.exit()
+if '--verify' in sys.argv: sys.exit(0 if digest() == open(f'{DATA}/SEAL').read().strip() else 'the check half is NOT what was sealed')
 if os.path.exists(F) and '--again' not in sys.argv: sys.exit('split.json is there already: the split is made once')
 D = json.load(open(f'{DATA}/items.json')); I = D['items']; works = {}
 for s in sorted({i['set'] for i in I}):
