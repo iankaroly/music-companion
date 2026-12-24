@@ -1380,6 +1380,7 @@ async function renderScanTab() {
     status(saying('could not lay the pages out', err), 'bad');
     return null;
   }
+  if (!ready) return null; // the take was put away while its pages were being drawn
   // A HEAVY PAIRING is made in a worker (pair-soon.js): the page is here to look at meanwhile, and is drawn again with its rings
   // when the answer is in, unless another drawing has taken its place by then. The take may have been given again meanwhile
   // (it was saved, the A was changed): that is asked by the new drawing.
@@ -1840,6 +1841,8 @@ onLayoutRead((id, fresh) => {
   if (!current || current.id !== id || !ready) return;
   const read = (fresh ?? []).filter(Boolean).length;
   if (read <= drewWithRead) return;
+  // The page turned to is kept; a press still waiting is not: another page read can renumber the heads.
+  if (view?.from) handAt = { page: view.from.page };
   drawAgain();
 });
 
