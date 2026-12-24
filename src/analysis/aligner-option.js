@@ -188,7 +188,7 @@ export const SCAN_ARBITER_TIME = true;
 // 90.78, x0.75 91.19 -> 92.64, x1.5 92.22 -> 93.20, x2 92.45 -> 94.05; every kind at every tempo up (least +0.43); coloured heads
 // 2.74 % both, 4 wrong-way both. The design pages print no measure of rest: those are judged on synthetic takes (tools/written-
 // rests.mjs), skipped 95.7 -> 99.3 and counted 86.5-93.1 -> 99.0-99.3 (rests of 1, 2 and 4 measures).
-export const SCAN_WRITTEN = false;
+export const SCAN_WRITTEN = true;
 const scanWritten = SCAN_WRITTEN ? { written: true } : {};
 export const SCAN_ALIGNERS = Object.freeze({
   hybrid: { aligner: 'hybrid', ...(SCAN_REPEATS ? { hybrid: { ...scanRepeats } } : {}) },
