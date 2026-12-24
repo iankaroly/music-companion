@@ -79,9 +79,14 @@ describe('a take times a page over maxCells (scan-match, option long)', () => {
 
 describe("the pairing choice 'path+scraps+long'", () => {
   it('is the default choice with `long`, can be stored, and pairs a piece that fits exactly as the default does', async () => {
-    const { PAIRINGS, loadPairing, pairingOptions } = await import('../src/analysis/aligner-option.js');
+    const { PAIRINGS, loadPairing, pairingOptions, scanClickOptionsFor } = await import('../src/analysis/aligner-option.js');
     expect(loadPairing({ getItem: () => 'path+scraps+long' })).toBe('path+scraps+long');
     expect(pairingOptions('path+scraps+long')).toEqual({ ...PAIRINGS['path+scraps'], long: true });
+    // the press times are asked with the same options too
+    const rec = { sampleRate: 100, length: 100, extract: () => new Float32Array(100) };
+    const presses = ['path+scraps', 'path+scraps+long', 'path'].map((id) => JSON.stringify(scanClickOptionsFor({ ...rec }, 'hybrid', id)));
+    expect(presses[1]).toBe(presses[0]);
+    expect(presses[2]).not.toBe(presses[0]);
     const heads = page(PIECE); const played = play(heard(DA_CAPO, 8));
     expect(matchTake(heads, played, pairingOptions('path+scraps+long'))).toEqual(matchTake(heads, played, pairingOptions('path+scraps')));
   });
@@ -136,6 +141,17 @@ describe('a long piece is paired in a worker (ui/pair-soon.js)', () => {
     const { pairing, soon } = pairSoon(heads, played, long);
     expect(soon).toBe(null);
     expect(pairing).toEqual(pairNotes(heads, played, { ...long, long: false }));
+  });
+
+  it('stops the worker when the take goes off the screen, and asks afresh if it comes back', async () => {
+    const { stopAhead } = await import('../src/ui/pair-soon.js');
+    stub(null);
+    const { soon } = pairSoon(heads, played, long);
+    stopAhead();
+    await soon;
+    expect(workers[0].ended).toBe(true);
+    expect(pairSoon(heads, played, long).soon).not.toBe(null);
+    expect(workers).toHaveLength(2);
   });
 
   it('stops the oldest of three questions, and settles it', async () => {

@@ -26,6 +26,11 @@ function inWorker(question) {
   return { answer, stop };
 }
 
+// The take has gone off the screen: nobody waits for an answer, and it is asked afresh if somebody does again.
+export function stopAhead() {
+  for (const a of asked.splice(0)) if (a.found === undefined) a.stop();
+}
+
 /**
  * @returns {{ options: object, soon: Promise<void>|null }} `soon` null: pair it now, with these options (they carry `found`,
  *   the answer, where a worker has already given it). Else the answer is being worked out: ask again when `soon` settles.

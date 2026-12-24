@@ -40,7 +40,7 @@ import { syncTake } from '../analysis/scan-sync.js';
 import { clicksSoon } from './scan-times.js';
 import { warmAudio } from '../audio/context.js';
 import {
-  FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, oncePerHead, sayAt, settleSay,
+  BUSY_HOLD_MS, FIND_FAILED, FINDING, NOT_FOUND, NO_RECORDING, createNoteKeys, pillWords, createPressTurns, headLabel, oncePerHead, sayAt, settleSay,
 } from './note-press.js';
 import {
   headPressed, ownsX, ringStamp, sameScreen, saysSo, sliceShowing, takesTheTap, turnFor,
@@ -7661,7 +7661,8 @@ function buildScanPairing(raw) {
       if (scanPair !== state) return;
       scanPair = null;
       const found = scanPairing();
-      found.wanted = state.wanted ?? null;
+      // a press is answered while its 'Finding the notes…' is still up, not out of the blue minutes later
+      found.wanted = performance.now() - (state.wantedAt ?? 0) < BUSY_HOLD_MS ? state.wanted ?? null : null;
       if (Number.isInteger(found.wanted)) clicksSoonOf(found);
       dropDryInk();
       redraw();
@@ -7972,6 +7973,7 @@ function pressHead(at) {
     // The sound has to be unlocked by the finger, and the finger is here now.
     warmAudio();
     state.wanted = at;
+    state.wantedAt = performance.now();
     clicksSoonOf(state);
     sayAt(root, FINDING, place.x, place.y, { clear: paperClear(state, head, place), busy: true });
     return;

@@ -28,6 +28,7 @@ import { showScore, paint } from './score-view.js';
 import { Pins, outlineOf } from '../analysis/click-correction.js';
 import { closeQuestionOf, createClickFix, formatClock } from './click-fix.js';
 import { showScanScore } from './scan-view.js';
+import { stopAhead } from './pair-soon.js';
 import { playTakeFrom } from './report.js';
 import { openReader, standAside as readerStandAside, transpositionOf } from './reader.js';
 import { intonationBounds } from './chart-utils.js';
@@ -783,6 +784,7 @@ async function addFromFile(file) {
 // SIBLINGS of the sheet, so showScore's replaceChildren does not touch them —
 // annotating twice without this leaves two of each.
 function resetSheet() {
+  stopAhead();
   stopFollowing();
   dropFixer();
   view?.destroy?.();
@@ -813,6 +815,7 @@ function resetSheet() {
 // chosen before is the caller's to remember and restore, because only it knows
 // there was an interruption.
 export function forgetTakeOnScoreTab() {
+  stopAhead();
   dropFixer();
   view?.destroy?.();
   view = null;
@@ -1376,9 +1379,11 @@ async function renderScanTab() {
     view.soon.then(async () => {
       await rendering?.catch(() => {}); // this drawing may still be finishing
       if (ready !== take || view !== drawn) return;
+      const showing = stageIsShowing(); // asked before the page is taken away
       drawn.destroy();
       view = null;
-      if (scoreTabIsShowing()) renderScoreTab();
+      waiting.remove();
+      if (showing) renderScoreTab();
     });
     return null;
   }
@@ -1817,14 +1822,18 @@ onLayoutRead((id, fresh) => {
   if (!current || current.id !== id || !ready) return;
   const read = (fresh ?? []).filter(Boolean).length;
   if (read <= drewWithRead) return;
+  const showing = stageIsShowing();
   view?.destroy?.();
   view = null;
   // Drawn again where somebody is looking, and left for the next look where
   // they are not: an inactive tab panel is display:none, and anything measured
   // inside one measures zero — the reason this whole function is called on the
   // way in rather than when the take arrives.
-  if (scoreTabIsShowing()) renderScoreTab();
+  if (showing) renderScoreTab();
 });
+
+// Is the page in front of somebody: on its own tab, or borrowed by the library (main.js), where it is as much on the screen?
+const stageIsShowing = () => scoreTabIsShowing() || !!el('score-stage')?.getClientRects().length;
 
 export async function renderScoreTab() {
   if (rendering) return rendering;

@@ -1463,7 +1463,7 @@ export async function showScanScore(container, {
     }
     early = null;
   });
-  let timed = findTimes();
+  let timed = soon ? Promise.resolve() : findTimes(); // no times to ask for before the notes are found: a press says so
 
   return {
     pages: nodes,

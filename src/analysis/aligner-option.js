@@ -278,10 +278,11 @@ export function saveScanAligner(id, storage = globalThis.localStorage) {
 // the recording cannot be read back. The caller adds `heard` (the take's notes: the path with jumps listens with them).
 // One read of the recording per take and choice, so the review and the reader ask the one question (ui/scan-times.js
 // knows a take by its samples).
-// THE SLOW-TAKE CHOICE ALSO GIVES THE AUDIO PATH ITS ROOM (tempo track): with the pairing 'path+scraps' the gaps between
+// THE SLOW-TAKE CHOICE ALSO GIVES THE AUDIO PATH ITS ROOM (tempo track): with the pairing 'path+scraps' (or '+long') the gaps between
 // a take's sure notes may move as far as `bandBeats` of the take's own beats, not only a flat 3 s (gap-path.js), in the
 // hybrid and in the path with jumps alike. Any other pairing: the options exactly as before.
-export const SCAN_GAP_BY_PAIRING = Object.freeze({ 'path+scraps': Object.freeze({ bandBeats: 8 }) }); // 8 over 4: x0.5 photo hybrid 69.8 vs 68.4, plain within 0.3
+const SLOW_GAP = Object.freeze({ bandBeats: 8 }); // 8 over 4: x0.5 photo hybrid 69.8 vs 68.4, plain within 0.3
+export const SCAN_GAP_BY_PAIRING = Object.freeze({ 'path+scraps': SLOW_GAP, 'path+scraps+long': SLOW_GAP });
 function withGap(chosen, gap) {
   if (!gap) return { ...chosen };
   const out = chosen.aligner === 'jumps'

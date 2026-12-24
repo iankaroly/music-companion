@@ -1,6 +1,6 @@
 // A LONG PIECE IN THE APP ITSELF: the review of BWV 1005 mov 2 (8 pages, 10 minutes), from the take's end to a press on a note.
-//   node tools/long/page-check.mjs [--root <worktree>] [--pairing path+scraps+long] [--take bv-kinga-augustyn_bwv1005_mov2] [--score bwv1005_mov2] [--port 5296]
-// Says how long the page stood still (the longest gap between timer ticks and the long tasks the browser reports), how soon the rings
+//   node tools/long/page-check.mjs [--root <worktree>] [--pairing path+scraps+long] [--take bv-kinga-augustyn_bwv1005_mov2] [--score bwv1005_mov2] [--port 5296] [--library]
+// --library: the page borrowed into another tab, as the library opens a take. Says how long the page stood still (the longest gap between timer ticks and the long tasks the browser reports), how soon the rings
 // were there, what the renderer's memory did, and whether a press halfway plays halfway. Headless; its own server, stopped at the end.
 import { execFileSync } from 'node:child_process'; import { createRequire } from 'node:module'; import { readFileSync, readdirSync, rmSync } from 'node:fs'; import { dirname, join, resolve } from 'node:path'; import { fileURLToPath, pathToFileURL } from 'node:url'; import { tmpdir } from 'node:os';
 const argv = process.argv; const flag = (n, d) => (argv.includes(`--${n}`) ? argv[argv.indexOf(`--${n}`) + 1] : d);
@@ -33,16 +33,17 @@ try {
     let was = performance.now(); setInterval(() => { const now = performance.now(); if (now - was > 60) window.__gaps.push([Math.round(was), Math.round(now - was)]); was = now; }, 10);
   }, { b64: readFileSync(join(GEN, 'pages', `${SCORE}/mscore.pdf`)).toString('base64'), reading: { layout: reading.layout, crops: reading.crops }, wavUrl: `/@fs${wav}`, notes: heard.notes.filter((n) => Number.isFinite(n.midi)).map((n) => ({ ...n, frequency: 440 * 2 ** ((n.midi - 69) / 12) })), readings: heard.readings, name: SCORE });
   await new Promise((r) => setTimeout(r, 1500)); const rest = rss(); let peak = rest; const timer = setInterval(() => { peak = Math.max(peak, rss()); }, 250);
-  await page.evaluate(async () => {
+  await page.evaluate(async (library) => {
     const { annotateTake, renderScoreTab } = await import('/src/ui/score.js'); const { renderFreeReview } = await import('/src/ui/report.js'); const { onScoreTabShown } = await import('/src/ui/score-tab.js');
     renderFreeReview(document, window.__notes, window.__rec, { readings: window.__readings, a4: 440 }); await annotateTake(window.__notes, { readings: window.__readings, a4: 440, recording: window.__rec });
     await new Promise((r) => setTimeout(r, 1500)); window.__t0 = performance.now(); window.__gaps.length = 0; window.__long.length = 0;
-    document.querySelector('.tab-btn[data-tab="score"]')?.click(); onScoreTabShown(); window.__drawn = renderScoreTab().then(() => { window.__shown = Math.round(performance.now() - window.__t0); });
-  });
+    if (library) { const box = document.createElement('div'); box.style.cssText = 'position:relative;width:800px'; document.body.prepend(box); box.append(document.querySelector('#score-stage')); } else { document.querySelector('.tab-btn[data-tab="score"]')?.click(); onScoreTabShown(); }
+    window.__drawn = renderScoreTab().then(() => { window.__shown = Math.round(performance.now() - window.__t0); });
+  }, argv.includes('--library'));
   await new Promise((r) => setTimeout(r, 1200)); const early = await page.evaluate(() => ({ rings: document.querySelectorAll('#score-stage .scan-note').length, says: document.querySelector('#score-stage .score-scan-gap')?.textContent ?? null, canvas: document.querySelector('#score-stage .scan-page canvas')?.width ?? 0 }));
   const end = await page.evaluate(async (limit) => {
-    const t = () => Math.round(performance.now() - window.__t0); let rings = null; let toned = null;
-    for (;;) { const all = [...document.querySelectorAll('#score-stage .scan-note')]; if (all.length && rings === null) rings = t(); if (all.length && all.every((n) => n.dataset.tone)) { toned = t(); break; } if (t() > limit || (rings === null && window.__shown && !document.querySelector('#score-stage .score-scan-gap') && t() > window.__shown + 4000)) break; await new Promise((r) => setTimeout(r, 100)); }
+    const t = () => Math.round(performance.now() - window.__t0); let rings = null; let toned = null; let quiet = t();
+    for (;;) { const all = [...document.querySelectorAll('#score-stage .scan-note')]; if (all.length && rings === null) rings = t(); if (all.length && all.every((n) => n.dataset.tone)) { toned = t(); break; } if (t() > limit || (rings === null && window.__shown && t() - quiet > 6000)) break; if (document.querySelector('#score-stage .score-scan-gap')) quiet = t(); await new Promise((r) => setTimeout(r, 100)); }
     await new Promise((r) => setTimeout(r, 1500)); const rel = (l) => l.map(([a, d]) => [Math.round(a - window.__t0), d]).sort((a, b) => b[1] - a[1]).slice(0, 6);
     return { shown: window.__shown, rings, toned, count: document.querySelectorAll('#score-stage .scan-note').length, says: document.querySelector('#score-stage .score-scan-gap')?.textContent ?? null, gaps: rel(window.__gaps), long: rel(window.__long), work: window.__work.map((w) => `${w.url} ${w.ms} ms`) };
   }, 600000);
