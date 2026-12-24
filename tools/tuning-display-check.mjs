@@ -52,6 +52,9 @@ async function open(width, height) {
   const page = await browser.newPage();
   await page.setViewport({ width, height, deviceScaleFactor: 2, hasTouch: width < 600, isMobile: width < 600 });
   page.on('pageerror', (e) => console.log('  pageerror', String(e).slice(0, 200)));
+  // ESTIMATES=on: the whole check with the estimates beside the grey notes (analysis/tuning-option.js), which may change none of it but the grey
+  // close-up's words (the estimate in place of the reason).
+  if (process.env.ESTIMATES) await page.evaluateOnNewDocument((v) => localStorage.setItem('tuning-estimates', v), process.env.ESTIMATES);
   await page.goto(APP, { waitUntil: 'domcontentloaded' });
   await settle(1500);
   await page.evaluate(() => {
@@ -282,7 +285,7 @@ for (const aligner of ALIGNERS) {
   check(`notation (${aligner}): the close-up of the wrong note is grey and says what was written`,
     review.wrong.state.split(',').every((x) => x === 'none') && /✕ written G4/.test(review.wrong.text), `${review.wrong.n} frames ${review.wrong.state}: ${review.wrong.text}`);
   if (!TUNING.includes('cents')) check(`notation (${aligner}): the close-up of the 90 ms note is grey and says why`,
-    review.short.state.split(',').every((x) => x === 'none') && /too short/.test(review.short.text), `${review.short.n} frames ${review.short.state}: ${review.short.text}`);
+    review.short.state.split(',').every((x) => x === 'none') && (process.env.ESTIMATES === 'on' ? /(about|within) .*\d+¢/ : /too short/).test(review.short.text), `${review.short.n} frames ${review.short.state}: ${review.short.text}`);
   // (between two sounds the box reads the last reading with no note around it: grey once there is a page, so a judged
   // note's frames are its colour or grey, never another colour)
   check(`notation (${aligner}): the close-up of a judged note wears the page's colour`,
