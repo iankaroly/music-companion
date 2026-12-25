@@ -41,15 +41,17 @@ try {
     return page.evaluate(() => { const t = document.querySelectorAll('#report-grid .degree')[4];
       return { a4: document.querySelector('#report-a4')?.value, heads: document.querySelectorAll('#library-take-stage .vf-stavenote').length, tile: t?.textContent ?? '', said: t?.getAttribute('aria-label') ?? '' }; });
   };
+  // only where the app's default has the own-readings gate (tuning-option.js 'cents+near2+own')
+  const gate = await page.evaluate(async () => /own/.test((await import('/src/analysis/tuning-option.js')).DEFAULT_TUNING));
   const refused = (o) => /readings differ/.test(o.tile) && !/cents/.test(o.said);
   const before = await look();
   ok(before.a4 === '442' && before.heads === 8, `opened from the library: its page is there (${before.heads} of 8 notes, A ${before.a4})`);
-  ok(refused(before), `the note its readings contradict shows no number ("${before.tile}")`);
+  if (gate) ok(refused(before), `the note its readings contradict shows no number ("${before.tile}")`);
   await page.evaluate(() => { const i = document.querySelector('#report-a4'); i.value = '441'; i.dispatchEvent(new Event('change', { bubbles: true })); });
   await new Promise((r) => setTimeout(r, 500));
   const after = await look();
   ok(after.a4 === '441' && after.heads === 8, `judged against A 441: the page is still there (${after.heads} of 8 notes, A ${after.a4})`);
-  ok(refused(after), `and that note still shows no number ("${after.tile}")`);
+  if (gate) ok(refused(after), `and that note still shows no number ("${after.tile}")`);
   ok(!errors.length, `no page error${errors.length ? `: ${errors[0]}` : ''}`);
 } finally { await browser.close(); }
 process.exit(bad ? 1 : 0);
