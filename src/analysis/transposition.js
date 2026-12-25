@@ -59,7 +59,9 @@ export const playersTranspose = (storage = globalThis.localStorage) =>
   transposeFor({ family: instrument()?.id ?? null, set: tunerTransposition(storage) });
 
 // ON OR OFF. A viewer may store 'on' or 'off' under this key; nothing stored: the default.
-export const SCAN_TRANSPOSE = false;
+// ON since 2026-12-24, Ian's decision: 26 of 26 whole own parts placed (0 before), wrong pieces moved 0 of 104,861 cuts. It had missed
+// one line of its rule: of the 16-note cuts of own parts that a looser version took, it takes 41 % (before: none at all).
+export const SCAN_TRANSPOSE = true;
 const CHOICE = 'scan-transpose';
 const on = (storage) => {
   try {
