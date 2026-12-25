@@ -77,7 +77,8 @@ export function matchAhead(heads, played, options, who = 'review', ask = typeof 
   const size = ask && String(options?.match).startsWith('path')
     ? sizeOfMatch(heads.length, played.filter((n) => Number.isFinite(n?.midi) && !n.chord).length, options) : null;
   // a part that may be the player's own is asked in up to four keys (scan-match.js `transpose`): that much more work
-  const work = size ? size.cells * (options.transpose ? 4 : 1) : 0;
+  // ... and a take that is refused is asked again on the named heads (`named`): measured half as much again (wave 10 review)
+  const work = size ? size.cells * (options.transpose ? 4 : 1) * (options.named ? 1.5 : 1) : 0;
   if (!size?.asked || !(size.over || work > (options.ahead ?? AHEAD))) { stopAhead(who); return now; }
   const question = questionOf(heads, played, options);
   const key = JSON.stringify(question);
