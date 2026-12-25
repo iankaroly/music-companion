@@ -550,9 +550,13 @@ function matchWhole(heads, played, options) {
   const o = { ...MATCH, ...options };
   if (o.fragment > 0 && o.fragmentPick) {
     // matchWhole, not matchTake: the two whole-take paths are weighed here, and a loop (`loops`) is judged once, after both
+    // `brief`: leaving a scrap out costs the scraps path less and nothing costs it more, so where it stays under the bar without
+    // any rival, as played and in every octave, the plain path does too: most wrong takes are done with here, for half the work
+    const early = o.brief ? matchWhole(heads, played, scrapsPath(options, o)) : null;
+    if (early?.under) return early;
     const plain = matchWhole(heads, played, { ...options, fragment: null, fragmentPick: false });
     if (!plain || (plain.accepted && plain.segs.length <= 1)) return plain; // one pass cannot be bettered: not asked twice
-    const scraps = matchWhole(heads, played, scrapsPath(options, o));
+    const scraps = early ?? matchWhole(heads, played, scrapsPath(options, o));
     return keepScraps(plain, scraps, o.fragmentPick) ? { ...scraps, scraps: true } : plain;
   }
   const all = heads ?? [];
@@ -578,6 +582,7 @@ function matchWhole(heads, played, options) {
     return { bits, rival, need: rival + over };
   };
   let octave = 0; let P = P0; let verdict = judge(P0, bestPath(page, P0, proof, false, W).bits);
+  let most = verdict.bits;
   // A take an octave or two from the page is still this page, if it fits twice as well there as where it was played.
   // Asked only where it was refused as played.
   if (verdict.bits < verdict.need && o.octaves !== false) {
@@ -585,10 +590,12 @@ function matchWhole(heads, played, options) {
     for (const by of [12, -12, 24, -24]) {
       const moved = P0.map((p) => clamp(p + by));
       const bits = bestPath(page, moved, proof, false, W).bits;
+      most = Math.max(most, bits);
       if (bits > best) { best = bits; octave = by; P = moved; }
     }
     if (octave) verdict = judge(P, best);
   }
+  if (o.brief && most < over) return { ...verdict, accepted: false, under: true, segs: [] };
   const often = new Map(); // the best any page could do for these notes
   for (const p of P) often.set(p, (often.get(p) ?? 0) + 1);
   const perfect = P.reduce((sum, p) => sum + Math.log2(o.exact / ((often.get(p) + 0.5) / (P.length + 20))), 0);
