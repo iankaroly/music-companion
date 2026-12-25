@@ -110,7 +110,9 @@ const PAIRING = 'pairing';
 // plain tempo: no row worse (all +0.2 to +2.6; hybrid raster 82.8 -> 84.2, photo-soft 38.2 -> 40.5, suite 85.0 -> 85.9). Slow takes (x0.5,
 // tempo REPORT): shapes vector hybrid 66.7 -> 78.9, strips 81.0 -> 87.3, plain within 0.3. Costs ~2x pairing CPU (0.25 -> 0.52 s per
 // minute of audio, median). A stored 'old' or 'path' still wins (pairingKnown below); only a viewer who never chose gets this.
-export const DEFAULT_PAIRING = 'path+scraps';
+// FLIPPED TO 'path+scraps+named' (wave 10 refusals, 2026-12-25): rests and flags read as heads made a right page look wrong. Held-out
+// recordings: placed 756 -> 790 of 804, wrong pieces 0 of 4,320, right note 89.9 -> 91.4; no page 'path+scraps' places changes.
+export const DEFAULT_PAIRING = 'path+scraps+named';
 // What each choice hands pairNotes (scan-view.js). 'path+scraps' (tempo track, not the default): the path, and a second path
 // where a sound much shorter than the take's own notes costs that much less to leave out (scan-match.js `fragment`), taken
 // only where the first refused the take or was judged with a smaller margin (`fragmentPick: 'margin'`): a slow take hears more scraps.

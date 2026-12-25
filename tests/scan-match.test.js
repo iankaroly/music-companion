@@ -239,9 +239,9 @@ describe('the choice', () => {
     expect(pairNotes(heads, played, { match: 'old' })).toEqual(pairNotes(heads, played));
     expect(pairNotes(heads, played).passes).toBeUndefined();
     // a scanned page that never chose is paired by the path with scraps (wave 4 tempo flip; wave 3: the path); a stored 'old' stays 'old'
-    expect(loadPairing({ getItem: () => null })).toBe('path+scraps');
-    expect(loadPairing({ getItem: () => 'nonsense' })).toBe('path+scraps');
-    expect(loadPairing({ getItem: () => { throw new Error('no'); } })).toBe('path+scraps');
+    expect(loadPairing({ getItem: () => null })).toBe('path+scraps+named');
+    expect(loadPairing({ getItem: () => 'nonsense' })).toBe('path+scraps+named');
+    expect(loadPairing({ getItem: () => { throw new Error('no'); } })).toBe('path+scraps+named');
     expect(loadPairing({ getItem: () => 'old' })).toBe('old');
     const kept = {}; const store = { getItem: (k) => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; } };
     expect(savePairing('old', store)).toBe('old');
@@ -373,18 +373,18 @@ describe('a slow take hears more scraps (scan-match, option fragment)', () => {
 });
 
 describe("the pairing choice 'path+scraps' (tempo track)", () => {
-  it('is stored and read back, hands pairNotes the path with `fragment`, and is the default', async () => {
+  it('is stored and read back, hands pairNotes the path with `fragment`, and with `named` is the default', async () => {
     const { pairingOptions, PAIRINGS, DEFAULT_PAIRING } = await import('../src/analysis/aligner-option.js');
     const store = new Map(); const s = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
-    expect(DEFAULT_PAIRING).toBe('path+scraps');
-    expect(loadPairing({ getItem: () => null })).toBe('path+scraps');
+    expect(DEFAULT_PAIRING).toBe('path+scraps+named');
+    expect(loadPairing({ getItem: () => null })).toBe('path+scraps+named');
     expect(loadPairing({ getItem: () => 'path' })).toBe('path'); // a stored older choice is honoured
     expect(savePairing('path+scraps', s)).toBe('path+scraps');
     expect(loadPairing(s)).toBe('path+scraps');
     expect(pairingOptions('path+scraps')).toEqual({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25 });
     expect(pairingOptions('path')).toEqual({ match: 'path' });
     expect(pairingOptions('old')).toEqual({ match: 'old' });
-    expect(pairingOptions('nonsense')).toEqual({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25 });
+    expect(pairingOptions('nonsense')).toEqual({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25, named: true }); // = the default
     expect(Object.isFrozen(PAIRINGS['path+scraps'])).toBe(true);
   });
 });
