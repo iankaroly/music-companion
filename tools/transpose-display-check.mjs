@@ -110,5 +110,11 @@ for (const [w, h] of [[390, 844], [1280, 900]]) {
   check('notation: a file with <transpose> played right says, note for note, what the same music without one says, in the page\'s names', got.kinds.length === 16 && got.kinds.join() === plain.kinds.join() && got.kinds.filter((k, i) => k === `sharp:${got.want[i]}:${got.want[i]}`).length >= 15 && got.want.every((n, i) => got.tiles[i] === n), `${got.kinds.join(' ')} | control's last ${plain.kinds.at(-1)} | tiles ${got.tiles.slice(0, 5).join(' ')}`);
   await page.screenshot({ path: `${OUT}/notation-390.png` }); await page.close();
 }
+{ // the family said in Settings with the review open; nothing stored under scan-transpose: the default
+  const page = await fresh(1280, 900); await open(page, { instrument: 'strings' }); await show(page); const before = await look(page);
+  const there = await page.evaluate(() => { document.querySelector('#settings-btn')?.click(); const b = document.querySelector('[data-instrument="winds"]'); b?.click(); return !!b; }); const after = await look(page);
+  check('strings refuse a B flat page; winds chosen in Settings and the open review has its rings, by default', there && before.part.length === 0 && after.rings.length >= 30 && after.part[0]?.startsWith('Read as a part in B flat.'), `${before.rings.length} -> ${after.rings.length} rings, "${after.part.join('|')}"`);
+  await page.close();
+}
 check('no error in the page', errors.length === 0, errors.slice(0, 3).join(' | '));
 await browser.close(); const failed = results.filter((r) => !r).length; console.log(failed ? `\n${failed} FAILED` : '\nALL PASS'); process.exit(failed ? 1 : 0);

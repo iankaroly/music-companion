@@ -1904,6 +1904,12 @@ export function scoreStageShown() {
   if (undrawn) renderScoreTab().catch(() => {});
 }
 
+/** The player says they play something else now (Settings): the page is asked again as that player's, now or at the next look. */
+export function scorePlayerChanged() {
+  if (!ready?.plain) return; // (a refused take has no view: it is asked again just the same)
+  if (stageIsShowing()) renderScoreTab().catch(() => {}); else undrawn = true;
+}
+
 function pairingNote(words) {
   const p = document.createElement('p');
   p.className = 'score-scan-gap';

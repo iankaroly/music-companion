@@ -1521,7 +1521,7 @@ export function renderReport(root, alignment, recording = null, extras = {}) {
     if (other) return `${other.spoken}${d.played.chord ? ', chord note' : ''}`;
     // an estimated note says its estimate and no second number
     const about = pageEstimateOf(d.played);
-    if (about) return `${d.name}, not judged, ${sayEstimate(about, { spoken: true })}${d.played.chord ? ', chord note' : ''}`;
+    if (about) return `${shownName(d.played, d.name)}, not judged, ${sayEstimate(about, { spoken: true })}${d.played.chord ? ', chord note' : ''}`;
     const cents = Math.round(d.played.cents);
     const how = cents === 0 ? 'exactly in tune'
       : `${Math.abs(cents)} cents ${cents > 0 ? 'sharp' : 'flat'}`;

@@ -76,7 +76,9 @@ export function matchAhead(heads, played, options, who = 'review', ask = typeof 
   const now = { options, soon: null };
   const size = ask && String(options?.match).startsWith('path')
     ? sizeOfMatch(heads.length, played.filter((n) => Number.isFinite(n?.midi) && !n.chord).length, options) : null;
-  if (!size?.asked || !(size.over || size.cells > (options.ahead ?? AHEAD))) { stopAhead(who); return now; }
+  // a part that may be the player's own is asked in up to four keys (scan-match.js `transpose`): that much more work
+  const work = size ? size.cells * (options.transpose ? 4 : 1) : 0;
+  if (!size?.asked || !(size.over || work > (options.ahead ?? AHEAD))) { stopAhead(who); return now; }
   const question = questionOf(heads, played, options);
   const key = JSON.stringify(question);
   let mine = asked.find((a) => a.key === key);

@@ -140,6 +140,17 @@ describe('a heavy pairing is made in a worker (ui/pair-soon.js)', () => {
     expect(workers).toHaveLength(1);
   });
 
+  it('asks sooner where the page may be the player\'s own part: that is up to four keys of work', async () => {
+    const { pairingOptions } = await import('../src/analysis/aligner-option.js'); const { transposeFor } = await import('../src/analysis/transposition.js');
+    stub(null);
+    const h = page(line(700, 7)); const p = play(Array.from({ length: 700 }, (_, i) => 50 + (i % 12)));
+    const { cells } = sizeOfMatch(700, 700, pairingOptions()); expect(cells).toBeLessThan(10e6); expect(cells * 4).toBeGreaterThan(10e6);
+    expect(pairSoon(h, p, pairingOptions()).soon).toBe(null);
+    expect(workers).toHaveLength(0);
+    expect(pairSoon(h, p, { ...pairingOptions(), transpose: transposeFor({ family: 'winds' }) })).toMatchObject({ over: false, pairing: { placed: false } });
+    expect(workers).toHaveLength(1);
+  });
+
   it('asks no worker for a small one, or one too long without the option', () => {
     stub(work);
     for (const o of [{ match: 'path', long: true }, { match: 'path', ahead: 1e9 }, { match: 'path', maxCells: 5e4 }, { match: 'path', maxCells: 5e4, ahead: 1e4 }, { match: 'old', ahead: 1 }]) {

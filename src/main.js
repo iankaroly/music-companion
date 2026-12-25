@@ -17,7 +17,7 @@ import {
   listSetlists, saveSetlist, deleteSetlist, setMoveTo, replacePages,
 } from './store/db.js';
 import {
-  initScoreCard, annotateTake, clearSheet, currentScoreId, selectScore, renderScoreTab, scoreStageShown,
+  initScoreCard, annotateTake, clearSheet, currentScoreId, selectScore, renderScoreTab, scoreStageShown, scorePlayerChanged,
   forgetTakeOnScoreTab,
   takeSaved, currentScoreStats, openScoreFromLibrary, scoreName,
   reviewIsWaiting, showTakeReview, scanPages, askScoreName,
@@ -277,6 +277,7 @@ document.addEventListener('settings-change', (e) => {
   }
   if (e.detail?.key === 'tolerance') tuner.refreshZones();
   if (e.detail?.key === 'library') refreshLibrary(); // a restore just landed
+  if (e.detail?.key === 'instrument') scorePlayerChanged();
 });
 
 // --- shared display helpers ------------------------------------------------
