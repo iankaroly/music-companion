@@ -443,18 +443,20 @@ export function keepScraps(plain, scraps, rule = 'passes') {
 export function matchTake(heads, played, options = {}) {
   const first = matchOnPage(heads, played, options);
   if (!options.named || !first || first.accepted) return first;
-  const all = heads.map((_, i) => i); const kept = onlyNamed(heads); const heard = options.folded ? foldHops(played) : null;
-  if (!kept && !heard) return first;
-  const again = matchOnPage(kept ? kept.map((i) => heads[i]) : heads, heard ?? played, { ...options, outright: false, brief: true });
-  return again?.accepted ? onWholePage(again, kept ?? all) : first;
+  const kept = onlyNamed(heads); const page = kept ? kept.map((i) => heads[i]) : heads;
+  for (const take of [kept ? played : null, options.folded ? foldHops(played) : null]) { // as heard, then with its hops folded
+    const again = take && matchOnPage(page, take, { ...options, outright: false, brief: true });
+    if (again?.accepted) return onWholePage(again, kept ?? heads.map((_, i) => i));
+  }
+  return first;
 }
 
 // THE HEADS NOBODY PRINTED (option `named`, wave 10 refusals; ~/data/sync-bench/wave10/refusals/REPORT.md). The head finder circles
 // rests, flags and letters too, 13 to 37 of them per 100 printed heads, and the strip reader names none of them. Each cost the
 // right take `skip` bits to pass over, which is most of what a printed head that agrees is worth: a flute part with 254 of 254
 // pitches read right was refused for 458 heads that do not exist, and 36 right notes of an oboe part fell 4 to 14 bits short.
-// MEASURED on the 722 dev pages of the generalisation set: on a line where the reader named anything, 98.5 % of the heads
-// without a name on the URMP and expressive pages are not on the paper, 84 % on Bach's (whose dense chords it drops).
+// MEASURED on the 722 dev pages of the generalisation set: on a line where the reader named anything, 99.6 % of the heads
+// without a name on the URMP and expressive pages are not on the paper, 83 % on Bach's (whose dense chords it drops).
 // So a take that was REFUSED is asked once more against the heads with a name alone, at the same bar, and placed on them.
 // Only then: a take the whole page already takes is answered as before, to the byte. And never as "its own reverse" (`outright`,
 // matchWhole): 10 notes of one movement of BWV 1002 were taken for another in the same key that way, 3 times in 50,910 cuts.
@@ -466,7 +468,7 @@ export function onlyNamed(heads) {
   const kept = []; (heads ?? []).forEach((h, i) => { if (h.named !== false || !read.has(line(h))) kept.push(i); });
   return kept.length < 2 || kept.length === heads.length ? null : kept;
 }
-// THE EAR'S OCTAVE HOPS (option `folded`, asked with `named`). A held note is now and then heard as its own octave and back,
+// THE EAR'S OCTAVE HOPS (option `folded`, asked with `named`, after it). A held note is now and then heard as its own octave and back,
 // several times over (ev-06-exaggerated, one C5 of 0.9 s as ten sounds, C5 C6 C5 C6 ...; 186 sounds for 62 notes), and every one
 // of them costs the path `insert` and raises the bar. Sounds that touch and go an octave up or down each time, three or more
 // of them, are one sound here: at the first one's place, in the octave that sounded longer. Two are left as heard: music
