@@ -699,6 +699,8 @@ async function retuneTake(a4) {
   }
   showTake(retuned, recorder, { readings, a4, recordingId });
   annotateTake(retuned, { readings, a4, recordingId, recording: recorder })
+    // a take open in the library: its page is drawn only when asked for, as when it was opened (openRecording)
+    .then(() => (libraryBorrowed ? renderScoreTab() : null))
     .catch(() => { /* score.js has already said so on the card */ });
   if (recordingId != null) {
     await retuneRecording(recordingId, { notes: retuned, readings, a4 })
