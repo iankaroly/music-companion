@@ -445,7 +445,7 @@ export function matchTake(heads, played, options = {}) {
   if (!options.named || !first || first.accepted) return first;
   const all = heads.map((_, i) => i); const kept = onlyNamed(heads); const heard = options.folded ? foldHops(played) : null;
   if (!kept && !heard) return first;
-  const again = matchOnPage(kept ? kept.map((i) => heads[i]) : heads, heard ?? played, { ...options, brief: true });
+  const again = matchOnPage(kept ? kept.map((i) => heads[i]) : heads, heard ?? played, { ...options, outright: false, brief: true });
   return again?.accepted ? onWholePage(again, kept ?? all) : first;
 }
 
@@ -456,8 +456,9 @@ export function matchTake(heads, played, options = {}) {
 // MEASURED on the 722 dev pages of the generalisation set: on a line where the reader named anything, 98.5 % of the heads
 // without a name on the URMP and expressive pages are not on the paper, 84 % on Bach's (whose dense chords it drops).
 // So a take that was REFUSED is asked once more against the heads with a name alone, at the same bar, and placed on them.
-// Only then: a take the whole page already takes is answered as before, to the byte. A line without a single name was not
-// read, so nothing is known of its heads: they stay.
+// Only then: a take the whole page already takes is answered as before, to the byte. And never as "its own reverse" (`outright`,
+// matchWhole): 10 notes of one movement of BWV 1002 were taken for another in the same key that way, 3 times in 50,910 cuts.
+// A line without a single name was not read, so nothing is known of its heads: they stay.
 /** The places of the heads that stay, or null where there is nothing to leave out (or too little left to ask). */
 export function onlyNamed(heads) {
   const line = (h) => `${h.page}:${h.staff}`;
@@ -537,13 +538,6 @@ export function bestMove(heads, played, options, parts) {
   return best;
 }
 
-// the best any page could do for these notes
-function perfectOf(P, o) {
-  const often = new Map();
-  for (const p of P) often.set(p, (often.get(p) ?? 0) + 1);
-  return P.reduce((sum, p) => sum + Math.log2(o.exact / ((often.get(p) + 0.5) / (P.length + 20))), 0);
-}
-
 function matchAsPlayed(heads, played, options) {
   const whole = matchWhole(heads, played, options);
   if (!options.loops || whole?.accepted) return whole;
@@ -575,11 +569,8 @@ function matchWhole(heads, played, options) {
   const over = Math.max(o.floor, o.margin * Math.sqrt(P0.length));
   const judge = (P, bits) => {
     let rival = 0;
-    // `brief`: only whether it is accepted is asked (the second asking of `named`), so the first rival it cannot beat is the last,
-    // unless the page explains the take outright (below), where the rivals do not count
-    const sure = o.brief && o.outright !== false && bits >= Math.max(2 * o.floor, o.whole * perfectOf(P, o));
     for (const other of notThis(P, o, W)) {
-      if (o.brief && !sure && bits < rival + over) break;
+      if (o.brief && bits < rival + over) break; // only whether it is accepted is asked (matchTake `named`): one rival it cannot beat will do
       rival = Math.max(rival, bestPath(page, other.P.map(clamp), proof, false, other.W).bits);
     }
     return { bits, rival, need: rival + over };
@@ -596,7 +587,9 @@ function matchWhole(heads, played, options) {
     }
     if (octave) verdict = judge(P, best);
   }
-  const perfect = perfectOf(P, o);
+  const often = new Map(); // the best any page could do for these notes
+  for (const p of P) often.set(p, (often.get(p) ?? 0) + 1);
+  const perfect = P.reduce((sum, p) => sum + Math.log2(o.exact / ((often.get(p) + 0.5) / (P.length + 20))), 0);
   // MUSIC THAT IS ITS OWN REVERSE. A scale up and down, an arpeggio, is the same music backwards and nearly the same
   // moved by a fourth, so it can never beat what is made of it. It does not have to where the page explains it outright.
   // Not for a take moved to the player's own part (`outright: false`, matchMoved): 16 notes of another piece got in this way, a tone off.
