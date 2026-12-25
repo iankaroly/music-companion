@@ -22,7 +22,7 @@ const longest = (cells) => 60000 + cells * 2e-3; // ... nor to answer: over ten 
 
 const asked = []; // { key, who: Set, how: null until it settles, found, soon, stop }, the newest last
 
-const headFor = ({ page, staff, step, midi, matchMidi, clef, key }) => ({ page, staff, step, midi, matchMidi, clef, key });
+const headFor = ({ page, staff, step, midi, matchMidi, clef, key, named }) => ({ page, staff, step, midi, matchMidi, clef, key, named });
 const noteFor = ({ midi, start, end, chord }) => ({ midi, start, end, chord });
 /** What a worker is asked: all that matchTake reads of a head, of a note and of the options, and nothing else. */
 export const questionOf = (heads, played, options) => ({

@@ -126,6 +126,10 @@ export const PAIRINGS = Object.freeze({
   // ... and a take times a page of any size a phone can hold, not only what is traced in one table (scan-match.js `long`; asked
   // in a worker, ui/pair-soon.js). A piece under that size is paired exactly as by 'path+scraps'.
   'path+scraps+long': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25, long: true }),
+  // ... and a take that was refused is asked again against the heads the strip reader has a name for, 'folded' with the ear's octave
+  // hops as one sound (scan-match.js matchTake, wave 10 refusals). A take 'path+scraps' takes is answered by it exactly as before.
+  'path+scraps+named': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25, named: true }),
+  'path+scraps+named+folded': Object.freeze({ match: 'path', fragment: 0.5, fragmentPick: 'margin', fragmentJump: 25, named: true, folded: true }),
 });
 const pairingKnown = (id) => (Object.hasOwn(PAIRINGS, id) ? id : DEFAULT_PAIRING);
 
@@ -292,7 +296,7 @@ export function saveScanAligner(id, storage = globalThis.localStorage) {
 // a take's sure notes may move as far as `bandBeats` of the take's own beats, not only a flat 3 s (gap-path.js), in the
 // hybrid and in the path with jumps alike. Any other pairing: the options exactly as before.
 const SLOW_GAP = Object.freeze({ bandBeats: 8 }); // 8 over 4: x0.5 photo hybrid 69.8 vs 68.4, plain within 0.3
-export const SCAN_GAP_BY_PAIRING = Object.freeze({ 'path+scraps': SLOW_GAP, 'path+scraps+long': SLOW_GAP });
+export const SCAN_GAP_BY_PAIRING = Object.freeze({ 'path+scraps': SLOW_GAP, 'path+scraps+long': SLOW_GAP, 'path+scraps+named': SLOW_GAP, 'path+scraps+named+folded': SLOW_GAP });
 function withGap(chosen, gap) {
   if (!gap) return { ...chosen };
   const out = chosen.aligner === 'jumps'

@@ -52,6 +52,9 @@ export const MATCH = Object.freeze({
                                                       // 'margin': ... or was judged with a smaller margin over its rivals (keepScraps)
   fragmentJump: null,                                 // OFF. Bits (25): what a jump costs the path WITH `fragment` when its sounds are
                                                       // placed (`jump` there; the judge's `proofJump` stays): see scrapsPath (wave 5)
+  named: false,                                       // OFF. A take refused on the page is asked again with only the heads the strip
+                                                      // reader has a name for (onlyNamed, wave 10 refusals)
+  folded: false,                                      // OFF. ... and with the ear's octave hops as one sound (foldHops)
   clefs: Object.freeze(['bass', 'treble', 'tenor', 'alto']),
   // ONE PASS (`loops`, off unless asked): see judgeOnePass. A take the whole-take refusal turned away is judged on one pass.
   onePass: Object.freeze({
@@ -438,6 +441,70 @@ export function keepScraps(plain, scraps, rule = 'passes') {
  *            from it (null: unpriced), `read` whether it is the pitch the page read.
  */
 export function matchTake(heads, played, options = {}) {
+  const first = matchOnPage(heads, played, options);
+  if (!options.named || !first || first.accepted) return first;
+  const kept = onlyNamed(heads); const page = kept ? kept.map((i) => heads[i]) : heads;
+  for (const take of [kept ? played : null, options.folded ? foldHops(played) : null]) { // as heard, then with its hops folded
+    const again = take && matchOnPage(page, take, { ...options, outright: false, brief: true });
+    if (again?.accepted) return onWholePage(again, kept ?? heads.map((_, i) => i));
+  }
+  return first;
+}
+
+// THE HEADS NOBODY PRINTED (option `named`, wave 10 refusals; ~/data/sync-bench/wave10/refusals/REPORT.md). The head finder circles
+// rests, flags and letters too, 13 to 37 of them per 100 printed heads, and the strip reader names none of them. Each cost the
+// right take `skip` bits to pass over, which is most of what a printed head that agrees is worth: a flute part with 254 of 254
+// pitches read right was refused for 458 heads that do not exist, and 36 right notes of an oboe part fell 4 to 14 bits short.
+// MEASURED on the 722 dev pages of the generalisation set: on a line where the reader named anything, 99.6 % of the heads
+// without a name on the URMP and expressive pages are not on the paper, 83 % on Bach's (whose dense chords it drops).
+// So a take that was REFUSED is asked once more against the heads with a name alone, at the same bar, and placed on them.
+// Only then: a take the whole page already takes is answered as before, to the byte. And never as "its own reverse" (`outright`,
+// matchWhole): 10 notes of one movement of BWV 1002 were taken for another in the same key that way, 3 times in 50,910 cuts.
+// A line without a single name was not read, so nothing is known of its heads: they stay.
+/** The places of the heads that stay, or null where there is nothing to leave out (or too little left to ask). */
+export function onlyNamed(heads) {
+  const line = (h) => `${h.page}:${h.staff}`;
+  const read = new Set((heads ?? []).filter((h) => h.named).map(line));
+  const kept = []; (heads ?? []).forEach((h, i) => { if (h.named !== false || !read.has(line(h))) kept.push(i); });
+  return kept.length < 2 || kept.length === heads.length ? null : kept;
+}
+// THE EAR'S OCTAVE HOPS (option `folded`, asked with `named`, after it). A held note is now and then heard as its own octave and back,
+// several times over (ev-06-exaggerated, one C5 of 0.9 s as ten sounds, C5 C6 C5 C6 ...; 186 sounds for 62 notes), and every one
+// of them costs the path `insert` and raises the bar. Sounds that touch and go an octave up or down each time, three or more
+// of them, are one sound here: at the first one's place, in the octave that sounded longer. Two are left as heard: music
+// prints an octave leap, and hardly ever one that leaps back at once and touches.
+const TOUCH = 0.06; // s
+/** The take with each run of hops as one sound (the others keep their places in the list, without a pitch), or null: no run. */
+export function foldHops(played) {
+  const line = (played ?? []).map((note, index) => ({ note, index })).filter(({ note }) => Number.isFinite(note?.midi) && !note.chord)
+    .sort((x, y) => x.note.start - y.note.start || x.index - y.index);
+  let out = null;
+  for (let a = 0, b; a < line.length; a = Math.max(b, a + 1)) {
+    b = a + 1;
+    while (b < line.length && Math.abs(Math.round(line[b].note.midi) - Math.round(line[b - 1].note.midi)) === 12
+      && line[b].note.start - line[b - 1].note.end < TOUCH
+      && (b - a < 2 || Math.round(line[b].note.midi) === Math.round(line[b - 2].note.midi))) b += 1;
+    if (b - a < 3) { b = a + 1; continue; }
+    out ??= played.slice();
+    const run = line.slice(a, b); const long = [0, 1].map((k) => run.reduce((t, { note }, i) => t + (i % 2 === k ? note.end - note.start : 0), 0));
+    out[run[0].index] = { ...run[0].note, midi: run[long[1] > long[0] ? 1 : 0].note.midi, end: run[run.length - 1].note.end };
+    for (const { index, note } of run.slice(1)) out[index] = { ...note, midi: null };
+  }
+  return out;
+}
+// An answer about the kept heads, said of all of them: a head that was left out has no pitch and no mark.
+function onWholePage(found, kept) {
+  return {
+    ...found, named: true,
+    segs: found.segs.map(({ from, to, midis, marks }) => {
+      const all = new Array(kept[to] - kept[from] + 1).fill(null);
+      midis.forEach((m, k) => { all[kept[from + k] - kept[from]] = m; });
+      return { from: kept[from], to: kept[to], midis: all, marks: marks.map((m) => ({ ...m, headIndex: kept[m.headIndex] })) };
+    }),
+  };
+}
+
+function matchOnPage(heads, played, options) {
   const { transpose, ...asked } = options;
   if (!transpose) return matchAsPlayed(heads, played, options);
   const own = transpose.set ? matchMoved(heads, played, asked, [transpose.set]) : null;
@@ -483,9 +550,13 @@ function matchWhole(heads, played, options) {
   const o = { ...MATCH, ...options };
   if (o.fragment > 0 && o.fragmentPick) {
     // matchWhole, not matchTake: the two whole-take paths are weighed here, and a loop (`loops`) is judged once, after both
+    // `brief`: leaving a scrap out costs the scraps path less and nothing costs it more, so where it stays under the bar without
+    // any rival, as played and in every octave, the plain path does too: most wrong takes are done with here, for half the work
+    const early = o.brief ? matchWhole(heads, played, scrapsPath(options, o)) : null;
+    if (early?.under) return early;
     const plain = matchWhole(heads, played, { ...options, fragment: null, fragmentPick: false });
     if (!plain || (plain.accepted && plain.segs.length <= 1)) return plain; // one pass cannot be bettered: not asked twice
-    const scraps = matchWhole(heads, played, scrapsPath(options, o));
+    const scraps = early ?? matchWhole(heads, played, scrapsPath(options, o));
     return keepScraps(plain, scraps, o.fragmentPick) ? { ...scraps, scraps: true } : plain;
   }
   const all = heads ?? [];
@@ -501,11 +572,17 @@ function matchWhole(heads, played, options) {
   const clamp = (m) => Math.max(0, Math.min(255, Math.round(m)));
   const P0 = line.map(({ note }) => clamp(note.midi));
   const W = fragmentWeights(line.map(({ note }) => note), o.fragment);
+  const over = Math.max(o.floor, o.margin * Math.sqrt(P0.length));
   const judge = (P, bits) => {
-    const rival = Math.max(0, ...notThis(P, o, W).map((other) => bestPath(page, other.P.map(clamp), proof, false, other.W).bits));
-    return { bits, rival, need: rival + Math.max(o.floor, o.margin * Math.sqrt(P.length)) };
+    let rival = 0;
+    for (const other of notThis(P, o, W)) {
+      if (o.brief && bits < rival + over) break; // only whether it is accepted is asked (matchTake `named`): one rival it cannot beat will do
+      rival = Math.max(rival, bestPath(page, other.P.map(clamp), proof, false, other.W).bits);
+    }
+    return { bits, rival, need: rival + over };
   };
   let octave = 0; let P = P0; let verdict = judge(P0, bestPath(page, P0, proof, false, W).bits);
+  let most = verdict.bits;
   // A take an octave or two from the page is still this page, if it fits twice as well there as where it was played.
   // Asked only where it was refused as played.
   if (verdict.bits < verdict.need && o.octaves !== false) {
@@ -513,10 +590,12 @@ function matchWhole(heads, played, options) {
     for (const by of [12, -12, 24, -24]) {
       const moved = P0.map((p) => clamp(p + by));
       const bits = bestPath(page, moved, proof, false, W).bits;
+      most = Math.max(most, bits);
       if (bits > best) { best = bits; octave = by; P = moved; }
     }
     if (octave) verdict = judge(P, best);
   }
+  if (o.brief && most < over) return { ...verdict, accepted: false, under: true, segs: [] };
   const often = new Map(); // the best any page could do for these notes
   for (const p of P) often.set(p, (often.get(p) ?? 0) + 1);
   const perfect = P.reduce((sum, p) => sum + Math.log2(o.exact / ((often.get(p) + 0.5) / (P.length + 20))), 0);
